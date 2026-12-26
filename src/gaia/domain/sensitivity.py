@@ -24,12 +24,47 @@ UNCHECKED = "unchecked:"  # a reason that says Gaia can't tell, not that the col
 _B = r"(?:^|_)"
 _E = r"(?:$|_)"
 _ID = r"(?:id|no|num|nbr|number|key)"
+# How a name goes on when the column still holds the value itself ("diagnosis_code", "gender_desc"). A name that ends
+# another way is about something else: "salary_count", "password_changed_at", "gender_neutral_name".
+_SAYS = r"(?:_?(?:cd|codes?|desc|descr|description|txt|text|nm|name|val|value|cat|category|grp|group|typ|type|id|status|\d+))*$"
+_PAID = (
+    r"(?:_?(?:amt|amount|val|value|usd|eur|gbp|annual|yearly|monthly|weekly|hourly|daily|base|gross|net|min|max|cd|code"
+    r"|band|grade|range|rate|level|bracket|pct|percent|\d+))*$"
+)
+_HELD = r"(?:_?(?:val|value|txt|text|hash|hashed|enc|encrypted|salt|plain|plaintext|hint|answer|current|old|new|prev|\d+))*$"
+SECRET = "secret"  # passwords, keys and tokens: kept, shown and sent nowhere, not even as a shape
 
 # HIPAA safe-harbor identifiers and common names for them (164.514(b)(2)). Matched on normalize_name().
 # Deliberately broad: masking too much costs a little accuracy, too little leaks data (D-007).
 NAME_PATTERNS: dict[str, re.Pattern[str]] = {
     k: re.compile(v)
     for k, v in {
+        # First, so that a "user_password" or a "disease_name" isn't taken for something milder.
+        SECRET: r"^(?!(?:is|has|had|no|num|n|cnt|count|total|needs|requires)_).*(?:"
+        r"passw(?:or)?d|passphrase|passcode|"
+        + _B
+        + r"(?:pwd|(?:user|usr|db|login|admin)_?pass|secret|credentials?|pin|cvv2?|cvc2?|t?otp(?:_?code)?|jwt"
+        r"|security_?answer|(?:recovery|backup|mfa|2fa|one_?time)_?codes?|conn(?:ection)?_?str(?:ing)?"
+        r"|(?:session|auth)_?cookie)|(?:api|private|secret|access|encryption|encrypt|signing|ssh|auth|master|shared|sas)_?keys?"
+        r"|(?:access|auth|refresh|bearer|api|session|csrf|oauth|jwt|reset|login|user|personal|service|sas|security|device|push|id)_?tokens?"
+        r"|(?:^|(?<!input)(?<!output)(?<!prompt)(?<!total)(?<!max)(?<!min)(?<!avg)(?<!num)_)token)" + _HELD,
+        "health": _B
+        + r"(?:diag|diagnos[ie]s|dx|icd(?:_?(?:9|10|11))?(?:_?(?:cm|pcs))?|cpt|hcpcs|(?:ms_?)?drg|disease|illness"
+        r"|(?:medical|health|chronic|pre_?existing)_?conditions?|allerg(?:y|ies)|medications?|prescriptions?|rx"
+        r"|symptoms?|disabilit(?:y|ies)|pregnan(?:t|cy)|hiv|mental_?health|blood_?(?:type|group|pressure)|heart_?rate"
+        r"|bmi|lab_?results?|(?:vaccine|vaccination|immuni[sz]ation)_?status)(?:_?(?:date|dt|result|flag|ind|primary|prin"
+        r"|secondary|admit|admitting))*" + _SAYS,
+        "pay": _B
+        + r"(?:salar(?:y|ies)|sal_?(?:amt|amount)|wages?|compensation|(?:gross|net|base|take_?home|hourly|overtime)_?pay|pay_?(?:rate"
+        r"|grade|band|scale|level)|hourly_?rate|bonus(?:es)?|severance(?:_?pay)?"
+        r"|(?:annual|yearly|household|personal|family|monthly)_?income|income_?(?:level|band|bracket|range))"
+        + _PAID
+        + r"|^income$",
+        "protected_trait": _B
+        + r"(?:race(?!_?(?:id|name|nm|type|typ|status|\d))(?:_?ethnicity)?|ethnicit(?:y|ies)|ethnic(?:_?(?:group|origin))?"
+        r"|gender(?:_?(?:identity|at_?birth))?|gndr|sex(?:_?at_?birth)?|sexual_?orientation|religions?|religious_?(?:belief|affiliation)"
+        r"|nationality|citizenship|national_?origin|(?:marital|veteran|immigration)_?status|political_?(?:party|affiliation|view|opinion)s?"
+        r"|(?:trade_?)?union_?membership|caste)" + _SAYS,
         "person_name": _B
         + r"(?:fst|lst|first|last|full|cust|mbr|member|person|contact|mid|middle|maiden|given|family|patient"
         r"|pat|pt|subscriber|insured|guarantor|emergency_contact|f|l|m)?_?(?:nm|name)"
@@ -93,6 +128,12 @@ NAME_PATTERNS: dict[str, re.Pattern[str]] = {
 
 # Values that are identifying whatever column they sit in.
 SENSITIVE_VALUE_PATTERNS: dict[str, re.Pattern[str]] = {
+    # keys and tokens in the forms their makers give them, whatever the column is called
+    SECRET: re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY|\beyJ[\w-]{8,}\.[\w-]{8,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{30,}"
+        r"|\bgithub_pat_\w{20,}|\bsk-[\w-]{20,}|\b[sr]k_(?:live|test)_\w{10,}|\bxox[a-z]-[\w-]{10,}|\bdapi[0-9a-f]{32}"
+        r"|\bAIza[\w-]{35}|(?i:\bbearer\s+[\w.~+/-]{20,}|\b(?:password|passwd|pwd|client_secret|api_key)\s*[=:]\s*\S{4,})"
+    ),
     "email": re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}"),
     "ssn": re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
     "card": re.compile(r"\b(?:\d[ -]?){13,19}\b"),
@@ -117,6 +158,11 @@ class Verdict:
     def unchecked(self) -> bool:
         """Hidden only because nothing shows the column isn't personal: a person has to say (D-210)."""
         return self.sensitive and bool(self.reasons) and all(r.startswith(UNCHECKED) for r in self.reasons)
+
+    @property
+    def secret(self) -> bool:
+        """A password, key or token by its name, its meaning's name or a field inside it."""
+        return any(re.split(r"[:=]", r)[-1] == SECRET for r in self.reasons)
 
 
 NOT_SENSITIVE = Verdict(False)
@@ -168,6 +214,10 @@ def says_not_personal(meaning: Mapping[str, Any] | None) -> bool:
         and str(meaning.get("status") or "").lower() in APPROVED_STATUSES
         and str(meaning.get("pii") or "").lower() == "none"
     )
+
+
+def is_secret_value(value: str) -> bool:
+    return bool(SENSITIVE_VALUE_PATTERNS[SECRET].search(value))
 
 
 def is_sensitive_value(value: str) -> bool:

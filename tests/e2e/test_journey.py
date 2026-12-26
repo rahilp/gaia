@@ -280,7 +280,7 @@ def test_without_access_the_list_leads_to_the_script_not_to_a_job_that_fails(
 
     cfg = fresh.cfg
     cfg.llm.models_approved = cfg.privacy.phi_store_acknowledged = True
-    cfg.scope.include = ["gaia_demo.crm.*"]
+    cfg.scope.include, cfg.scope.exclude = ["gaia_demo.crm.*"], []
     settings.set_waiting(fresh.store, ["gaia_demo.crm"], "admin")
     m = admin(fresh)
     start = m.get_started()[-1]

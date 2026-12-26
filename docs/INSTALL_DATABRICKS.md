@@ -60,9 +60,10 @@ Who runs what:
 
 Agree these with the customer before you install. Each one becomes an answer in the answers file (section 4).
 
-- [ ] **Who runs the jobs.** A service principal is recommended (target `customer_sp`, D-113): jobs keep
-      running when people leave, and audit rows name a stable identity. Note its **application id**. The
-      alternative runs jobs as you (target `customer`). Changing this later is a move, not an upgrade
+- [ ] **Who runs the jobs.** Use a service principal made for GAIA (target `customer_sp`, D-113): jobs keep
+      running when people leave, audit rows name a stable identity, and it has only the access in the grant
+      script. Note its **application id**. For a trial you can run jobs as yourself instead (target `customer`);
+      GAIA then works with all of your own access. Changing this later is a move, not an upgrade
       (RUNBOOK "Jobs as a service principal").
 - [ ] **A separate audit schema?** For segregation of duties, keep the audit evidence in its own schema owned
       by an audit admin group (D-105). Recommended for regulated customers. Name the schema (`catalog.schema`)
@@ -81,6 +82,11 @@ Agree these with the customer before you install. Each one becomes an answer in 
       **Serving**.
 - [ ] **Scope.** Which tables GAIA may read and comment on, as `catalog.schema.table` patterns with a fixed
       catalog (`sales.*`, `crm.core.*`). GAIA's own and the audit schema are always excluded.
+- [ ] **Who may see the data in GAIA.** GAIA reads tables with its own access, not the access of the person who is
+      signed in. **Anyone with a GAIA role can see values and counts from the tables in scope, even from a table they
+      can't open in Databricks.** Personal data is masked unless masking is turned off, but row filters and column
+      masks that Databricks applies to that person don't apply inside GAIA. So give roles only to people who may see
+      the data in scope, and keep tables that few people may see out of the scope.
 - [ ] **Modules and their schemas.** Mapping needs a target schema, Semantics a metric view schema, Pipelines
       a production schema (dev defaults to the mapping target). Pipelines needs Mapping. The admin's grant file
       creates these schemas; GAIA never creates catalogs.
@@ -105,8 +111,12 @@ Agree these with the customer before you install. Each one becomes an answer in 
 their workspace. Download the release you're installing (needs the GitHub CLI, signed in):
 
 ```bash
-make fetch-release VERSION=v0.2.0      # writes releases/gaia-<version>-cp311-...-manylinux_2_28_x86_64.whl
+make fetch-release      # writes releases/gaia-<version>-cp311-...-manylinux_2_28_x86_64.whl
 ```
+
+It fetches the release that belongs to your checkout; the version is written in `src/gaia/__init__.py`. The installer
+refuses a wheel of another version, or one without a job or a database change that this checkout needs, and says what
+is missing.
 
 Pass it as `WHEEL=` to every install, resume and upgrade command below. Without it the installer warns and
 builds a source wheel from your checkout, which is fine for your own dev workspace but not for a customer.
@@ -121,8 +131,10 @@ secrets, but it is the customer's setup, and upgrades reuse it.
 cp platforms/databricks/config/install.example.yaml "$HOME/acme-gaia.yaml"
 ```
 
-Everything else is optional (D-157). Left out, the person installing is GAIA's first admin, the jobs run as
-them, no tables are in scope yet, and the customer's two approvals (the AI models, and GAIA keeping copies of
+The example also has the recommended `jobs` lines: put in the application id of GAIA's service principal, or set
+`run_as: installer` for a trial.
+
+Everything else is optional (D-157). Left out, the person installing is GAIA's first admin, no tables are in scope yet, and the customer's two approvals (the AI models, and GAIA keeping copies of
 sensitive data) are given by an admin in the app on **Home → Get started**. Until both are given, GAIA's data
 jobs are recorded as skipped and nothing is sent to a model. Give any of them in the file to skip that step.
 Anything missing is asked for at the prompt (or given as a flag: `.venv/bin/python tools/install.py --help`).
@@ -207,7 +219,7 @@ and warehouse permissions). They review and run these files, all in the install'
 | When | File or task | What it does |
 |---|---|---|
 | Before you start | Service Principal User role (customer_sp only) | Lets you deploy jobs that run as the service principal. |
-| Install pause | `grants-1.sql` (SQL editor) | Creates GAIA's schema and grants on it to the job principal and the app; the audit schema (owned by the audit admin group); the PHI store section (data viewer group, revokes); in-scope read and `MODIFY` (for comments); system tables; creates and grants the mapping, metric view and pipeline schemas. |
+| Install pause | `grants-1.sql` (SQL editor) | Creates GAIA's schema and grants on it to the job principal and the app; the audit schema (owned by the audit admin group); the PHI store section (data viewer group, revokes); in-scope read and `MODIFY` (for comments); the four system tables GAIA reads; creates and grants the mapping, metric view and pipeline schemas. |
 | Install pause | `grants-1-permissions.sh` (Databricks CLI) | CAN QUERY on both model endpoints for the job principal and the app; CAN USE on the warehouse for the job principal. Uses `update-permissions`, which adds to the existing permissions and never replaces them. Pay-per-token endpoints may not accept permission changes; the script notes that and goes on. |
 | Install pause | Account console | Add the job principal to `databricks_pii_access`, if agreed (D-041). |
 | Only if the installer couldn't | `secrets-scope.sh` (Databricks CLI) | Creates the `gaia` secret scope with WRITE for the app and READ for the job principal. The installer does this itself; the file is written only when scope creation is restricted in the workspace. It never holds a value. |
@@ -217,6 +229,18 @@ and warehouse permissions). They review and run these files, all in the install'
 Not in the admin's files: your own `bundle deploy` gives the app's service principal CAN USE on the warehouse and
 CAN MANAGE RUN on GAIA's jobs (the bundle's app resources), and module jobs get their `permissions:` blocks the same
 way. A security reviewer should read `platforms/databricks/*/databricks.yml` alongside the grant files.
+
+**What the script opens.** A grant on a schema or catalog opens everything in it, and Databricks can't take a table
+back out. So GAIA asks for a whole schema or catalog only when your scope takes in all of it. If you left something
+out or named single tables, access is given table by table:
+
+- The script names the tables GAIA knows. It also has a query. Run the query, then run the lines it returns. With
+  `--run-grants` the installer does this itself.
+- New tables need the script again.
+- Tables you left out that are in a schema GAIA writes to stay readable, because Databricks has no narrower grant.
+  The script lists them in section 11, and Settings → Grants shows them.
+- Section 10 takes back the wider access that earlier versions asked for. It is safe to run every time. If the jobs run
+  as a person, those lines are commented out, because they could be that person's own access.
 
 The grant script is the same one `gaia grants` prints (spec 13.1), so the admin can compare it with
 `.venv/bin/gaia --config platforms/databricks/config/gaia.yaml grants --principal <job principal> --app-principal <app id>`.
@@ -229,7 +253,8 @@ Open the app URL from the summary. Then:
    choose the tables GAIA looks at (Settings → Tables shows the grants your Databricks admin runs), say who knows
    the data and pick what you want help with. The last two can wait. The list goes away when GAIA has read the
    first tables.
-2. **Settings → Users and roles**: add your engineers and table owners. GAIA's first admin came from the
+2. **Settings → Users and roles**: add your engineers and table owners. A role lets a person see values from the
+   tables in scope, also from tables they can't open in Databricks (section 2). GAIA's first admin came from the
    answers, or is you if they named none.
 3. **Settings → Modules**: turn on the modules the customer wants (set its schema first where asked:
    Data quality → Put corrected tables in, Mapping → Write mapped tables to, KPIs → Publish metric views to, Pipelines → Production tables go to).
@@ -266,7 +291,8 @@ default. The [user guide](USER_GUIDE.md) (also on the app's **Help** page) cover
 ```bash
 git checkout -- platforms/databricks/config/gaia.yaml   # the installer rewrote it; it is regenerated below
 git pull
-make upgrade
+make fetch-release
+make upgrade WHEEL=releases/gaia-...whl
 ```
 
 `make upgrade` reuses the saved answers (`.gaia/install/.../answers.yaml`). It stages the app, deploys Core
@@ -309,8 +335,8 @@ every access change and release, turn on `review.two_people` (the switch is on t
 ## 9. Manual install (fallback)
 
 Use this when the installer can't run (for example, no Python on the install machine). These are the same
-steps the installer runs. Replace `<T>` with `customer_sp` (jobs as a service principal) or `customer`
-(jobs as you).
+steps the installer runs. Replace `<T>` with `customer_sp` (jobs as a service principal, recommended) or `customer`
+(jobs as you, for a trial).
 
 ```bash
 VARS="--var=catalog=<catalog> --var=gaia_schema=gaia --var=chat_endpoint=<chat endpoint> --var=embed_endpoint=<embedding endpoint>"

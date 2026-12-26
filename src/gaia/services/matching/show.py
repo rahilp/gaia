@@ -8,11 +8,11 @@ from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain.matching import MatchPlan
-from gaia.domain.sensitivity import SENSITIVE_VALUE_PATTERNS, is_sensitive_value, name_category
+from gaia.domain.sensitivity import SECRET, SENSITIVE_VALUE_PATTERNS, is_sensitive_value, name_category
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
-from gaia.services.masking import mask_value
+from gaia.services.masking import NO_SECRET, mask_value
 from gaia.services.matching.check import matcher
 from gaia.services.matching.paths import leaves, resolve
 from gaia.services.matching.sets import plan_of
@@ -91,30 +91,34 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
         if not n:
             raise KeyError("One of these records isn't in its table any more.")
 
-        def hidden(cols: list[str], asset: str = s.asset) -> bool:
+        def hidden(cols: list[str], asset: str = s.asset) -> bool | str:
             """By the whole column, and by the name of the field that is read inside it."""
             steps = [resolve(m.columns[asset], c) for c in cols]
+            if any(name_category([*x.row, *x.item][-1]) == SECRET for x in steps):
+                return SECRET  # never shown, also while masking is off
             return any(
                 sensitive(asset, x.row[0]) or bool(name_category([*x.row, *x.item][-1])) for x in steps
             )
 
-        def covered(v: Any, hide: bool, code: bool) -> bool:
+        def covered(v: Any, hide: bool | str, code: bool) -> bool:
             """Whether ``text`` hides this value: by its column, or by what it looks like itself."""
             looks = (
                 any(SENSITIVE_VALUE_PATTERNS[p].search(str(v)) for p in IN_CODES)
                 if code
                 else is_sensitive_value(str(v))
             )
-            return g.cfg.privacy.mask_pii and (hide or looks)
+            return hide == SECRET or (g.cfg.privacy.mask_pii and bool(hide or looks))
 
-        def text(v: Any, hide: bool, code: bool) -> str:
-            if code and not covered(v, hide, code):
+        def text(v: Any, hide: bool | str, code: bool) -> str:
+            if code and hide != SECRET and not covered(v, hide, code):
                 return str(v)[: g.cfg.privacy.max_value_chars]
-            return str(mask_value(str(v), sensitive_column=hide, privacy=g.cfg.privacy) or "")
+            if hide == SECRET:
+                return NO_SECRET
+            return str(mask_value(str(v), sensitive_column=bool(hide), privacy=g.cfg.privacy) or "")
 
         plain: set[str] = set()  # columns with a value the page shows as it is
         blotted: set[str] = set()  # and those it hides, by their column or by what the value looks like
-        shown[side] = [(c, hidden([c])) for c in s.key]
+        shown[side] = [(c, bool(hidden([c]))) for c in s.key]
         covers.append(any(covered(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
         keys.append(" / ".join(text(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
         (blotted if covers[-1] else plain).update(s.key)  # a key is shown whole or not at all
@@ -123,18 +127,20 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
             # what the rules call an email or a phone number is one, whatever its column is named
             contact, code = f.kind in ("email", "phone"), f.kind == "id"
             found = [
-                text(v, contact or hidden(cols), code) for v in got[f"f{j}"] or [] if v not in (None, "")
+                text(v, hidden(cols) or contact, code) for v in got[f"f{j}"] or [] if v not in (None, "")
             ]
             out["fields"][j][side] = found
             # the page says that a value is hidden instead of showing its shape, which reads like a value
             out["fields"][j].setdefault("hidden", {})[side] = any(
-                covered(v, contact or hidden(cols), code) for v in got[f"f{j}"] or [] if v not in (None, "")
+                covered(v, hidden(cols) or contact, code) for v in got[f"f{j}"] or [] if v not in (None, "")
             )
             if found:
                 (blotted if out["fields"][j]["hidden"][side] else plain).update(cols)
             if contact or hidden(cols):
                 out["fields"][j]["masked"] = True
-            shown[side] += [(c, contact or hidden([c])) for c in cols if c not in {x for x, _ in shown[side]}]
+            shown[side] += [
+                (c, contact or bool(hidden([c]))) for c in cols if c not in {x for x, _ in shown[side]}
+            ]
         others = []
         for j, c in enumerate(more, len(plan.fields)):
             vals = [str(v) for v in got[f"f{j}"] or [] if str(v or "").strip()]

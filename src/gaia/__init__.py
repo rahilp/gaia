@@ -1,6 +1,7 @@
 """GAIA: AI drafts, people approve."""
 
-__version__ = "0.1.0"
+# Written here only: a test holds pyproject.toml to it, and make fetch-release and the installer read it.
+__version__ = "0.2.0"
 
 
 def _probe() -> None: ...

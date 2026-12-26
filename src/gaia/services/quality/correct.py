@@ -30,7 +30,7 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
-from gaia.services.masking import Sensitivity, mask_value
+from gaia.services.masking import Sensitivity, column_value
 from gaia.services.platform_writes import platform_write
 from gaia.services.profiling import _lit, _q
 from gaia.services.quality import origin
@@ -737,10 +737,10 @@ def try_out(
     if fix.column:
         rows = g.engine.sql(preview_sql(schema, corrected_from(schema, table, done), fix, PREVIEW))
         changed = int(rows[0]["total"]) if rows else 0
-        hide = Sensitivity(g).verdict(asset.asset_id, schema.column(fix.column) or fix.column).sensitive
+        hide = Sensitivity(g).verdict(asset.asset_id, schema.column(fix.column) or fix.column)
 
         def show(v: Any) -> str | None:
-            return mask_value(None if v is None else str(v), sensitive_column=hide, privacy=g.cfg.privacy)
+            return column_value(None if v is None else str(v), str(fix.column), hide, g.cfg.privacy)
 
         preview = [{"was": show(r["was"]), "now": show(r["now"]), "rows": int(r["n"])} for r in rows]
     return Trial(a, b, preview, changed, sum(1 for r in was if new[r].error and not was[r].error))

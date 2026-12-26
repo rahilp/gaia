@@ -665,7 +665,8 @@ a few seconds. In this order:
 
 ## Jobs as a service principal
 
-By default jobs run as whoever deployed the bundles. To run them as a service principal (D-113):
+A service principal is the recommended way to run the jobs. Without one they run as whoever deployed the bundles. To
+run them as a service principal (D-113):
 
 1. Run the grant script with `--principal <sp application id>` (section 0 explains the rest).
 2. Give the deploying user the Service Principal User role on that service principal.

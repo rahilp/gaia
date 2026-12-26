@@ -196,7 +196,7 @@ resources:
       name: gaia-review
       description: "Gaia by Insight Global: review and approve AI-drafted column meanings, quality rules, mappings and KPIs"
       source_code_path: ./app          # make app-stage copies the gaia wheel and gaia.yaml here first
-      user_api_scopes: [sql]           # the signed-in user's token, for reading their own data
+      user_api_scopes: ["iam.current-user:read"]   # the signed-in user's token only says which groups they are in
       config:                          # inline app.yaml; values from the bundle's variables and resources
         command: ["streamlit", "run", "app.py", "--server.headless", "true"]
         env:

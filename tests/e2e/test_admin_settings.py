@@ -110,8 +110,12 @@ def test_scope_preview_grants_and_waiting(g, admin, monkeypatch) -> None:
     p = admin.scope_preview([*before, "newcat.sales.*"], ["gaia_demo.crm.*"])
     assert p["needs_grants"] == ["newcat.sales"] and p["new_patterns"] == ["newcat.sales.*"]
     assert p["dropped"] and all(a.startswith("gaia_demo.crm.") for a in p["dropped"])
-    script = admin.grant_script(p["new_patterns"])
+    script = admin.grant_script(p["new_patterns"], exclude=["gaia_demo.crm.*"])
     assert "`newcat`.`sales`" in script and "gaia_demo" not in script
+    # what is left out counts before it is saved: that schema isn't opened whole
+    part = admin.grant_script(p["new_patterns"], exclude=["newcat.sales.pay*"])
+    assert "ON SCHEMA `newcat`.`sales`" not in part and "pay" in part
+    assert admin.grant_reach(p["new_patterns"], ["newcat.sales.pay*"])["partly"] == ["newcat.sales"]
     admin.save_scope([*before, "newcat.sales.*"], ["gaia_demo.crm.*"], note="add sales")
     assert admin.settings()["waiting_grants"] == ["newcat.sales"]
     assert admin.check_scope_grants() == ["newcat.sales"]  # still nothing discovered there

@@ -288,7 +288,18 @@ def run_preflight(ctx: Ctx, *, skip: set[str] | None = None) -> list[Check]:
 
     _privileges(ctx, add, metastore_id_known=bool(metastore_id) or upgrade)
 
-    if a.target == "customer_sp":
+    if a.target != "customer_sp":
+        add(
+            Check(
+                "W11",
+                "Who runs the jobs",
+                WARN,
+                f"{ctx.me.user or 'you'}, a person: Gaia's grants then go to that person's own account",
+                "recommended: a service principal of Gaia's own (jobs.run_as: service_principal in the answers). For an "
+                "install that is already there, see RUNBOOK 'Jobs as a service principal'",
+            )
+        )
+    else:
         sps = db.service_principal(a.jobs.service_principal)
         ok = len(sps) == 1 and sps[0].get("active", True) is not False
         add(
@@ -352,6 +363,7 @@ def _scope_check(ctx: Ctx, add: Any) -> None:
                 rows_by_cat[cat] = []
                 continue
             rows_by_cat[cat] = [".".join(str(v) for v in r[:3]) for r in rows]
+            ctx.facts.setdefault("tables", []).extend(rows_by_cat[cat])  # what the grant script can name
         scope = Scope(include=[pattern], exclude=ctx.cfg.scope.exclude)
         n = sum(1 for t in rows_by_cat[cat] if scope.matches(t))
         add(

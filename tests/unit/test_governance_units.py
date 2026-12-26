@@ -135,6 +135,7 @@ def test_inherited_access_is_not_table_access() -> None:
 
 
 def test_grants_only_with_the_module(cfg) -> None:
+    cfg.scope.exclude = []  # whole schemas
     cfg.governance.policy_schema = "main.policies"
     # Core only suggests MANAGE for keys, commented out (D-166).
     assert "\nGRANT MANAGE" not in grant_script(cfg, "sp")

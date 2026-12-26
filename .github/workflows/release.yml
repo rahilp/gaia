@@ -1,6 +1,6 @@
 # Compiled release wheel (D-156): on a v* tag, build GAIA with every module compiled by Cython and no readable
 # source, test it, and attach it to the GitHub release. Customers' workspaces get only this wheel:
-#   make fetch-release VERSION=v0.2.0 && make install ANSWERS=... WHEEL=releases/gaia-...whl
+#   make fetch-release && make install ANSWERS=... WHEEL=releases/gaia-...whl
 # Built in a manylinux_2_28 container so it loads on Databricks (Ubuntu 22.04, glibc 2.35) with Python 3.11,
 # the Python of serverless environment 2 (the jobs) and Databricks Apps.
 name: release
@@ -20,6 +20,11 @@ jobs:
       PY: /opt/python/cp311-cp311/bin/python
     steps:
       - uses: actions/checkout@v7
+      - name: The tag is the version in the code
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          v=$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' src/gaia/__init__.py)
+          if [ "$GITHUB_REF_NAME" != "v$v" ]; then echo "tag $GITHUB_REF_NAME, but the code says $v"; exit 1; fi
       - run: dnf install -y -q java-17-openjdk-headless
       - run: $PY -m pip install -q build "cython>=3.0" setuptools auditwheel
       - run: $PY -m build --wheel -o pure .

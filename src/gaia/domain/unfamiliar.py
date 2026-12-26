@@ -509,6 +509,15 @@ def is_measured(p: ColumnProfile) -> bool:
     return _measured([v for v in seen if not is_blank(v)])
 
 
+PROSE_WORDS = 8  # a value of this many words is somebody's sentence, and can name anyone
+
+
+def is_prose(p: ColumnProfile, seen: list[str]) -> bool:
+    """People write in this column: a value is a sentence, or the longest is long and the ones seen are phrases."""
+    most = max((len(re.findall(r"[^\W\d_]{2,}", v)) for v in seen), default=0)
+    return most >= PROSE_WORDS or (most >= 4 and (p.max_length or 0) >= 100)
+
+
 def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
     """Why Gaia can't tell whether this column is personal, or None when its name or its values show it isn't.
     ``p`` must hold the values as read, before masking."""
@@ -527,6 +536,10 @@ def unchecked_reason(p: ColumnProfile, today: date | None = None) -> str | None:
     text = t.startswith(("string", "varchar", "char"))
     if text and any(_is_document(v) for v in seen):
         return f"{UNCHECKED}json"  # a document has fields of its own, whatever its column is called
+    if text and is_prose(
+        p, seen
+    ):  # "case_description" is harmless as a name and not in what people write there
+        return f"{UNCHECKED}long_text"
     if reads_as_harmless(p.column_name) or not seen:
         return None
     if t.startswith(("date", "timestamp")):

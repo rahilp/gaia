@@ -43,7 +43,9 @@ wheel-compiled: $(PY)  ## Linux only: dist/gaia-*-cp311-*.whl with no readable s
 	uv pip install -p .venv -q "cython>=3.0" setuptools
 	$(PY) tools/build_compiled.py -o dist
 
-fetch-release:  ## make fetch-release [VERSION=v0.2.0]: the compiled wheel from a GitHub release into releases/
+# The release this checkout belongs to: its version is written in src/gaia/__init__.py and nowhere else.
+VERSION ?= v$(shell sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' src/gaia/__init__.py)
+fetch-release:  ## the compiled wheel of this checkout's version, from its GitHub release into releases/
 	mkdir -p releases
 	gh release download $(VERSION) --repo rahilp/gaia --pattern 'gaia-*-cp311-*.whl' --dir releases --clobber
 	@ls -1 releases/gaia-*.whl

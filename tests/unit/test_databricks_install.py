@@ -29,7 +29,7 @@ def test_scope_targets_split_catalogs_and_schemas() -> None:
 
 def test_grant_script_covers_every_section() -> None:
     cfg = _cfg()
-    cfg.scope.include = ["sales.*", "crm.core.*"]
+    cfg.scope.include, cfg.scope.exclude = ["sales.*", "crm.core.*"], []
     cfg.mapping.target_schema = "gaia_demo.curated"
     cfg.semantics.metric_view_schema = "gaia_demo.metrics"
     text = grant_script(cfg, "gaia-sp", app_principal="gaia-app")
@@ -38,14 +38,19 @@ def test_grant_script_covers_every_section() -> None:
     # the app reads in-scope data and lineage, never writes it
     assert "GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG `sales` TO `gaia-app`;" in text
     assert "GRANT USE SCHEMA, SELECT ON SCHEMA `crm`.`core` TO `gaia-app`;" in text
-    assert "GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO `gaia-app`;" in text
+    assert "GRANT SELECT ON TABLE system.access.table_lineage TO `gaia-app`;" in text
+    assert "GRANT SELECT ON TABLE system.access.audit TO `gaia-app`" not in text  # only the jobs read it
     assert "MODIFY ON CATALOG `sales` TO `gaia-app`" not in text
     assert "GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG `sales` TO `gaia-sp`;" in text
     assert "GRANT USE SCHEMA, SELECT ON SCHEMA `crm`.`core` TO `gaia-sp`;" in text
-    assert "SELECT ON SCHEMA system.query TO `gaia-sp`;" in text and "databricks_pii_access" in text
+    assert (
+        "GRANT SELECT ON TABLE system.query.history TO `gaia-sp`;" in text and "databricks_pii_access" in text
+    )
     assert "CREATE TABLE, MODIFY, SELECT ON SCHEMA `gaia_demo`.`curated`" in text
     assert "ON SCHEMA `gaia_demo`.`metrics`" in text
-    assert "REVOKE" not in text  # governed mode off
+    assert (
+        "`sales` FROM" not in text and "REVOKE MODIFY" not in text
+    )  # governed mode off, nothing to take back
     with pytest.raises(ValueError):
         grant_script(cfg, "bad`name")
 
@@ -57,14 +62,15 @@ def test_the_maintenance_record_grant_is_offered_and_never_run() -> None:
     from gaia.install.steps import statements
 
     text = grant_script(_cfg(), "gaia-sp", app_principal="gaia-app")
-    assert "-- GRANT USE SCHEMA, SELECT ON SCHEMA system.storage TO `gaia-sp`;" in text
+    log = "system.storage.predictive_optimization_operations_history"
+    assert f"-- GRANT SELECT ON TABLE {log} TO `gaia-sp`;" in text
     assert not [s for s in statements(text) if "system.storage" in s]
-    assert any("system.access TO `gaia-sp`" in s for s in statements(text))  # the others are still run
+    assert any("system.access.audit TO `gaia-sp`" in s for s in statements(text))  # the others are still run
 
 
 def test_governed_mode_revokes_from_show_grants_and_template() -> None:
     cfg = _cfg()
-    cfg.scope.include = ["sales.*", "crm.core.*"]
+    cfg.scope.include, cfg.scope.exclude = ["sales.*", "crm.core.*"], []
     cfg.publish.governed_mode = True
     text = grant_script(
         cfg,
@@ -72,7 +78,8 @@ def test_governed_mode_revokes_from_show_grants_and_template() -> None:
         current_grants={"crm.core": [("analysts", "MODIFY"), ("gaia-sp", "MODIFY"), ("bi", "SELECT")]},
     )
     assert "REVOKE MODIFY ON SCHEMA `crm`.`core` FROM `analysts`;" in text
-    assert "FROM `gaia-sp`" not in text and "FROM `bi`" not in text
+    section = text.split("-- 7. ")[1].split("-- 8. ")[0]
+    assert "FROM `gaia-sp`" not in section and "FROM `bi`" not in text
     # no SHOW GRANTS output for the catalog: a template to fill in
     assert "-- SHOW GRANTS ON CATALOG `sales`;" in text
 

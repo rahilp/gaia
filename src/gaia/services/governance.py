@@ -1004,6 +1004,10 @@ def said_kind(category: str | None) -> str:
         "url": "web addresses",
         "biometric": "biometric data",
         "photo": "photos",
+        "secret": "passwords, keys or tokens",
+        "health": "health details",
+        "pay": "what people are paid",
+        "protected_trait": "personal traits the law protects",
     }
     c = str(category or "")
     if c in known:
