@@ -248,8 +248,9 @@ def genie_card(m: AppModel) -> None:
             bits.append("Genie is answering the official KPI questions now")
         elif ck and ck["status"] == "done" and ck["questions"]:
             bits.append(
-                f"Genie got {ck['correct']:,} of {ck['questions']:,} official KPI questions right"
-                + ("" if ck["current"] else ", before the latest change")
+                f"Gaia tested Genie with {ck['questions']:,} question{'' if ck['questions'] == 1 else 's'} about the "
+                f"official KPIs: "
+                f"{ck['correct']:,} answered right" + ("" if ck["current"] else ", before the latest change")
             )
         meta("<br>".join(e(x) for x in bits))
         if sp["error"]:

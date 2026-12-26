@@ -1681,8 +1681,14 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
     gone = [k for k in lib["kpis"] if k["status"] in ("retired", "rejected")]
     left, right = st.columns([2, 1], gap="medium")
     with left:
-        if any(k["status"] in WAITING for k in lib["kpis"]):
-            ui._review_list(m, ["kpi"], "wiz_kpi")
+        waits = {str(k["kpi_id"]) for k in lib["kpis"] if k["status"] in WAITING}
+        reopened = waits & ss.get("kpis_gone", set())
+        ss["kpis_gone"] = {str(k["kpi_id"]) for k in gone}
+        if waits:
+            with st.container(key="kpis_waiting"):
+                ui._review_list(m, ["kpi"], "wiz_kpi")
+            if reopened:  # it was pressed far below, and what to do next is up here
+                bring_into_view("kpis_waiting")
         else:  # the last one was just decided: its message and its Undo still belong here
             ui._undo_strip(m, "wiz_kpi")
         with st.container(key="panel_rows_kpis"):
@@ -1893,7 +1899,8 @@ def _kpi_row(
                     ui._forget_undo()
                     st.session_state["kpi_gone"] = (kid, str(k["name"]), time.time())
                     ui._run().clear()
-                    ui._done(f"{k['name']} is retired. You can reopen it under Retired or removed.")
+                    ui._shut()
+                    st.rerun()  # _retired_here says it where the row was
         if agreed := _agreed(k):
             meta(agreed)
         st.code(str(k["expression_sql"]), language="sql", wrap_lines=True)
@@ -1919,7 +1926,7 @@ def _kpi_row(
 
 NEW_KPI_SEEN = (
     "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked", "nkpi_copies", "nkpi_wrote",
-    "nkpi_unit_was", "nkpi_unit_of",
+    "nkpi_unit_was", "nkpi_unit_of", "nkpi_moved",
 )  # fmt: skip
 NEW_KPI = ("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_unit", "nkpi_def", "nkpi_dims")
 
@@ -1933,7 +1940,15 @@ def _by_hand(m: AppModel) -> None:
 
 
 def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[str, Any]]:
-    return x["name"], x["asset"], x["words"], m.draft_kpi(x["name"], x["asset"], x["words"])
+    return x["name"], x["asset"], x["words"], m.draft_kpi(x["name"], x["asset"], x["words"], elsewhere=False)
+
+
+def _drafted(
+    m: AppModel, name: str, asset: str, words: str, keep: bool, _: Any
+) -> tuple[str, str, str, dict[str, Any]]:
+    """The draft and the table it is on, which is another one when the chosen table can't answer it."""
+    draft = m.draft_kpi(name, asset, words, elsewhere=not keep)
+    return name, str(draft["asset"]), words, {**draft, "moved_from": asset}
 
 
 def _new_kpi(m: AppModel) -> None:
@@ -1954,6 +1969,7 @@ def _new_kpi(m: AppModel) -> None:
         ss["nkpi_value"] = (draft["expression_sql"], draft.get("value"))
         ss["nkpi_copies"] = (draft["expression_sql"], draft.get("copies") or "")
         ss["nkpi_wrote"] = (draft["expression_sql"], draft["definition"])
+        ss["nkpi_moved"] = (draft.get("moved_from") or table_, table_)
 
     _added(m)
     desk.take(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
@@ -2024,9 +2040,8 @@ def _new_kpi(m: AppModel) -> None:
         else:
             says = "Writing the formula and trying it on the table…"
             ss["nkpi_asked"] = asked
-            desk.start(
-                m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words))
-            )
+            keep = (ss.get("nkpi_keep") or ("",))[0] == asset
+            desk.start(m, "draft_kpi", says, partial(_drafted, m, name, str(asset), words, keep))
     going = desk.get(m, "draft_kpi")
     # why the last draft failed says nothing about what is in the fields now
     if going is None or going.going or going.error is None or ss.get("nkpi_asked", asked) == asked:
@@ -2200,9 +2215,13 @@ def _table_fits(m: AppModel, asset: str | None, fit: dict[str, Any], called: Any
     what this KPI measures, until the person takes Gaia's or says theirs is right."""
     ss = st.session_state
     first = next(iter(fit["tables"]), None)
+    was, now = ss.get("nkpi_moved") or ("", "")
+    if asset and asset == now != was:
+        meta(f"{e(called(was))} doesn't have what this KPI needs, so Gaia used <b>{e(called(now))}</b>.")
+        return True
     if not asset or first is None:
         return True
-    others = [called(x["asset"]) for x in fit["tables"][1:]]
+    others = [called(x["asset"]) for x in fit["tables"][1:] if x["asset"] != asset]
     more = f" {e(', '.join(others))} could fit too." if others else ""
     missing = tuple(fit["missing"])
     if not missing:

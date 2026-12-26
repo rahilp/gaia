@@ -68,10 +68,14 @@ class Fake:
     def kpi_value(self, asset: str, sql: str) -> float:
         return 0.3176
 
-    def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
+    answers = ""  # the only table that can answer, when the chosen one can't
+
+    def draft_kpi(self, name: str, asset: str, words: str, *, elsewhere: bool = True) -> dict[str, Any]:
         self.drafted.append((name, asset))
+        asset = self.answers or asset
         twice = self.kpi_copies(asset, "SUM(revenue)", name)
         return {
+            "asset": asset,
             "expression_sql": "SUM(revenue)",
             "definition": "All of it.",
             "dimensions": [],
@@ -211,6 +215,19 @@ def test_gaia_recommends_the_table_when_nobody_chose_one(fake):
     assert at.selectbox(key="nkpi_asset").value == FUEL  # nobody chose the other one
 
 
+def test_the_form_says_when_gaia_used_another_table(fake):
+    fake.answers = SITES
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue per load").run()
+    at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
+    _press(at, "Draft it")
+    assert at.selectbox(key="nkpi_asset").value == SITES and at.text_area(key="nkpi_sql").value
+    assert "sales.loads doesn't have what this KPI needs, so Gaia used <b>sales.sites</b>" in _say(at)
+    assert "Gaia finds nothing" not in _say(at)
+    _press(at, "Start over")
+    assert "so Gaia used" not in _say(at)
+
+
 def test_rules_that_match_nothing_are_better_rejected():
     row = {"proposed_by": "ai:x", "status": "needs_owner", "question_for_owner": ""}
     s: Any = {
@@ -266,7 +283,7 @@ def test_after_adding_the_form_says_so_and_what_comes_next(fake, monkeypatch):
     opened: list[Any] = []
     monkeypatch.setattr(screens, "_open_item", lambda *a, **k: opened.append(a))
     works = Fake.draft_kpi
-    monkeypatch.setattr(Fake, "draft_kpi", lambda *a: 1 / 0)
+    monkeypatch.setattr(Fake, "draft_kpi", lambda *a, **k: 1 / 0)
     at = AppTest.from_function(_page).run()
     at.text_input(key="nkpi_name").set_value("Revenue per load").run()
     at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()

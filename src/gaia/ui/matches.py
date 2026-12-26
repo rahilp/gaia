@@ -1565,6 +1565,25 @@ def _will_change(answers: list[dict[str, Any]]) -> str:
     return f" Then {' and '.join(says)}." if says else ""
 
 
+def _goes_back(m: AppModel, sid: str, written: Any) -> str:
+    """What the next update does about answers the table has and somebody took back."""
+    from gaia.services.matching.sets import taken_back
+
+    at = canonical_time(written) or ""
+    kinds = [r["kind"] for r in m.match_pairs(sid, ["open", "joined"]) if taken_back(r, at)]
+    says = ""
+    if n := sum(k == "ask" for k in kinds):
+        says += (
+            f" {_count(n, 'answer')} you took back no longer {'counts' if n == 1 else 'count'}: two records that share an "
+            "ID only because of such an answer get separate IDs again."
+        )
+    if n := len(kinds) - n:
+        says += (
+            f" {_count(n, 'pair')} you had separated will share one ID again, because the rules match them."
+        )
+    return says
+
+
 # --- step 3: the table -------------------------------------------------------------------------------------
 def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     row, sid = s["row"], str(s["row"]["set_id"])
@@ -1630,7 +1649,7 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
         if n := s["undelivered"]:
             meta(
                 f"{n:,} answer{' was' if n == 1 else 's were'} given or taken back since the table was written. "
-                f"The next update takes {'it' if n == 1 else 'them'} in.{_will_change(_answered(m, sid, written))}"
+                f"The next update takes {'it' if n == 1 else 'them'} in.{_will_change(_answered(m, sid, written))}{_goes_back(m, sid, written)}"
             )
         if m.can_run_jobs() and not ro:
             again: Any = (

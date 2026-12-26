@@ -63,7 +63,7 @@ from gaia.ui import (
     redraw,
     shell,
 )
-from gaia.ui.layout import bring_into_view, button_row
+from gaia.ui.layout import ROW_PREFIX, bring_into_view, button_row
 from gaia.ui.model import (
     CODEGEN_INPUTS,
     PUBLISH_JOB,
@@ -6854,6 +6854,11 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
             icon=":material/edit_note:",
         )
         bar = button_row(f"{asks}_bar")
+        if (
+            st.session_state.get(f"{asks}_seen") is not held
+        ):  # each Save makes a new one. It comes below what the box shows of itself
+            st.session_state[f"{asks}_seen"] = held
+            bring_into_view(f"{ROW_PREFIX}{asks}_bar")
         new = bool(said) and bar.button("Save with these words", type="primary", key=f"{asks}_new")
         saved = new or bar.button("Save with the old words", key=f"{asks}_old")
         definition = said if new else definition

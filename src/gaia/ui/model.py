@@ -16,6 +16,7 @@ import inspect
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -7442,12 +7443,25 @@ class AppModel:
             str(a["asset_id"]): int(a.get("row_count_est") or 0) for a in self.g.store.select("gaia_assets")
         }
         named = self.table_names()
+        tables = self.kpi_tables()
+        about = {
+            a: (
+                said & columns.get(a.lower(), set()),
+                said & stems(f"{a.rsplit('.', 1)[-1]} {named.get(a, '')}"),
+            )
+            for a in tables
+        }
+        # a word that few tables have says more about where the KPI belongs than one that most of them have
+        tells = {
+            w: math.log(1 + len(tables) / n)
+            for w in said
+            if (n := sum(w in held | by_name for held, by_name in about.values()))
+        }
         found = []
-        for a in self.kpi_tables():
-            by_name = said & stems(f"{a.rsplit('.', 1)[-1]} {named.get(a, '')}")
-            held = said & columns.get(a.lower(), set())
+        for a, (held, by_name) in about.items():
             if held or by_name:
-                found.append((-2 * len(held) - len(by_name), -len(held | by_name), -size.get(a, 0), a, held | by_name))  # fmt: skip
+                fits = 2 * sum(tells[w] for w in sorted(held)) + sum(tells[w] for w in sorted(by_name))
+                found.append((-round(fits, 6), -len(held | by_name), -size.get(a, 0), a, held | by_name))
         found.sort(key=lambda x: x[:4])
         has = {a: h for *_, a, h in found}
 
@@ -7495,10 +7509,12 @@ class AppModel:
         near = f" It fits {said(got.others)} nearly as well." if got.others else ""
         return {"table": got.table, "why": f"Gaia picked this table because {why}.{near}"}
 
-    def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
-        """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178)."""
+    def draft_kpi(self, name: str, asset: str, words: str, *, elsewhere: bool = True) -> dict[str, Any]:
+        """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178).
+        ``asset`` in the answer is the table it is on: when the one asked for can't answer it, Gaia tries the others
+        that fit, unless the person wants this one (``elsewhere``)."""
         from gaia.llm.gateway import AIFailed, BudgetExceeded
-        from gaia.services.semantics.draft import kpi_from_words
+        from gaia.services.semantics.draft import NotOnThisTable, kpi_from_words
 
         if not self.can_define_kpi(asset):
             raise self._deny(
@@ -7508,17 +7524,36 @@ class AppModel:
             )
         if not words.strip():
             raise ValueError("Say how it is calculated.")
-        try:
+
+        def on(table: str) -> dict[str, Any]:
             got = kpi_from_words(
                 self.g,
                 self.g.gateway(run_id=None, module="semantics"),
-                asset,
+                table,
                 name.strip(),
                 words.strip()[:500],
-                show_value=self.can_view_values(asset),
+                show_value=self.can_view_values(table),
             )
-            got["copies"] = self.kpi_copies(asset, got["expression_sql"], name.strip(), got["unit"])
-            return got
+            got["copies"] = self.kpi_copies(table, got["expression_sql"], name.strip(), got["unit"])
+            return {**got, "asset": table}
+
+        try:
+            try:
+                return on(asset)
+            except NotOnThisTable as no:
+                fit = self.kpi_fit(f"{name} {words}")["tables"] if elsewhere else []
+                others = [str(x["asset"]) for x in fit if x["asset"] != asset]
+                for table in others:
+                    try:
+                        return on(table)
+                    except ValueError:  # it can't answer it either
+                        continue
+                if not others:
+                    raise
+                called = self.table_names()
+                looked = [called.get(a) or a.split(".", 1)[-1] for a in others]
+                also = " and ".join([", ".join(looked[:-1]), looked[-1]] if len(looked) > 1 else looked)
+                raise NotOnThisTable(f"{no} Gaia also tried {also}, which can't answer it either.") from no
         except BudgetExceeded as e:
             raise ValueError(
                 "The AI budget for this month is used up. Write the calculation yourself."
