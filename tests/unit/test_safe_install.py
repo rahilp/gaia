@@ -298,7 +298,7 @@ def _wheel(folder: Path, *, version: str = __version__, without: str = "", sql: 
 
 
 def test_a_wheel_that_does_not_fit_the_bundles_is_refused(tmp_path: Path) -> None:
-    from gaia.install.main import check_wheel, main
+    from gaia.install.main import Paths, check_wheel, main
 
     assert check_wheel(_wheel(tmp_path), ROOT) == ""
     assert check_wheel(_wheel(tmp_path, version=f"{__version__}+c20270101000000"), ROOT) == ""
@@ -308,7 +308,8 @@ def test_a_wheel_that_does_not_fit_the_bundles_is_refused(tmp_path: Path) -> Non
     assert "governance_apply (governance)" in check_wheel(bad, ROOT)
     assert "database changes" in check_wheel(_wheel(tmp_path, sql=False), ROOT)
     said: list[str] = []
-    assert main(["--wheel", str(_wheel(tmp_path, without="core_setup"))], out=said.append) == 2
+    args = ["--wheel", str(_wheel(tmp_path, without="core_setup"))]
+    assert main(args, paths=Paths(root=ROOT), out=said.append) == 2
     assert "core_setup (core)" in said[0]
 
 
