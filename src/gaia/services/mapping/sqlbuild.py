@@ -325,17 +325,19 @@ def from_clause(
         right = str(j["right_asset"])
         t = g.engine.table_name(read_from(g, project, right))
         jt = JOIN_TYPES[join_type(j)]
-        only = " AND ".join((narrowed or {}).get(right.lower(), []))
+        by_filters = (narrowed or {}).get(right.lower(), [])
+        only = " AND ".join(by_filters)
         dedupe = applied_fix(j) == "dedupe"
         if dedupe:
             keys = [str(rc) for _, rc in json.loads(j.get("keys_json") or "[]")]
             by = _fix(j).get("order_by")
             schema = g.collector.describe(AssetRef.parse(right))
-            if only:  # the row kept for a key is one the filters keep
-                t = f"(SELECT * FROM {t} AS {aliases[right]} WHERE {only})"
+            own = [f"({checked(str(j['join_filter_sql']), 'join filter')})"] if filters_first(j) else []
+            if kept := [*own, *by_filters]:  # the row kept for a key is one the filters keep
+                t = f"(SELECT * FROM {t} AS {aliases[right]} WHERE {' AND '.join(kept)})"
             t = one_row_per_key(t, keys, str(by) if by else None, schema.columns)
         on = checked(str(j["condition_sql"]), "join condition")
-        if j.get("join_filter_sql"):
+        if j.get("join_filter_sql") and not (dedupe and filters_first(j)):
             on += f" AND ({checked(str(j['join_filter_sql']), 'join filter')})"
         if only and not dedupe:
             on += f" AND {only}"
@@ -351,6 +353,12 @@ def _fix(j: dict[str, Any]) -> dict[str, Any]:
         return json.loads(j.get("fix_json") or "{}") or {}
     except (TypeError, ValueError):
         return {}
+
+
+def filters_first(j: dict[str, Any]) -> bool:
+    """Whether the one row for each key is picked among the rows the join's own filter keeps. A join stored before the
+    two worked together doesn't say so: it keeps filtering after the pick, as it was approved."""
+    return bool(j.get("join_filter_sql")) and "own_filter" in _fix(j)
 
 
 def applied_fix(j: dict[str, Any]) -> str | None:

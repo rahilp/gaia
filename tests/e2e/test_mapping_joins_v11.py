@@ -137,9 +137,12 @@ def test_a_row_filter_is_applied_before_one_row_is_kept_for_each_key(jg):
     alias = project.aliases()[ADDR]
     count = f"SELECT COUNT(*) AS n, COUNT({alias}.ADDR_TYPE) AS m, MAX({alias}.ADDR_TYPE) AS t"
     primary = f"({alias}.ADDR_TYPE = 'PRI')"
-    picked_first = g.engine.sql(
-        f"{count} {from_clause(g, project, HDR, [{**deduped, 'join_filter_sql': primary[1:-1]}])}"
-    )[0]
+    both = {**deduped, "join_filter_sql": primary[1:-1]}
+    first = g.engine.sql(f"{count} {from_clause(g, project, HDR, [both])}")[0]
+    assert (first["n"], first["m"], first["t"]) == (800, 800, "PRI")  # the join's own filter goes first too
+    before = {k: v for k, v in json.loads(deduped["fix_json"]).items() if k != "own_filter"}
+    old = {**both, "fix_json": json.dumps(before)}  # as approved before: it doesn't change by itself
+    picked_first = g.engine.sql(f"{count} {from_clause(g, project, HDR, [old])}")[0]
     assert picked_first["n"] == 800 and 0 < picked_first["m"] < 800  # what filtering after the pick loses
     got = g.engine.sql(
         f"{count} {from_clause(g, project, HDR, [deduped], narrowed={ADDR.lower(): [primary]})}"

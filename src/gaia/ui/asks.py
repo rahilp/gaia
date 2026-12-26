@@ -323,6 +323,14 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "Leave the copies out",
             "Count every row",
         )
+    if t == "map_filter" and r.get("only_blanks"):
+        table, main = _short(r.get("asset_id")), r["only_blanks"]
+        return Ask(
+            f"Should {target} go without what these rows of {table} say?",
+            f"This filter reads the joined {table}. It leaves no row of {main} out.",
+            f"Every row of {main} stays. What comes from these rows of {table} is left blank.",
+            "These rows are used too. Gaia may suggest this filter again.",
+        )
     if t == "map_filter":
         return Ask(
             f"Should {target} leave out these rows?"

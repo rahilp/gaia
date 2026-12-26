@@ -56,6 +56,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.job_state import JobState
 from gaia.services.mapping import regroup
 from gaia.services.mapping.copies import is_copies
+from gaia.services.mapping.filters import leaves_rows
 from gaia.services.masking import (
     Sensitivity,
     column_value,
@@ -2610,6 +2611,8 @@ class AppModel:
                     detail["latest"]["samples"] = now.get("samples") or detail["latest"]["samples"]
         elif item_type == "map_filter" and is_copies(row):
             detail["editable"] = []  # there is no condition to change: the copies count, or they don't
+        elif item_type == "map_filter":
+            detail["row"] = {**detail["row"], "only_blanks": self._only_blanks(row)}
         elif item_type == "mapping":
             detail["sources"] = _loads(row.get("source_refs_json"), []) or []
             detail["validation"] = _loads(row.get("validation_json"), {}) or {}
@@ -3606,12 +3609,25 @@ class AppModel:
                 "item_type": t,
                 "item_id": str(r[ITEM_TYPES[t].id_col]),
                 "fills": projects[str(r["project_id"])],
+                **({"only_blanks": self._only_blanks(r)} if t == "map_filter" else {}),
             }
             for t in ("map_filter", "map_join")
             if projects and s.table_exists(ITEM_TYPES[t].table)
             for r in s.select(ITEM_TYPES[t].table, {"is_current": True})
             if str(r.get("project_id")) in projects and r["status"] in DONE and leftout.takes_out(t, r)
         ]
+
+    def _only_blanks(self, row: Row) -> str | None:
+        """The main table's name, when this filter reads a joined table and leaves none of the main rows out."""
+        from gaia.services.mapping.filters import only_blanks
+        from gaia.services.mapping.project import load_project
+
+        try:
+            main = only_blanks(self.g, load_project(self.g, str(row["project_id"])), row)
+        except (KeyError, ValueError) as e:  # its card still says what the filter keeps
+            log.info("can't tell what filter %s does: %s", row.get("filter_id"), scrub_error(e))
+            return None
+        return AssetRef.parse(main).table if main else None
 
     def rows_by_code(self, pid: str) -> list[tuple[str, str, list[leftout.Seen]]]:
         """What the code itself leaves out of each table of this pipeline, today: rows that repeat a key. For each:
@@ -3683,7 +3699,7 @@ class AppModel:
             why = no_access(e) or f"Gaia couldn't read them: {scrub_error(e, 200)}"
             raise leftout.CantShow(f"This leaves rows out, and nobody can look at them yet. {why}") from e
         if not total:
-            return leftout.Seen(part.why, 0, [])
+            return leftout.Seen(part.why, 0, [], blanks=part.blanks)
         mask = masking_window.refresh(self.g)
         sens = Sensitivity(self.g, describe=False)
         project = None
@@ -3732,6 +3748,7 @@ class AppModel:
             mask_rows(rows, verdicts, self.g.cfg.privacy),
             part.sql,
             mask.on,
+            part.blanks,
             leftout.in_common(rows, plain, total),
         )
 
@@ -5953,7 +5970,12 @@ class AppModel:
                 if r["status"] in ("proposed", "needs_owner", "approved", "published")
             ],
             "choices": [  # approved filters and the like: what they do stays in sight (D-260)
-                {**r, "item_type": t, "item_id": r[ITEM_TYPES[t].id_col]}
+                {
+                    **r,
+                    "item_type": t,
+                    "item_id": r[ITEM_TYPES[t].id_col],
+                    **({"only_blanks": self._only_blanks(r)} if t == "map_filter" else {}),
+                }
                 for t in ("map_filter", "map_branch", "map_aggregation", "map_precedence")
                 if s.table_exists(ITEM_TYPES[t].table)
                 for r in s.select(ITEM_TYPES[t].table, {"project_id": project_id, "is_current": True})
@@ -6248,7 +6270,9 @@ class AppModel:
             narrowed_by=[
                 str(f.get("description") or f.get("filter_sql") or "")
                 for f in filters
-                if str(f.get("asset_id") or "").lower() == right and f["status"] in (*WAITING, "approved")
+                if str(f.get("asset_id") or "").lower() == right
+                and f["status"] in (*WAITING, "approved")
+                and not leaves_rows(f)
             ],
         )
 
@@ -6331,9 +6355,8 @@ class AppModel:
             )
         if not filter_sql.strip():
             raise ValueError("Write the condition for the rows to keep.")
-        return add_filter(
-            self.g, load_project(self.g, project_id), asset_id, filter_sql, description, self.actor.name
-        )
+        project = load_project(self.g, project_id)
+        return add_filter(self.g, project, asset_id, filter_sql, description, self.actor.name, rows=True)
 
     def draft_row_filter(self, project_id: str, asset_id: str, words: str) -> Row:
         """A row filter from plain words: the model writes it, it's measured, then proposed (D-161)."""
@@ -6349,8 +6372,9 @@ class AppModel:
             raise ValueError("Say which rows to leave out.")
         gateway = self.g.gateway(run_id=None, module="mapping")
         try:
+            project = load_project(self.g, project_id)
             return filter_from_words(
-                self.g, gateway, load_project(self.g, project_id), asset_id, words.strip(), self.actor.name
+                self.g, gateway, project, asset_id, words.strip(), self.actor.name, rows=True
             )
         except BudgetExceeded as e:
             raise ValueError("The AI budget for this month is used up. Write the SQL yourself.") from e
@@ -7628,6 +7652,8 @@ class AppModel:
                 r["column_label"] = names.get((str(r.get("asset_id")), str(r["column_name"]).lower()))
             if r.get("asset_id"):
                 r["table_label"] = tables.get(str(r["asset_id"]))
+            if r["item_type"] == "map_filter":
+                r["only_blanks"] = self._only_blanks(r)
         if "column_meaning" in item_types:
             from gaia.services import second_opinion
 

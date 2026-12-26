@@ -1307,7 +1307,10 @@ def _target_row(
     waiting = x.get("status") in WAITING
     refs = [".".join(parts_of(r)[2:]) for r in _loads(x.get("source_refs_json"))]
     counted = x.get("transform_type") == "unmapped" and grouped
-    none = "No column needed" if x.get("transform_type") == "constant" or counted else "Nothing yet"
+    # COUNT(*) reads the rows and no column of them
+    written = x.get("transform_type") != "unmapped" and bool(str(x.get("transform_expr") or "").strip())
+    agreed_blank = x.get("transform_type") == "unmapped" and x.get("status") in ("approved", "published")
+    none = "No column needed" if written or counted else "No column" if agreed_blank else "Nothing yet"
     tag = '<span class="keytag">key</span>' if t.get("is_business_key") else ""
     frm = (
         f'<br><span class="gaia-meta">from {e(str(x["branch_id"]).rsplit(":", 1)[-1])}</span>'
