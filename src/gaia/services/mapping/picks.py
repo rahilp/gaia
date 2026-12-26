@@ -351,8 +351,8 @@ def _unread(attempts: dict[str, Attempt], names: Sequence[str], decided: set[str
         ):
             continue
         a.val["one_of_many"] = (
-            f"Gaia couldn't check whether {name} has several values for one row of the new table, because reading the "
-            f"data failed ({why}). Is this the right source for it?"
+            f"It is unknown whether {name} has several values for one row of the new table, because "
+            f"reading the data failed ({why}). Is this the right source for it?"
         )
         a.decision = a.decision.model_copy(update={"confidence": min(a.decision.confidence, 0.4)})
 

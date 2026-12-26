@@ -101,12 +101,12 @@ def test_a_check_many_rows_break_and_two_rules_that_disagree(world, monkeypatch)
     assert (
         got["verdict"] == "reject"
         and "don't follow it today" in said
-        and "“Late invoice” is about the opposite" in said
+        and "“Late invoice” covers the opposite case" in said
     )
     assert "0 to 15 minutes apart count for neither" in said
     other = m.rule_doubts(_row(m, late))
     # what lies between two opposites can be meant, so it is said on both cards and neither goes for it
-    assert "keeping" not in said and "Check that this is meant" in " ".join(other["why"])
+    assert "keeping" not in said and "Check that this is intended" in " ".join(other["why"])
     assert other["verdict"] == "approve"
     very = _biz(m, t, "Very late invoice", "An invoice is very late when it is paid 20 minutes after it is due.", "classification", "{paid} > {due} + INTERVAL 20 MINUTES")  # fmt: skip
     assert m.rule_doubts(_row(m, very)) is None

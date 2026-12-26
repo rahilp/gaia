@@ -50,7 +50,7 @@ def test_a_cut_off_change_is_told_in_words() -> None:
         "before. They are a, b, c and 1 more."
     )
     says, more, other = audit_page._notices(m, [{"detail": x} for x in (detail, many, "a <b>")])
-    assert "4 times, from " in more and "The change wasn't saved. If it is still needed" in more
+    assert "4 times, from " in more and "The change wasn't saved. Make it again if you still need it" in more
     shown = re.sub(r"<[^>]+>", "", says)
     assert shown.startswith("Gaia: published a meaning, arrival_time, ")
     assert "The change was saved" in shown and other == "a &lt;b&gt;"

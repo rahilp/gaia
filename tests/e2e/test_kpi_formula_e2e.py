@@ -519,7 +519,7 @@ def test_the_library_shows_the_new_number_before_it_saves(fg, monkeypatch) -> No
         page.text_input[0].set_value("COUNT(*)")
         press(page, "Save changes")
         said = " ".join(str(x.value) for x in page.markdown)
-        assert "With your formula it is" in said and "Nothing is saved yet" in said
+        assert "With your formula:" in said and "Nothing is saved yet" in said
         assert not page.success, "nothing is done yet"
         assert int(current(fg, kid)["version"]) == was
         press(page, "Save with the old words")

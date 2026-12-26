@@ -2971,7 +2971,7 @@ def _went_back(rows: list[dict[str, Any]], v: dict[str, Any], full: Callable[...
 def _does(sec: str, changes: list[dict[str, Any]]) -> str:
     """What the button would do, by name when it is one short change."""
     if len(changes) != 1:
-        return f"Change these {len(changes)} settings"
+        return f"Change {len(changes)} settings"
     to = _change({"section": sec, **changes[0]})[1]
     return f"Set {field_name(sec, changes[0]['field'])} to {to}" if len(to) <= 40 else "Change this setting"
 

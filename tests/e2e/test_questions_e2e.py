@@ -292,8 +292,8 @@ def test_what_gaia_only_guesses_is_said_when_no_question_is_left(g, monkeypatch)
     g.store.update("gaia_column_meanings", {"confidence": 0.6}, {"asset_id": T, "column_name": "city"})
     words = _words(_app(g, monkeypatch, g.admin_principal()))
     assert "Every question about your columns is answered" not in words
-    assert "Gaia has no more questions, but it isn't sure about one column meaning" in words
-    assert "Its best guess stands in each draft below, for you to approve or change" in words
+    assert "No more questions, but confidence is low for one column meaning" in words
+    assert "Review the best guess in each draft below, then approve or change it" in words
     assert "This is Gaia's best guess" in words and "Gaia recommends approving it if" in words
 
 

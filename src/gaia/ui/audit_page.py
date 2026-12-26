@@ -1045,15 +1045,15 @@ def _notices(m: AppModel, notes: list[Row]) -> list[str]:
             else f"<b>{e(names.get((f['kind'], f['id'])) or f['id'])}</b>, {at(f['at'])}"
         )
         end = (
-            "The change was saved, so there is nothing to do."
+            "The change was saved. No action is needed."
             if f["landed"] == "landed"
-            else "That try wasn't saved, but the next one was, so there is nothing to do."
+            else "That attempt wasn't saved, but the next one was. No action is needed."
             if "saved again" in text_
-            else "The change wasn't saved. If it is still needed, do it again."
+            else "The change wasn't saved. Make it again if you still need it."
         )
         out.append(
-            f'<span title="{e(text_, quote=True)}">{who({"actor": f["who"]})}: {e(did[:1].lower() + did[1:])}, {what}. '
-            f"Gaia stopped before it noted how this ended. {end}</span>"
+            f'<span title="{e(text_, quote=True)}">{who({"actor": f["who"]})}: '
+            f"{e(did[:1].lower() + did[1:])}, {what}. The result wasn't recorded. {end}</span>"
         )
     return out
 

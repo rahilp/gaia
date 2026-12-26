@@ -241,7 +241,7 @@ def test_a_formula_that_does_not_run_cannot_be_approved(till):
         items.set_fields(g.store, "mapping", row, new, actor="t", action="t")
 
     store("slip.NOT_THERE")
-    with pytest.raises(ValueError, match="slip_no on your data again and it doesn't run"):
+    with pytest.raises(ValueError, match="slip_no no longer runs on your data"):
         m.approve("mapping", key["mapping_id"])
     assert items.get_current(g.store, "mapping", key["mapping_id"])["status"] in items.WAITING
     store("slip.SLIP_NO")  # what was missing is there now: approved, and its page doesn't say it fails

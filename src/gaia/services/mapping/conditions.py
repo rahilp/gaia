@@ -202,7 +202,7 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
                     _leaves_them_out(g, project, there["id"], stats)
             except Exception as e:  # the other conditions go on, and this one stays in sight
                 log.warning("a condition of %s: %s", project.name, scrub_error(e, 200))
-                why = "Gaia couldn't measure a filter for it."
+                why = "The effect of this filter couldn't be measured."
             if why:
                 left += [{"words": x, "why": why} for x in parts]
             elif len(parts) > 1:
@@ -218,7 +218,10 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
             said.append(x)
             if inner:
                 table = AssetRef.parse(inner[0]).table
-                why = f"The join with {table} leaves out the rows that find no match there. Use Change the join to keep them."
+                why = (
+                    f"The join with {table} leaves out rows without a match there. Use Change the join to "
+                    "keep them."
+                )
                 left.append({"words": x, "why": why})
             continue
         if not _spoken_for(x, said) and not any(same(x, k["words"]) for k in left):

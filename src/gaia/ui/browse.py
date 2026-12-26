@@ -493,7 +493,7 @@ RUN_CHIP = {
 }
 
 
-NOT_ALL = ("Not all done", "lo")
+NOT_ALL = ("Partly done", "lo")
 
 
 def run_chip(r: dict[str, Any]) -> tuple[str, str]:

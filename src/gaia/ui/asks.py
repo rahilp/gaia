@@ -118,7 +118,7 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
             else "The table has no rows yet, so nothing breaks it today."
         )
     else:
-        why = f"Every row followed it {when}. If you approve it, Gaia flags the table when that isn't true."
+        why = f"Every row passed {when}. If you approve the rule, Gaia flags the table when a row breaks it."
     return Ask(
         f"Should this always be true for {table}?",
         why,
@@ -297,8 +297,8 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
             f"No source was found for {column} in {target}. Leave it empty?",
-            "If you know where it comes from, pick the column with Edit and approve. In a list, Details opens the page with "
-            "that button.",
+            "If you know the source, pick the column with Edit and approve. In a list, that button "
+            "is under Details.",
             "The column stays empty. If it is required, the code waits until something fills it.",
             f"{column} has no source, which has the same effect. Gaia looks again when you propose "
             "mappings again.",
@@ -494,20 +494,20 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         all_of = "the real values" if mask else "every row"
         return Ask(
             f"Should everyone who can read the table see {all_of} again?",
-            str(r.get("rationale") or "Someone asked to take it off."),
-            f"Gaia takes the {'mask' if mask else 'filter'} off in Databricks, usually within minutes. Everyone who can "
-            f"read the table then sees {all_of}.",
-            f"The {'mask' if mask else 'filter'} stays in place, and people see what they see today.",
+            str(r.get("rationale") or "Someone asked to remove it."),
+            f"The {'mask' if mask else 'filter'} is removed in Databricks, usually within minutes. "
+            f"Everyone who can read the table then sees {all_of}.",
+            f"The {'mask' if mask else 'filter'} stays in place.",
         )
     if t == "gov_control":
         return Ask(
             "Apply this change to who can see the data?",
             str(r.get("rationale") or "The data may be more widely accessible than it should be."),
-            "Gaia makes it in Databricks, usually within minutes. "
+            "The change is made in Databricks, usually within minutes. "
             + (
-                "The group can then do more than today."
+                "The group gets more access than today."
                 if r.get("kind") == "grant" and r.get("operation") == "apply"
-                else "People may see less than today."
+                else "People may see less than they do today."
             ),
             "Access stays as it is, and this isn't suggested again.",
         )

@@ -271,7 +271,7 @@ def goal_page(m: AppModel) -> bool:
         if plan is None
         else "This is a question about your data. Available answers and limits are below."
         if plan.is_question
-        else "Every step is done. If none of the KPIs there are is the one you meant, add it on the KPIs page."
+        else "Every step is done. If the KPI you need isn't listed, add it on the KPIs page."
         if plan.complete and plan.goal.goal_type == GoalType.KPI
         else "Every step is done."
         if plan.complete

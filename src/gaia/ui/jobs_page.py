@@ -40,8 +40,8 @@ def page() -> None:
     m = ui._model()
     head = ui._header(
         "Jobs",
-        "What Gaia is doing now, what it does by itself and when, and what waits for you. This page is for an "
-        "engineer. If that isn't you, start from Home.",
+        "Running and scheduled jobs, and what needs a decision. This page is for engineers. For "
+        "everything else, start from Home.",
     )
     if m.is_admin() and head.button("Change schedules", key="jobs_schedules", icon=":material/schedule:"):
         st.session_state["set_page"] = "schedules"

@@ -169,7 +169,7 @@ def test_a_try_from_before_the_last_load_says_so_and_is_done_again(world, monkey
     m.g.extras.clear()
     assert m.item("dq_rule", rid)["dry_run"]["stale"]
     at = _app(m, monkeypatch, _item_screen, ("dq_rule", rid))
-    assert "The table was loaded again since then" in _words(at) and "today's data" not in _words(at)
+    assert "The table was loaded again since this test" in _words(at) and "today's data" not in _words(at)
     at.button(key=f"try_again_{rid}").click().run()
     assert not at.exception, at.exception
     now = items.get_current(m.g.store, "dq_rule", rid)
@@ -280,7 +280,7 @@ def test_a_mapping_shows_what_changes_before_it_changes(world, monkeypatch) -> N
     next(b for b in at.button if "corrected data" in b.label.lower()).click().run()
     assert not at.exception, at.exception
     assert m.corrected_readers()[0]["projects"][0]["reads"] != "corrected"  # nothing happened yet
-    assert "keeps reading the loaded data until someone approves" in _words(at)
+    assert "keeps reading the loaded data until that code is approved" in _words(at)
     at.button(key="mapping_corrected_go").click().run()
     assert not at.exception, at.exception
     p = m.corrected_readers()[0]["projects"][0]

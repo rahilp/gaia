@@ -968,18 +968,15 @@ def _every_group(m: AppModel, s: dict[str, Any], sid: str) -> None:
         ss[at] = (of, to)
 
     with st.container(key="panel_match_groups"):
-        title("Every group of records that becomes one")
+        title("Records that become one")
         if skip is None:
-            meta(
-                "See each record that these rules and people's answers join, before anything is written. Looking changes "
-                "nothing."
-            )
+            meta("Preview the records that these rules and people's answers join. Nothing is written.")
             st.button("Show every group", key=f"mgro_{sid}", on_click=look, args=(0,))
             return
         work = f"match_groups_{sid}_{of}_{skip}"
         w = desk.get(m, work)
         if w is None or (w.error is not None and w.seen and time.time() - (w.ended or 0) > desk.SAID):
-            says = "Gaia is putting the groups together…"
+            says = "Preparing the groups…"
             desk.start(m, work, says, lambda _: m.match_groups(sid, GROUPS, skip))
             w = desk.get(m, work)
         if w is None or w.going or w.error is not None:
@@ -991,19 +988,18 @@ def _every_group(m: AppModel, s: dict[str, Any], sid: str) -> None:
         w.seen = True
         total, found = int(w.result["total"]), w.result["groups"]
         if not found:
-            text("These rules make no group: every record stays on its own.")
+            text("These rules join no records: every record stays separate.")
             return
         meta(
-            f"Group {skip + 1:,} to {skip + len(found):,} of {total:,}. The largest come first, then those whose "
-            "records differ most. Records Gaia isn't sure about aren't in here: they stay apart until someone answers in "
-            "step 2."
+            f"Group {skip + 1:,} to {skip + len(found):,} of {total:,}, largest first. Uncertain "
+            "records aren't shown: they stay separate until someone answers in step 2."
         )
         for x in found:
             _group(s, x)
         if any(not r["key"] for x in found for r in x["records"]):
             meta(
-                "Gaia hides IDs that are or could be personal data. The code beside a hidden one is the start of the "
-                "record_id in the table of matches, so you can still tell the records apart."
+                "IDs that are or could be personal data are hidden. The code beside a hidden ID is the "
+                "start of its record_id in the table of matches."
             )
         if total > GROUPS:
             bar = button_row(f"mgrp_{sid}")
@@ -1679,8 +1675,9 @@ def _goes_back(m: AppModel, sid: str, written: Any) -> str:
     says = ""
     if n := kinds.count(("ask", "same")):
         says += (
-            f" {_count(n, 'answer')} you took back no longer {'counts' if n == 1 else 'count'}: two records that share an "
-            "ID only because of such an answer get separate IDs again."
+            f" {_count(n, 'answer')} you took back no longer {'counts' if n == 1 else 'count'}: "
+            f"records that share an ID only because of {'it' if n == 1 else 'them'} get separate IDs "
+            "again."
         )
     if n := sum(k != "ask" and was == "different" for k, was in kinds):
         says += (
@@ -1758,8 +1755,9 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             meta(f"Updated {e(ui._near(written))}.{by}")
         if n := s["undelivered"]:
             meta(
-                f"{n:,} answer{' was' if n == 1 else 's were'} given or taken back since the table was written. "
-                f"The next update takes {'it' if n == 1 else 'them'} in.{_will_change(_answered(m, sid, written))}{_goes_back(m, sid, written)}"
+                f"{n:,} answer{' was' if n == 1 else 's were'} given or taken back since the table was "
+                "written. The next update includes "
+                f"{'it' if n == 1 else 'them'}.{_will_change(_answered(m, sid, written))}{_goes_back(m, sid, written)}"
             )
         if m.can_run_jobs() and not ro:
             again: Any = (

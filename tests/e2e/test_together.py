@@ -68,10 +68,7 @@ def test_a_formula_says_how_many_rows_it_counts(world) -> None:  # noqa: F811
     ]["n"]
     assert f"{n} of 300" in said and "are left out" in said and "count, as 0" in said
     every = m.kpi_counts(t, "AVG(wait)")
-    assert (
-        every[0] == "It looks at all 300 rows of the table."
-        and "100 rows without wait are left out." in every
-    )
+    assert every[0] == "Counts all 300 rows of the table." and "100 rows without wait are left out." in every
     assert m.kpi_counts(t, "AVG(wai") == []
 
 

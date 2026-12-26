@@ -960,5 +960,5 @@ def test_a_mask_in_place_says_so_where_its_removal_is_asked_for(g) -> None:
     at.session_state["m"], at.session_state["cid"] = m, cid
     at.run()
     assert not at.exception, at.exception
-    assert "The mask is in place now. It stays until somebody approves taking it off" in _words(at)
+    assert "The mask stays in place until its removal is approved" in _words(at)
     assert "Nothing changes yet" not in _words(at)

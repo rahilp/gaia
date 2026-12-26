@@ -27,8 +27,9 @@ OUT_WORDS = (
 
 
 FAIL_WORDS = (
-    "**Most rows fail this today.** They are loaded all the same, and only counted. When most rows fail, the check or "
-    "the code is usually wrong. To look at that first, close this. To keep these rows out, choose Keep it aside."
+    "**Most rows fail this now.** They are still loaded, and only counted. When most rows "
+    "fail, the check or the code is usually wrong. Close this to look into it first. To keep "
+    "these rows out, choose Keep it aside."
 )
 
 
@@ -69,7 +70,7 @@ def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwarg
         if blanks
         else "Leave these rows out and approve"
         if x.parts
-        else "Approve it anyway",
+        else "Approve anyway",
         "Approved.",
         fn,
         args,

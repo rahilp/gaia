@@ -43,10 +43,10 @@ def test_another_kpi_that_counts_other_rows_is_named() -> None:
         return got[1] if got else ""
 
     text = said("Average wait at a repair", SOME, _kpi("Average delay", ALL))
-    assert "“Average delay” is about nearly the same thing and counts differently" in text
+    assert "“Average delay” measures nearly the same thing but counts differently" in text
     assert "That one: Average Waiting Minutes. This one: Average Waiting Minutes where" in text
     assert "was rejected" in said("Average wait", SOME, _kpi("Average waiting", ALL, "rejected"))
-    assert "drafted a moment ago" in said("Average wait", SOME, _kpi("Average wait time", ALL, "draft"))
+    assert "just drafted" in said("Average wait", SOME, _kpi("Average wait time", ALL, "draft"))
     assert not said("Average wait", SOME, _kpi("Average wait", SOME))  # the same formula
     assert not said("Average wait", SOME, _kpi("Average wait", ALL, asset="c.s.other"))
     assert not said("Average wait", SOME, _kpi("Number of visits", "COUNT(*)"))
@@ -86,7 +86,7 @@ class _Ten:
         return [dict(r) for r in self.db.execute(q.replace("`", '"').replace("TRY_CAST", "CAST"))]
 
 
-ALL_TEN = "Another part looks at all 10 rows of the table."
+ALL_TEN = "Another part counts all 10 rows of the table."
 LATE_PART = "One part counts only rows where late is 1: 2 of 10 (20.0%)."
 DONE = "Only rows where Visit Kind is D count: 8 of 10 (80.0%). The other 2 rows are left out."
 
@@ -99,14 +99,14 @@ DONE = "Only rows where Visit Kind is D count: 8 of 10 (80.0%). The other 2 rows
         ("SUM(IF(late = 1, 1, 0)) / COUNT(*)", [LATE_PART, ALL_TEN]),
         ("COUNT(DISTINCT CASE WHEN kind = 'D' THEN id END)", [DONE]),
         ("SUM(amount) FILTER (WHERE kind = 'D') / COUNT_IF(kind = 'D')", [DONE]),
-        ("COUNT(*)", ["It looks at all 10 rows of the table."]),
+        ("COUNT(*)", ["Counts all 10 rows of the table."]),
         (
             "COUNT(wait)",
-            ["It looks at all 10 rows of the table.", "6 rows without Waiting Minutes are left out."],
+            ["Counts all 10 rows of the table.", "6 rows without Waiting Minutes are left out."],
         ),
         (
             "SUM(amount) / COUNT(wait)",
-            ["It looks at all 10 rows of the table.", "One part leaves out 6 rows without Waiting Minutes."],
+            ["Counts all 10 rows of the table.", "One part leaves out 6 rows without Waiting Minutes."],
         ),
         # what can't be said for sure isn't said
         ("SUM(CASE WHEN kind = 'D' THEN amount WHEN kind = 'C' THEN 0 END)", []),

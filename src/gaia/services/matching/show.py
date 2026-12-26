@@ -188,7 +188,7 @@ def groups(g: Gaia, row: Row, most: int, skip: int) -> tuple[int, list[dict[str,
     if got is None or time.monotonic() - at > KEPT_S:
         got = measure(g, sid, plan, same=same, apart=apart, keep=0)
         if "groups" not in got.checks:
-            raise ValueError(" ".join(got.checks["problems"]) or "Gaia couldn't run these rules.")
+            raise ValueError(" ".join(got.checks["problems"]) or "These rules couldn't be run.")
         if len(kept) > 20:
             kept.clear()
         kept[key] = (time.monotonic(), got)

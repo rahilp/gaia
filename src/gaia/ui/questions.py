@@ -819,7 +819,7 @@ def panel(
             lead = (
                 f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
-                else f"Gaia has no more questions, but it isn't sure about {it}{waits}"
+                else f"No more questions, but confidence is low for {it}{waits}"
                 if guesses
                 else f"All questions about your columns are answered{waits}"
                 if done == total
@@ -831,8 +831,8 @@ def panel(
             left = " Answers are saved as you go. Unanswered columns stay drafts." if n else ""
             if guesses:
                 left += (
-                    f" Gaia is less than {ui.GUESS:.0%} sure about {it} it doesn't ask about. Its best guess stands "
-                    "in each draft below, for you to approve or change."
+                    f" Confidence is below {ui.GUESS:.0%} for {it} without a question. Review the best guess "
+                    "in each draft below, then approve or change it."
                 )
             st.markdown(
                 f'<div class="panel-title">{lead}</div>'

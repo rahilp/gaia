@@ -590,7 +590,7 @@ def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> N
     words = _words(at)
     assert "Ask in Genie" in words
     assert "The Genie space covers 3 approved tables and 1 official KPI." in words
-    assert "Gaia tested Genie with 2 questions about the official KPIs: 1 answered right" in words
+    assert "Genie was tested with 2 questions about the official KPIs: 1 answered correctly" in words
     assert "What is Revenue by store?" in words
     (link,) = [b for b in at.get("link_button") if b.proto.label == "Open in Genie"]
     assert link.proto.url == genie.state(g)["url"]

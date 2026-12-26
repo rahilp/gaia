@@ -249,9 +249,11 @@ def genie_card(m: AppModel) -> None:
             bits.append("Checking Genie's answers to the official KPI questions")
         elif ck and ck["status"] == "done" and ck["questions"]:
             bits.append(
-                f"Gaia tested Genie with {ck['questions']:,} question{'' if ck['questions'] == 1 else 's'} about the "
-                f"official KPIs: "
-                f"{ck['correct']:,} answered right" + ("" if ck["current"] else ", before the latest change")
+                (
+                    f"Genie was tested with {ck['questions']:,} question{'' if ck['questions'] == 1 else 's'} "
+                    f"about the official KPIs: {ck['correct']:,} answered correctly"
+                )
+                + ("" if ck["current"] else ", before the latest change")
             )
         meta("<br>".join(e(x) for x in bits))
         if sp["error"]:
@@ -981,8 +983,10 @@ def _to_decide(m: AppModel, failing_now: Collection[str]) -> None:
         return
     with st.container(key="notestrip_to_decide", horizontal=True, vertical_alignment="center"):
         st.markdown(
-            f"<b>{n} correction{' waits' if n == 1 else 's wait'} for you.</b> Gaia worked out what wrong values should "
-            f"be. {'It stands' if n == 1 else 'They stand'} under {'its rule' if n == 1 else 'their rules'} in the list of failing rules.",
+            f"<b>{n} correction{' waits' if n == 1 else 's wait'} for a decision.</b> Gaia drafted "
+            f"{'it' if n == 1 else 'them'} for values that break a rule. "
+            f"{'It is' if n == 1 else 'They are'} listed under "
+            f"{'its rule' if n == 1 else 'their rules'} below.",
             unsafe_allow_html=True,
             width="stretch",
         )
@@ -1512,9 +1516,9 @@ def _tight(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) ->
         return
     with st.container(key="notestrip_tight", horizontal=True, vertical_alignment="center"):
         st.markdown(
-            '<span class="gmi" aria-hidden="true">lightbulb</span>&ensp;'
-            f"<b>{len(some)} of these ranges look too tight.</b> A few values are just outside the usual range, close "
-            "enough to be real. Gaia recommends widening them. Look at the rows first.",
+            f'<span class="gmi" aria-hidden="true">lightbulb</span>&ensp;<b>{len(some)} of these '
+            "ranges look too tight.</b> A few values fall just outside them and look real. Gaia "
+            "recommends widening the ranges. Look at the rows first.",
             unsafe_allow_html=True,
             width="stretch",
         )
@@ -1526,8 +1530,8 @@ def _tight(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) ->
 @st.dialog("Widen these ranges", width="large", on_dismiss=redraw.closed("tight_"))
 def _tight_dialog(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) -> None:
     text(
-        "Each range below misses a few values that look real. Take the tick away where a value is wrong. That range "
-        "stays as it is."
+        "Each range below misses a few values that look real. Clear the checkbox where a value "
+        "is wrong, and that range stays as it is."
     )
     chosen = []
     for f in some:
@@ -1558,13 +1562,13 @@ def _tight_dialog(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, s
         ui._run().clear()
         if did["failed"]:
             st.warning(
-                f"{len(did['applied'])} of {n} are widened. The others stay as they are: "
+                f"{len(did['applied'])} of {n} widened. The others are unchanged: "
                 + " ".join(dict.fromkeys(did["failed"].values()))
             )
             return
         ui._done(
             f"{n} range{' is' if n == 1 else 's are'} widened."
-            + (" Gaia is checking the tables again." if did["checking"] else " The next check uses them.")
+            + (" The tables are being checked again." if did["checking"] else " The next check uses them.")
         )
 
 
@@ -1741,18 +1745,19 @@ def _off(m: AppModel, back: dict[str, Any]) -> None:
     cid = back["correction_id"]
     who = f" by {e(back['by'])}" if back["by"] else ""
     when = f", {e(ui._near(back['when']))}" if back["when"] else ""
-    why = f" Why: {e(back['why'].rstrip('.'))}." if back["why"] else ""
+    why = f" Reason: {e(back['why'].rstrip('.'))}." if back["why"] else ""
     with st.container(key=f"small_off_{cid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
-            f'<div class="panel-text"><b>{"Rejected" if back["rejected"] else "Taken back"}{who}{when}:</b> '
-            f"{e(back['title'])}.{why} Gaia doesn't draft it again by itself.</div>",
+            "<div "
+            f'class="panel-text"><b>{"Rejected" if back["rejected"] else "Taken back"}{who}{when}:</b> '
+            f"{e(back['title'])}.{why} It won't be drafted again automatically.</div>",
             unsafe_allow_html=True,
             width="stretch",
         )
-        pressed = back["may"] and st.button("Decide it again", key=f"cor_again_{cid}")
+        pressed = back["may"] and st.button("Reopen", key=f"cor_again_{cid}")
         if pressed and ui._guard(m.reopen_item, "dq_correction", cid) is not None:
             ui._run().clear()
-            ui._done("It waits for a decision again. Look at the values, then approve or reject it.")
+            ui._done("Reopened. Look at the values, then approve or reject it.")
 
 
 def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
@@ -1786,10 +1791,12 @@ def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
                 ui._run().clear()
                 still = any(t["target"] == where and t["leaving"] for t in m.corrected_tables())
                 ui._done(
-                    "Taken back. Until the corrected table is written again, it still holds the corrected values. See "
-                    "Corrected tables on this page."
+                    (
+                        "Taken back. The corrected table keeps these values until it is rebuilt. See Corrected "
+                        "tables on this page."
+                    )
                     if still
-                    else "Taken back. The corrected table shows these values as they were loaded again."
+                    else "Taken back. The corrected table shows the loaded values again."
                 )
 
 
@@ -1812,7 +1819,7 @@ def _corrected_tables(m: AppModel, shown: set[str]) -> None:
             if t["leaving"]:
                 st.warning(_leaving(m, t))
             elif not t["corrections"]:
-                meta("No corrections are in use. It shows the table as it was loaded.")
+                meta("No corrections in use. It shows the table as it was loaded.")
             for c in t["corrections"]:
                 if str(c["correction_id"]) not in shown:
                     _used(m, c, str(t["target"]))
@@ -1824,18 +1831,20 @@ def _leaving(m: AppModel, t: dict[str, Any]) -> str:
     what = f"{ui._plain(t['leaving'][0])}" if n == 1 else f"{n} corrections"
     by = [ui._plain(x) for x in t["read_by"]]
     who = (
-        f" Until then these still read the corrected values: {', '.join(by)}."
+        f" Until then, these still read the corrected values: {', '.join(by)}."
         + (
-            " A table that a mapping has built from them changes when it is built again."
+            " Tables built by a mapping change at their next build."
             if any(x.startswith("the mapping") for x in by)
             else ""
         )
         if by
-        else " No mapping or KPI in Gaia reads it. Someone who opens the table itself still sees the corrected values."
+        else (
+            " No mapping or KPI in Gaia reads it. Anyone who opens the table still sees the corrected values."
+        )
     )
     return (
-        f"Taken back, but still in this table: {what}. Gaia is taking {'it' if n == 1 else 'them'} out now. If that "
-        f"doesn't work, it tries again {m.publish_wait()}.{who}"
+        f"Taken back, but still in this table: {what}. {'It is' if n == 1 else 'They are'} being "
+        f"removed now. If that fails, Gaia tries again {m.publish_wait()}.{who}"
     )
 
 
@@ -1871,7 +1880,7 @@ def corrected_readers(m: AppModel) -> None:
                     if on and p["why_not"]
                     else _chosen(p, on)
                     if p["reads"]
-                    else "You see the rows that change first. Then Gaia writes the code again, for you to approve."
+                    else "Preview the rows that change. The code is then rewritten for your approval."
                     if m.can_run_jobs()
                     else "Reads the table as it was loaded. An engineer can change this.",
                     f"{i}_{p['id']}",
@@ -1907,11 +1916,13 @@ def _chosen(p: Mapping[str, Any], on: bool) -> str:
     want, other = ("corrected", "loaded") if on else ("loaded", "corrected")
     if p["code"] in ("waits", "writing"):
         state = (
-            "Its new code waits for approval." if p["code"] == "waits" else "Gaia is writing its code again."
+            "Its new code is waiting for approval."
+            if p["code"] == "waits"
+            else "Its code is being rewritten."
         )
         return f"You chose the {want} data. {state} Until that is approved, its table keeps reading the {other} data."
     if not on:
-        return "Reads the table as it was loaded, mistakes included."
+        return "Reads the table as it was loaded, including its errors."
     if not p["code"]:
         return "Its code isn't written yet. It will read the corrected data."
     return "Uses the corrected data, as do pipelines built from this mapping."
@@ -1920,28 +1931,36 @@ def _chosen(p: Mapping[str, Any], on: bool) -> str:
 @st.dialog("Change what this mapping reads", width="large")
 def _mapping_corrected(m: AppModel, pid: str, name: str, asset: str, on: bool) -> None:
     """What changes, before anything does. The choice alone moves no data: the code is written again and approved."""
-    with st.spinner("Getting the rows that change…"):
+    with st.spinner("Loading the rows that change…"):
         got = m.mapping_on_corrected(pid, asset)
     want, now = ("corrected", "loaded") if on else ("loaded", "corrected")
     text(
-        f"<b>{e(name)}</b> reads {mono(ui._short(asset))} as it was loaded. With the corrected data it gets the "
-        "values below instead."
+        (
+            f"<b>{e(name)}</b> reads {mono(ui._short(asset))} as it was loaded. The corrected data "
+            "changes these values."
+        )
         if on
-        else f"<b>{e(name)}</b> reads {mono(ui._short(asset))} with its corrections. With the loaded data it gets the "
-        "values below as they were loaded, mistakes included."
+        else (
+            f"<b>{e(name)}</b> reads {mono(ui._short(asset))} with its corrections. The loaded data "
+            "changes these values back, including their errors."
+        )
     )
     if not got["corrections"]:
-        text("No correction is in use in this table now, so no row changes.")
+        text("No corrections are in use in this table, so no rows change.")
     for c in got["corrections"]:
         text(f"<b>{e(c['title'])}</b>")
         if c["withheld"]:
             st.info(c["withheld"], icon=":material/visibility_off:")
         rule_rows.changed_rows(c["rows"], c["rows_hidden"], c["changed"], c["names"])
     meta(
-        f"Gaia then writes the mapping's code again. Its table keeps reading the {now} data until someone approves "
-        "that code, under Mapping."
+        (
+            f"The mapping's code is then rewritten. Its table keeps reading the {now} data until that "
+            "code is approved under Mapping."
+        )
         if got["has_code"]
-        else f"This mapping has no code yet, so nothing changes now. The first code reads the {want} data."
+        else (
+            f"This mapping has no code yet, so nothing changes now. Its first code will read the {want} data."
+        )
     )
     with st.container(horizontal=True, key="mapping_corrected_bar"):
         if st.button(f"Use the {want} data", type="primary", key="mapping_corrected_go") and ui._try(
@@ -1949,9 +1968,9 @@ def _mapping_corrected(m: AppModel, pid: str, name: str, asset: str, on: bool) -
         ):
             ui._run().clear()
             ui._done(
-                f"Chosen. Gaia is writing the code of {name} again, for you to approve."
+                f"Saved. The code of {name} is being rewritten for your approval."
                 if got["has_code"]
-                else f"Chosen. The first code of {name} reads the {want} data."
+                else f"Saved. The first code of {name} will read the {want} data."
             )
         if st.button("Cancel", key="mapping_corrected_no"):
             st.rerun()

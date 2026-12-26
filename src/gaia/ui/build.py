@@ -169,9 +169,7 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
                     (str(p["name"]) for p in projects if str(p["project_id"]) == str(pid)), "The project"
                 )
                 # another project opens in its place, with the same buttons
-                ui._done(
-                    f"{name} is archived. You can restore it under Archived projects, below the form in step 1."
-                )
+                ui._done(f"{name} is archived. Restore it under Archived projects, below the form in step 1.")
     elif projects and more.button("Cancel", key="np_cancel"):
         ss["np_open"] = False
         ui._clear_project_form(blank=True)
@@ -687,18 +685,20 @@ PROPOSE_STATE = {
 def not_all(m: AppModel, problems: Sequence[str], some: bool) -> None:
     """What the last proposal couldn't do for this table, and what to do about it."""
     text(
-        "<b>Gaia couldn't do all of this.</b> "
+        "<b>Some mappings couldn't be proposed.</b> "
         + (
-            "The columns below are drafted, and what is missing is here."
+            "The columns below are drafted. This is missing:"
             if some
-            else "No column is matched yet, and nothing you approved was changed."
+            else "No columns are matched yet. Nothing you approved was changed."
         )
     )
     for x in problems[:5]:
         meta(e(ui._err(x)))
     meta(
-        "Choose Propose mappings again to try once more. If it stops in the same place, show this to the engineer who "
-        "looks after Gaia."
+        (
+            "Choose Propose mappings again to retry. If it fails at the same point, contact the "
+            "engineer who manages Gaia."
+        )
         if m.can_run_jobs()
         else "An engineer or admin can propose the mappings again."
     )
@@ -740,7 +740,7 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         word, cls = PROPOSE_STATE.get(state["state"], ("", ""))
         problems = [] if live else state.get("problems") or []
         if problems and state["state"] == "done":
-            word, cls = ("Finished in part", "mid") if maps else ("Couldn't finish", "lo")
+            word, cls = ("Partly done", "mid") if maps else ("Couldn't finish", "lo")
         waits = live and (now.waits or state["state"] == "queued")
         if waits:
             word, cls = PROPOSE_STATE["queued"]
@@ -1081,9 +1081,10 @@ def _not_added(checks: dict[str, Any]) -> str:
         return ""
     many = len(cols) > 1
     return (
-        f"{', '.join(cols)} {'have' if many else 'has'} no total here. One row of the new table takes "
-        f"{'them' if many else 'it'} from several source rows, so the source's total would count "
-        f"{'them' if many else 'it'} more than once. Gaia compared {'them' if many else 'it'} row by row instead."
+        f"{', '.join(cols)} {'have' if many else 'has'} no total here. The source repeats "
+        f"{'them' if many else 'it'} on several rows for each row of the new table, so its total "
+        f"would count {'them' if many else 'it'} more than once. "
+        f"{'They were' if many else 'It was'} compared row by row instead."
     )
 
 
@@ -1322,10 +1323,10 @@ def _waits_for_build(m: AppModel, art: dict[str, Any]) -> str:
     name = ui.JOB_TITLES.get(PUBLISH_JOB, PUBLISH_JOB)
     said = f"Approved {ui._near(art.get('reviewed_at'))}. The run “{name}” builds the table"
     if not now.busy:
-        return f"{said}, and it starts by itself in a moment."
+        return f"{said}. It starts automatically in a moment."
     since = f" since {job_status.clock(now.began or now.at).removeprefix('today, ')}" if now.at else ""
     said += f". It waits{since} for its turn." if now.waits else f" and is running{since}."
-    return f"{said} {job_status.how_long(m, now)} This page shows it when the table is there."
+    return f"{said} {job_status.how_long(m, now)} The table appears here when it is ready."
 
 
 def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) -> None:
@@ -2367,7 +2368,9 @@ def _table_fits(m: AppModel, asset: str | None, fit: dict[str, Any], called: Any
     first = next(iter(fit["tables"]), None)
     was, now = ss.get("nkpi_moved") or ("", "")
     if asset and asset == now != was:
-        meta(f"{e(called(was))} doesn't have what this KPI needs, so Gaia used <b>{e(called(now))}</b>.")
+        meta(
+            f"{e(called(was))} doesn't have what this KPI needs, so <b>{e(called(now))}</b> is used instead."
+        )
         return True
     if not asset or first is None:
         return True

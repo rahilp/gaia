@@ -89,7 +89,7 @@ def test_a_quantity_nothing_was_found_for_takes_the_column_whose_meaning_says_it
 
 def test_retiring_a_filter_says_its_rows_come_back_at_the_next_build() -> None:
     said = screens._retire_effect("map_filter", {"rows_removed": 1518})
-    assert said.startswith("The 1,518 rows it leaves out come back the next time Gaia builds the table.")
+    assert said.startswith("The 1,518 rows it leaves out come back the next time the table is built.")
     assert "The row it leaves out comes back" in screens._retire_effect("map_filter", {"rows_removed": 1})
     assert "next build" in screens._retire_effect("mapping", {})
     assert screens._retire_effect("dq_rule", {}) == screens.RETIRE_EFFECT["dq_rule"]
@@ -110,7 +110,7 @@ def test_an_approved_table_says_which_run_it_waits_for(monkeypatch: Any) -> None
     said = build._waits_for_build(SimpleNamespace(), {"reviewed_at": "x"})  # type: ignore[arg-type]
     assert "Publish approved items" in said and "waits for its turn" in said and "about 9 minutes" in said
     now.busy = now.waits = False
-    assert "starts by itself in a moment" in build._waits_for_build(SimpleNamespace(), {})  # type: ignore[arg-type]
+    assert "starts automatically in a moment" in build._waits_for_build(SimpleNamespace(), {})  # type: ignore[arg-type]
 
 
 def test_two_drawings_of_the_page_never_approve_the_same_mapping(monkeypatch: Any) -> None:

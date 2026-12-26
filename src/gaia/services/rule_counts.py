@@ -530,7 +530,7 @@ def check(g: Gaia, row: Row) -> None:
         return
     got = count(g, row)
     if got is not None and got.error:
-        raise RuleCantRun(f"The formula of this rule can't run, so it isn't approved. {got.error}")
+        raise RuleCantRun(f"The rule's formula can't run, so the rule wasn't approved. {got.error}")
 
 
 def blanks_as_zero(g: Gaia, row: Row) -> tuple[str, list[str]] | None:

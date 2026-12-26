@@ -192,7 +192,7 @@ def test_a_person_may_keep_their_table_and_check_their_own_formula(fake):
     assert "how it is calculated" in at.warning[0].value and "a name" not in at.warning[0].value
     at.text_area(key="nkpi_words").set_value("Revenue of loads").run()
     _press(at, "Keep this table")
-    assert "Gaia finds nothing" not in _say(at)
+    assert "has nothing about" not in _say(at)
     _press(at, "Write the formula")
     at.text_area(key="nkpi_sql").set_value("AVG(gallons)").run()
     _press(at, "See what it comes to today")
@@ -228,8 +228,8 @@ def test_the_form_says_when_gaia_used_another_table(fake):
     at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
     _press(at, "Draft it")
     assert at.selectbox(key="nkpi_asset").value == SITES and at.text_area(key="nkpi_sql").value
-    assert "sales.loads doesn't have what this KPI needs, so Gaia used <b>sales.sites</b>" in _say(at)
-    assert "Gaia finds nothing" not in _say(at)
+    assert "sales.loads doesn't have what this KPI needs, so <b>sales.sites</b> is used instead" in _say(at)
+    assert "has nothing about" not in _say(at)
     _press(at, "Start over")
     assert "so Gaia used" not in _say(at)
 

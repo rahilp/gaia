@@ -55,11 +55,11 @@ class Checked:
     def advice(self) -> str:
         """What Gaia recommends, "" when nothing speaks against the rule."""
         if self.keep_other:
-            return f"Gaia recommends rejecting this one, or changing it so that it fits “{self.keep_other}”."
+            return f"Gaia recommends rejecting this rule or changing it to fit “{self.keep_other}”."
         if self.broken:
-            return "Gaia recommends rejecting it, or changing what it says."
+            return "Gaia recommends rejecting or rewording it."
         if self.doubts:
-            return "Gaia recommends changing the words or the SQL before you approve it."
+            return "Gaia recommends changing the wording or the SQL before you approve it."
         return ""
 
 
@@ -134,11 +134,11 @@ def _score(row: Row, wrong: list[str]) -> tuple[bool, bool, bool, float, str]:
 
 
 _BECAUSE = (
-    "it is approved already",
-    "nothing else speaks against it",
-    "it comes from what people said",
-    "Gaia is surer of it",
-    "it is the newer one",
+    "it is already approved",
+    "nothing contradicts it",
+    "it is based on what people said",
+    "it has higher confidence",
+    "it is newer",
 )
 
 
@@ -148,7 +148,7 @@ def _which(a: Row, b: Row, wrong_a: list[str], wrong_b: list[str]) -> tuple[Row,
     for x, y, why in zip(one, two, _BECAUSE, strict=True):
         if x != y:
             return (a if x > y else b), why  # type: ignore[operator]
-    return min(a, b, key=lambda r: str(r["rule_id"])), "one of them has to go"
+    return min(a, b, key=lambda r: str(r["only one of them should stay"])), "one of them has to go"
 
 
 def _apart(a: Row, b: Row, names: Mapping[str, str]) -> tuple[str, bool]:
@@ -195,15 +195,14 @@ def check(g: Gaia, row: Row, counts: Callable[[Row], Counted | None] | None = No
         if not said:
             continue
         if between:
-            out.against.append(f"“{r['name']}” is about the opposite. {said} Check that this is meant.")
+            out.against.append(f"“{r['name']}” covers the opposite case. {said} Check that this is intended.")
             continue
         its = [*doubts(r, names), _broken(g, r, counts(r))]
         keep, why = _which(row, r, wrong, [x for x in its if x])
         mine = keep["rule_id"] == row["rule_id"]
         kept = "this one" if mine else f"“{r['name']}”"
         out.against.append(
-            f"“{r['name']}” says something else about the same thing. {said} Gaia recommends keeping {kept}, "
-            f"because {why}."
+            f"“{r['name']}” conflicts with this rule. {said} Gaia recommends keeping {kept}, because {why}."
         )
         if not mine:
             out.keep_other = out.keep_other or str(r["name"])

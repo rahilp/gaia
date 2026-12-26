@@ -170,10 +170,9 @@ def _max_length(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: 
     return [
         Fix(
             CORRECT,
-            f"Allow up to {int(longest):,} characters. {_n(res.rows_failed, 'row is', 'rows are')} longer "
-            f"than the {int(res.spec.params['max']):,} the rule allows{_many(g, res)}. The column may have been "
-            "widened where it is loaded. Apply this only if those values are complete and right. With this the rule "
-            "passes.",
+            f"Allow up to {int(longest):,} characters. {_n(res.rows_failed, 'row is', 'rows are')} "
+            f"longer than the {int(res.spec.params['max']):,} the rule allows{_many(g, res)}. Apply "
+            "this only if those values are complete and correct. With this the rule passes.",
             edits={"params_json": items.dumps(params)},
             after_failed=after,
         )
@@ -217,9 +216,9 @@ def _range(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleR
     return [
         Fix(
             CORRECT,
-            f"Allow {' and '.join(said)}. {_n(res.rows_failed, 'row is', 'rows are')} outside the range "
-            f"({share:.0%} of the table){_many(g, res)}. Apply this only if those "
-            "values are real, such as refunds or corrections. With this the rule passes.",
+            f"Allow {' and '.join(said)}. {_n(res.rows_failed, 'row is', 'rows are')} outside the "
+            f"range ({share:.0%} of the table){_many(g, res)}. Apply this only if those values are "
+            "real, such as refunds or corrections. With this the rule passes.",
             edits={"params_json": items.dumps(params)},
             after_failed=after,
         )

@@ -820,7 +820,7 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
     elif not w["mappings"] and (problems := m.propose_status(pid).get("problems")):
         bar = build.strip(
             f"{key}_unmapped",
-            f"<b>Gaia couldn't match any column yet.</b> {e(ui._err(str(problems[0])))}",
+            f"<b>No columns are matched yet.</b> {e(ui._err(str(problems[0])))}",
         )
         if bar.button("Go to Propose mappings", key=f"{key}_unmapped_go", type="tertiary"):
             st.session_state["wizard_mapping"] = 1
@@ -971,12 +971,14 @@ def _without_join(m: AppModel, pid: str, key: str) -> None:
         name = _table_name(asset)
         bar = strip(
             f"{key}_nojoin_{zlib.crc32(asset.encode())}",
-            f"<b>{e(name)} isn't joined to anything yet.</b> Nothing can be read from it until a join links it to "
-            f"{e(_table_name(main))}, or to a table that is joined to {e(_table_name(main))}."
-            + (" If you know which columns hold the same key, add the join." if may else ""),
+            (
+                f"<b>{e(name)} isn't joined to anything yet.</b> Its columns can't be used until a join "
+                f"links it to {e(_table_name(main))}, directly or through another table."
+            )
+            + (" If you know which columns hold the same key, add a join." if may else ""),
         )
         if may:
-            with bar.popover("Add the join"):
+            with bar.popover("Add join"):
                 _join_form(m, pid, [a for a in m.project_sources(pid) if a != asset], main, asset, key)
 
 
@@ -993,7 +995,7 @@ def _join_form(m: AppModel, pid: str, others: list[str], main: str, asset: str, 
         f"Key column of {_table_name(left)}", m.join_columns(left), index=None, key=f"{k}_l_{left}"
     )
     b = st.selectbox(f"The same key in {_table_name(asset)}", m.join_columns(asset), index=None, key=f"{k}_r")
-    st.caption("Gaia tries it on your data and shows how many rows match, before you approve it.")
+    st.caption("The join is tested on your data. You see how many rows match before you approve it.")
     if (
         st.button("Measure and add", type="primary", key=f"{k}_go", disabled=not (a and b))
         and ui._guard(m.add_join, pid, left, asset, [(a, b)]) is not None
@@ -1001,7 +1003,7 @@ def _join_form(m: AppModel, pid: str, others: list[str], main: str, asset: str, 
         ui._recheck_due("map_join")
         ui._run().clear()
         st.toast(
-            "The join is added. After you approve it, press Propose mappings again to fill columns from it.",
+            "Join added. Approve it, then choose Propose mappings again to fill columns from it.",
             icon=":material/check_circle:",
         )
         st.rerun()
@@ -1014,16 +1016,18 @@ def add_up(m: AppModel, x: dict[str, Any], key: str) -> None:
     if not (said := advised(x)) or not m.can_create_mapping_project() or m.read_only():
         return
     if (
-        st.button(f"Draft the table that adds up {said['column']}", key=f"{key}_addup_{x['mapping_id']}")
+        st.button(f"Draft a table that adds up {said['column']}", key=f"{key}_addup_{x['mapping_id']}")
         and (made := ui._guard(m.add_up_first, str(x["mapping_id"]))) is not None
     ):
         ui._run().clear()
         st.session_state["np_made"] = made["project_id"]
         st.session_state["wizard_mapping"] = 1
         st.toast(
-            f"{made['name']} is its own mapping project now. Once its table is built, choose it as a source here in "
-            f"place of {_table_name(said['table'])}."
-            + (" Its row filters are drafted there. Approve them first." if made.get("filters") else ""),
+            (
+                f"Mapping project {made['name']} created. Once its table is built, choose it as a source "
+                f"here in place of {_table_name(said['table'])}."
+            )
+            + (" Its row filters are drafted. Approve them first." if made.get("filters") else ""),
             icon=":material/check_circle:",
         )
         st.switch_page(ui._pages()["Mapping workbench"])

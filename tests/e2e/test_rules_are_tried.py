@@ -92,7 +92,7 @@ def test_every_kind_of_formula_is_run(world) -> None:  # noqa: F811
     ]:
         bad = rule_counts.count(m.g, _row(sql, stops, "arrived_at", "planned_at"))
         assert bad and bad.error and says in bad.error and "Traceback" not in bad.error
-        with pytest.raises(RuleCantRun, match="can't run, so it isn't approved"):
+        with pytest.raises(RuleCantRun, match="can't run, so the rule wasn't approved"):
             rule_counts.check(m.g, _row(sql, stops, "arrived_at", "planned_at"))
 
 
@@ -141,7 +141,7 @@ def test_a_formula_that_cant_run_goes_back_once_and_is_never_approved(world, mon
     row = items.get_current(m.g.store, "business_rule", rid)
     assert row["confidence"] <= 0.3 and "The formula can't run" in json.loads(row["evidence_json"])[0]
     m.approve("business_rule", rid)
-    with pytest.raises(RuleCantRun, match="can't run, so it isn't approved"):
+    with pytest.raises(RuleCantRun, match="can't run, so the rule wasn't approved"):
         m.approve("business_rule", rid)
     at = _app(m, monkeypatch, _item_screen, ("business_rule", rid))
     assert any("can't run, so it can't be approved yet" in w.value for w in at.warning)
@@ -183,7 +183,7 @@ def test_what_the_second_look_finds_is_asked_with_an_answer(world, monkeypatch) 
     at = _app(m, monkeypatch, _item_screen, ("business_rule", rid))
     said = _words(at)
     assert "Should only deliveries count?" in said and "Pickups count too." in said
-    assert "Today 76 of 200 rows of ops.stops match this rule" in said and "Some that don't" in said
+    assert "76 of 200 rows of ops.stops match this rule now" in said and "Some that don't" in said
     assert "With it, 58 of 200 rows match" in said
     next(b for b in at.button if b.label == "Yes, change the formula").click().run()
     assert not at.exception, at.exception

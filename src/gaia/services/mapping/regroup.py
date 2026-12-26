@@ -254,7 +254,7 @@ def try_again(g: Gaia, row: Mapping[str, Any]) -> dict[str, Any]:
         if no_access(ValueError(str(val.get("error")))):
             return {}  # says nothing about the formula
         raise ValueError(
-            f"Gaia tried the formula of {column.name} on your data again and it doesn't run: "
+            f"The formula of {column.name} no longer runs on your data: "
             f"{str(val.get('error')).rstrip('.')}. Change the formula or choose another column first."
         )
     rest = {k: v for k, v in was.items() if k not in ("compiled", "error", "expr")}

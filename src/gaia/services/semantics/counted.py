@@ -151,16 +151,16 @@ def says(g: Gaia, asset: str, sql: str, names: Mapping[str, str], *, count: bool
         if rows and p.column and p.average and (zero := int(got[f"z{i}"] or 0)):
             out.append(f"{_n(zero)} where {called} is 0 {'counts' if zero == 1 else 'count'}, as 0.")
     if rows and not any(p.where for p in found):
-        out.insert(0, f"It looks at all {_n(rows)} of the table.")
+        out.insert(0, f"Counts all {_n(rows)} of the table.")
     elif rows and not all(p.where for p in found):
-        out.append(f"Another part looks at all {_n(rows)} of the table.")
+        out.append(f"Another part counts all {_n(rows)} of the table.")
     return list(dict.fromkeys(out))
 
 
 _STATE = {
     "rejected": ", which was rejected,",
     "retired": ", which is retired,",
-    "draft": ", which you drafted a moment ago,",
+    "draft": ", which you just drafted,",
 }
 
 
@@ -191,8 +191,8 @@ def beside(
             continue
         said = _STATE.get(str(k.get("status")), "")
         return k, (
-            f"“{k['name']}”{said} is about nearly the same thing and counts differently, so the two show different "
-            f"numbers. That one: {formula_words(theirs, names)}. This one: {formula_words(sql, names)}. Gaia "
-            "recommends keeping one of them, or giving this one a name that says how it differs."
+            f"“{k['name']}”{said} measures nearly the same thing but counts differently. That one: "
+            f"{formula_words(theirs, names)}. This one: {formula_words(sql, names)}. Gaia recommends "
+            "keeping one of them, or giving this one a name that shows the difference."
         )
     return None

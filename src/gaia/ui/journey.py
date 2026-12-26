@@ -152,7 +152,7 @@ def _on_the_way(m: AppModel) -> None:
         vertical_alignment="center",
     ):
         st.markdown(
-            f"Being connected: {said}. The next steps are on the first page of Pipelines. Tables show in the list above "
+            f"Being connected: {said}. Continue on the first page of Pipelines. Tables appear above "
             "once they are in Databricks.",
             unsafe_allow_html=True,
             width="stretch",

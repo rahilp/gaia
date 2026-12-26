@@ -1137,8 +1137,8 @@ def propose_branch(
         except Exception as e:
             log.warning("the source of %s was not worked out", t.name, exc_info=e)
             asks = (
-                f"Gaia couldn't finish its look for the source of {t.name}, because reading the data failed "
-                f"({said_error(e)}). Where does it come from?"
+                f"No source was found for {t.name}, because reading the data failed ({said_error(e)}). "
+                "Where does it come from?"
             )
             d = d.model_copy(update={"question_for_owner": asks, "confidence": min(d.confidence, 0.4)})
         d, val = run(t.name.lower(), d)

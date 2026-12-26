@@ -787,7 +787,8 @@ def add_join(
             *items.WAITING,
         ):
             raise ValueError(
-                f"{AssetRef.parse(left).table} and {AssetRef.parse(right).table} are joined already. Change that join instead."
+                f"{AssetRef.parse(left).table} and {AssetRef.parse(right).table} are already joined. "
+                "Change that join instead."
             )
     e = JoinEdge(left, keys[0][0], right, keys[0][1], extra_keys=list(keys[1:]))
     e.evidence.append(WROTE.format(who=actor))
@@ -798,8 +799,7 @@ def add_join(
         raise ValueError(f"That join doesn't run: {scrub_error(str(ex).splitlines()[0], 200)}") from ex
     if not e.matched_rows:
         raise ValueError(
-            f"No row of {AssetRef.parse(left).table} finds a match that way, so the join would bring nothing in. "
-            "Choose other columns."
+            f"No row of {AssetRef.parse(left).table} finds a match on these columns. Choose other columns."
         )
     (row,) = write_joins(g, project, [e], reviewer_for(g, left), None, replace=True, by_whom=f"user:{actor}")
     return row
