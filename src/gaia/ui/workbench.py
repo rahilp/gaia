@@ -452,9 +452,9 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
     called = _name_field(m, r, key) if named else None
     if text is not None and here:
         field = f"{key}_text_{t}_{iid}_{r['version']}"
-        typed = st.session_state.setdefault("_typed", {})  # kept while another draft is open (D-227)
-        text = st.text_area("Description", typed.get(field, text), key=field, height=112, max_chars=1000)
-        typed[field] = text
+        start = ui._yours(t, iid, r["version"]).get("description") or text
+        # kept while another draft is open (D-227)
+        text = ui._typed_in(st.text_area, "Description", start, key=field, height=112, max_chars=1000)
     elif text or d["body"]:
         label = (
             "Description"
@@ -540,13 +540,12 @@ def _name_field(m: AppModel, r: dict[str, Any], key: str) -> str:
     """The name, to change right here, with Gaia's other guess and a word about tables that have it already."""
     t, iid, was = str(r["item_type"]), str(r["item_id"]), str(r.get("business_name") or "")
     field = f"{key}_name_{t}_{iid}_{r['version']}"
-    typed = st.session_state.setdefault("_typed", {})
 
     def use(name: str) -> None:
-        st.session_state[field] = typed[field] = name
+        st.session_state[field] = name
 
-    name = st.text_input("Name", typed.get(field, was), key=field, max_chars=120)
-    typed[field] = name
+    start = ui._yours(t, iid, r["version"]).get("business_name") or was
+    name = ui._typed_in(st.text_input, "Name", start, key=field, max_chars=120)
     if t == "table_meaning":
         others, better = m.tables_called(str(r["asset_id"]), name)
         if others:
@@ -760,7 +759,9 @@ def _buttons(
             "primary" if (advice or {}).get("verdict") == "reject" else "secondary"
         )
         with st.popover("Reject", width=116, type=no):
-            reason = st.text_input("Why is it wrong?", ui.reject_reason(advice), key=f"{key}_why_{t}_{iid}")
+            reason = ui._typed_in(
+                st.text_input, "Why is it wrong?", ui.reject_reason(advice), key=f"{rk}_why"
+            )
             if need.button("Reject it", key=f"{rk}_no", needs=reason) and ui._guard(m.reject, t, iid, reason):
                 _decided(r, key, at, lambda: ui._remember_rejected(key, r, f"Rejected: {_name(d)}."))
 
@@ -1103,7 +1104,7 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
             act = st.container(horizontal=True, width="content")
             if may:
                 with act.popover("Reject"):
-                    why = st.text_input("Why is it wrong?", key=f"{key}_why_{jid}")
+                    why = ui._typed_in(st.text_input, "Why is it wrong?", key=f"{key}_why_{jid}")
                     if need.button("Reject it", key=f"{key}_no_{jid}", needs=why) and ui._guard(
                         m.reject, "map_join", jid, why
                     ):
@@ -1715,7 +1716,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
         )
         if mine:
             with st.popover("Withdraw it"):
-                why = st.text_input("Why?", key=f"{key}_wd_{cid}")
+                why = ui._typed_in(st.text_input, "Why?", key=f"{key}_wd_{cid}")
                 if need.button("Withdraw", key=f"{key}_wdgo_{cid}", needs=why, on_click=press) and ui._guard(
                     m.reject, "gov_control", cid, why
                 ):
@@ -1724,7 +1725,8 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
     with st.container(horizontal=True, vertical_alignment="center"):
         if row["kind"] == "mask" and row["operation"] == "apply" and not c["unchecked"]:
             _other_mask(m, row, c, key)
-        note = st.text_input(
+        note = ui._typed_in(
+            st.text_input,
             "Note",
             key=f"{key}_note_{cid}",
             placeholder="Add a note (optional)",
@@ -1732,7 +1734,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
             width="stretch",
         )
         with st.popover("Reject"):
-            why = st.text_input("Why is it wrong?", key=f"{key}_why_{cid}")
+            why = ui._typed_in(st.text_input, "Why is it wrong?", key=f"{key}_why_{cid}")
             if need.button("Reject it", key=f"{key}_no_{cid}", needs=why, on_click=press) and ui._guard(
                 m.reject, "gov_control", cid, why
             ):

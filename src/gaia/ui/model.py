@@ -48,7 +48,16 @@ from gaia.domain.scrub import (
     scrub_error,
 )
 from gaia.domain.sensitivity import NOT_SENSITIVE, Verdict
-from gaia.services import access, access_log, items, job_state, leftout, module_setup, snapshot
+from gaia.services import (
+    access,
+    access_log,
+    business_rules,
+    items,
+    job_state,
+    leftout,
+    module_setup,
+    snapshot,
+)
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
@@ -2521,8 +2530,6 @@ class AppModel:
         if self.alone():
             return False
         if item_type == "business_rule":
-            from gaia.services import business_rules
-
             if "statement_approved_by" not in row:
                 row = items.get_current(self.g.store, "business_rule", str(row.get("item_id") or "")) or {}
             first = str(row.get("statement_approved_by") or "").lower()
@@ -2578,7 +2585,7 @@ class AppModel:
         elif item_type == "dq_correction":
             detail["preview"] = _loads(row.get("preview_json"), []) or []
             if row["status"] in items.WAITING and row.get("column_name") and not self.read_only():
-                detail["rows"] = self._rows_it_changes(row)
+                detail["rows"], detail["rows_total"] = self._rows_it_changes(row)
         elif item_type == "dq_rule":
             detail["dry_run"] = {
                 "rows_checked": row.get("dryrun_rows_checked"),
@@ -2819,19 +2826,21 @@ class AppModel:
             return {}
         return cast(Row, self._kept_a_while(("rows", row["rule_id"], row["version"]), again))
 
-    def _rows_it_changes(self, row: Row) -> list[Row]:
+    def _rows_it_changes(self, row: Row) -> tuple[list[Row], int]:
+        """Some of the rows a correction changes, and how many it changes in all."""
         from gaia.services.quality import correct
 
-        def read() -> list[Row]:
+        def read() -> tuple[list[Row], int]:
             try:
                 return correct.rows_of(self.g, row)
             except Exception as e:  # the values and their counts are shown either way
                 log.info("no rows for %s: %s", row["correction_id"], scrub_error(e, 200))
-                return []
+                return [], 0
 
         if not self.can_view_values(str(row["asset_id"])):
-            return []
-        return cast(list[Row], self._kept_a_while(("fix", row["correction_id"], row["version"]), read))
+            return [], 0
+        rows, total = self._kept_a_while(("fix", row["correction_id"], row["version"]), read)
+        return cast(list[Row], rows), int(total)
 
     def failing_rows(self, rule_id: str) -> dict[str, Any]:
         """The rows that broke a waiting rule when it was tried: ``samples`` as this person may see them, ``hidden``
@@ -2958,7 +2967,7 @@ class AppModel:
             seen = {k: v for k, v in r.items() if str(k).lower() not in hidden}
             if seen and seen not in rows:
                 rows.append(seen)
-        find = self.failing_query(rule_id) if gone else ""
+        find = self.failing_query(rule_id, full=True) if gone else ""
         names = last.get("names")
         rows = [{head(k, names): v for k, v in r.items()} for r in rows]
         if (self.review.get("dq_rule", rule_id)).get("rule_type") in WHOLE:
@@ -3578,6 +3587,8 @@ class AppModel:
                 or leftout.is_agreed(what)
                 or (changing and what == leftout.signature(item_type, item_id, row))
                 or not self.review.may(self.actor, row, item_type, "approve")
+                # a business rule leaves rows out once its SQL is approved, after its words
+                or (item_type == "business_rule" and (changing or business_rules.pending_half(row) != "sql"))
             ):
                 continue
             new.append(what)
@@ -3585,7 +3596,7 @@ class AppModel:
                 parts = leftout.parts(self.g, item_type, then)
                 found += [x for p in parts if (x := self._left_out(p, item_type, item_id)).total]
             except leftout.CantShow as e:
-                if then.get("action") != "quarantine":
+                if then.get("action") != "quarantine" and not isinstance(e, leftout.CantTell):
                     raise
                 # those rows are kept aside, so they can still be looked at
                 found.append(leftout.Seen(str(e), 0, None))
@@ -4086,8 +4097,10 @@ class AppModel:
             )
         return f"The rule is approved. Gaia tried it: {res.rows_failed:,} of {res.rows_checked:,} rows fail it today."
 
-    def failing_query(self, rule_id: str) -> str:
-        """The query for every row that fails a rule, for someone to run with their own access."""
+    def failing_query(self, rule_id: str, *, full: bool = False) -> str:
+        """The query for every row that fails a rule, for someone to run with their own access. ``full``: to copy
+        from the page, with each table's catalog, which a local copy of the data has no use for."""
+        from gaia.adapters.databricks.sql import quote_name
         from gaia.services.quality.compiler import compile_rule
         from gaia.services.quality.rules import spec_from_row
 
@@ -4098,8 +4111,12 @@ class AppModel:
         try:
             spec, schema = spec_from_row(row), self.g.collector.describe(asset)
             ref = spec.params.get("ref_asset") if spec.type == "referential" else None
-            there = self.g.engine.table_name(AssetRef.parse(str(ref))) if ref else None
-            table = self.g.engine.table_name(asset)
+
+            def name(a: AssetRef) -> str:
+                return quote_name(a.catalog, a.schema_, a.table) if full else self.g.engine.table_name(a)
+
+            there = name(AssetRef.parse(str(ref))) if ref else None
+            table = name(asset)
             c = compile_rule(spec, schema, table, ref_table=there)
         except Exception:
             return ""
@@ -4261,6 +4278,9 @@ class AppModel:
         """Undo this person's own decisions: (item type, id, the version they decided on). Each is checked on
         its own; the ones that changed since are left alone and said (D-177)."""
         undone, kept = 0, []
+        yours: dict[
+            tuple[str, str, int], Row
+        ] = {}  # what they had written over the draft, by its new version
         last: tuple[str, Row] | None = None
         for item_type, item_id, version in decided:
             try:
@@ -4284,6 +4304,15 @@ class AppModel:
                 kept.append(str(e.args[0] if e.args else e))
                 continue
             undone += 1
+            fields = ITEM_TYPES[item_type].editable if item_type in ITEM_TYPES else ()
+            if int(was["version"]) != version and (
+                own := {
+                    f: was.get(f)
+                    for f in fields
+                    if f not in ("pii", "semantic_type") and was.get(f) != row.get(f)
+                }
+            ):
+                yours[item_type, item_id, int(row["version"])] = own
             if row.get("review_note") == items.UNDONE and item_type in (
                 "column_meaning",
                 "table_description",
@@ -4293,7 +4322,7 @@ class AppModel:
                 last = (item_type, row)
         if last is not None:
             self._withdraw(*last)
-        return {"undone": undone, "kept": kept}
+        return {"undone": undone, "kept": kept, **({"yours": yours} if yours else {})}
 
     def take_back(self, decided: list[tuple[str, str, int]]) -> list[Row]:
         """Retire what this person approved a moment ago and that can't wait again as a draft (D-265)."""
@@ -5513,6 +5542,7 @@ class AppModel:
                         **shown,
                         "preview": d["preview"],
                         "swap": correct.swapped(r),
+                        "params": items.loads(r["params_json"], {}),
                         "withheld": d.get("values_withheld"),
                         "may": self._may_correct(r),
                     }

@@ -147,7 +147,7 @@ def test_tables_without_new_data_are_one_problem(world, monkeypatch) -> None:  #
     assert not at.exception and m.problems() == {"open": 0, "taken": 2}
     at.button(key="late_open").click().run()
     assert m.problems() == {"open": 2, "taken": 0}
-    at.text_input(key="late_why").set_value("The job ran again").run()
+    next(x for x in at.text_input if x.label == "What fixed it").set_value("The job ran again").run()
     at.button(key="late_resolved").click().run()
     assert not at.exception and m.problems() == {"open": 0, "taken": 0}
     note = m.owner_note(rids[0])

@@ -844,17 +844,21 @@ def glossary() -> None:
             )
             _draw_foot("gl", len(shown), TERMS_PAGE)
     if right is not None:
-        with right.container(key="panel_side"), st.form("term", border=False, clear_on_submit=False):
+        with right.container(key="panel_side"):
             st.markdown('<div class="panel-title">Add or change a term</div>', unsafe_allow_html=True)
             n = int(st.session_state.get("gl_saved", 0))  # a saved term leaves an empty form for the next one
-            term = st.text_input("Term", key=f"gl_term_{n}")
-            definition = st.text_area("Definition", height=90, key=f"gl_definition_{n}")
-            syn = st.text_input(
-                "Synonyms (optional)", placeholder="another name; an old name", key=f"gl_syn_{n}"
+            # not a form: what is typed in one never leaves the browser before it is sent, so it can't be kept
+            term = ui._typed_in(st.text_input, "Term", key=f"gl_term_{n}")
+            definition = ui._typed_in(st.text_area, "Definition", height=90, key=f"gl_definition_{n}")
+            syn = ui._typed_in(
+                st.text_input,
+                "Synonyms (optional)",
+                placeholder="another name; an old name",
+                key=f"gl_syn_{n}",
             )
-            owner = st.text_input("Owner (optional)", key=f"gl_owner_{n}")
+            owner = ui._typed_in(st.text_input, "Owner (optional)", key=f"gl_owner_{n}")
             if (
-                st.form_submit_button("Save term", type="primary", width="stretch")
+                st.button("Save term", key="gl_save", type="primary", width="stretch")
                 and ui._guard(m.save_term, term, definition, syn, owner) is not None
             ):
                 st.session_state["gl_saved"] = n + 1
@@ -947,6 +951,9 @@ def rules() -> None:
                 fresh |= {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
                 every = sorted(every, key=lambda r: str(r["rule_id"]) not in fresh)
                 st.session_state.pop("br_said", None)
+                box, sent = st.session_state.pop("br_sent", ("", ""))
+                if box and st.session_state.get(box, sent) == sent:  # they are here: it is for the next ones
+                    ui._start_again(box)
             elif said:
                 st.markdown(
                     f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said)}”. Name the table or '
@@ -1038,9 +1045,9 @@ def _write_rule_dialog(m: AppModel) -> None:
     if how == "With SQL":
         ui._write_business_rule(m)
         return
-    words = st.text_area(
+    words = ui._typed_in(
+        st.text_area,
         "What is the rule?",
-        value=st.session_state.get("br_said", ""),
         key="br_words",
         height=110,
         placeholder="An order is large when its total is 1,000 or more.",
@@ -1058,6 +1065,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         disabled=desk.going(m, "business_rules"),
     ):
         st.session_state["br_said"] = words
+        st.session_state["br_sent"] = ("br_words", words)
         desk.start(
             m,
             "business_rules",
@@ -1074,7 +1082,8 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
             "stored procedure or workshop notes. Gaia drafts the rules it finds, and people approve every one.</div>",
             unsafe_allow_html=True,
         )
-        text = st.text_area(
+        text = ui._typed_in(
+            st.text_area,
             "Paste it here",
             height=130,
             key="br_text",
@@ -1101,6 +1110,7 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
         if go:
             same = text.strip() == str(goal.get("text") or "")[:2000].strip()
             ref = goal.get("origin_ref") if same else None
+            st.session_state["br_sent"] = ("br_text", text)
             desk.start(
                 m,
                 "business_rules",

@@ -761,14 +761,14 @@ def copies_dropped(g: Gaia, row: Row) -> str:
     )
 
 
-def rows_of(g: Gaia, row: Row) -> list[dict[str, Any]]:
-    """Some of the rows a waiting correction changes, as the table's other corrections leave them. Empty for one that
+def rows_of(g: Gaia, row: Row) -> tuple[list[dict[str, Any]], int]:
+    """Some of the rows a waiting correction changes, and how many it changes, as the table's other corrections leave them. Empty for one that
     takes whole rows out."""
     from gaia.services.quality.executor import rows_changed
 
     fix = from_row(row)
     if not fix.column:
-        return []
+        return [], 0
     asset = AssetRef.parse(str(row["asset_id"]))
     schema = g.collector.describe(asset)
     good, _ = usable(schema, active(g, asset.asset_id))

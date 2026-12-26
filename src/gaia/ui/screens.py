@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal, NoReturn, cast, get_args
 
 import altair as alt
 import pandas as pd
@@ -41,6 +41,7 @@ from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.filters import leaves_rows
 from gaia.services.mapping.regroup import NotGrouped
 from gaia.services.review import (
+    AlreadyDecided,
     PermissionDenied,
     approvable_together,
     asks_if_personal,
@@ -177,7 +178,20 @@ def _header(title: str, sub: str = "", *, leaf: str = "") -> Any:
         horizontal=True, gap="small", vertical_alignment="bottom", width="content", key="pagehead_right"
     )
     _masking_banner()
+    _said_up_here()
     return right
+
+
+def _said_up_here() -> None:
+    """What was decided on an item's own page, said on the page it was opened from, with its Undo there too. And
+    that someone else decided something first."""
+    ss = st.session_state
+    if said := ss.pop("_elsewhere", None):
+        st.info(said, icon=":material/info:")
+    last = ss.get("item_undo") or {}
+    if last.get("on") and last["on"] == ss.get("_at"):
+        _undo_strip(_model(), "item")
+    leaving.waiting()
 
 
 def _keep(*keys: str) -> None:
@@ -198,6 +212,28 @@ def _keep_no_more(*keys: str) -> None:
     kept = st.session_state.get("_kept_fields") or {}
     for k in keys:
         kept.pop(k, None)
+
+
+def _typed_in(field: Any, label: str, start: Any = "", *, key: str, **kw: Any) -> str:
+    """A text box whose words are still there when someone comes back, also when they went straight to another page
+    without leaving the box first. ``key`` names the item the words are about, and its version: with one key for all,
+    the next item opened with the words meant for this one. ``start``: what the box says before anyone types."""
+    _keep(key)
+    st.session_state.setdefault(key, "" if start is None else str(start))
+    return str(field(label, key=key, **kw) or "")
+
+
+def _start_again(*keys: str) -> None:
+    """Forget what was typed: the boxes are gone from the page, and start from their first words next time."""
+    _keep_no_more(*keys)
+    for k in keys:
+        st.session_state.pop(k, None)
+
+
+def _yours(item_type: str, item_id: Any, version: Any) -> dict[str, Any]:
+    """What a person had written in place of Gaia's draft before they pressed Undo: its boxes start from that."""
+    every: dict[tuple[str, str, int], dict[str, Any]] = st.session_state.get("_yours") or {}
+    return every.get((item_type, str(item_id), int(version)), {})
 
 
 def _hold_typed() -> None:
@@ -526,6 +562,8 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
     except (PermissionDenied, PermissionError) as e:
         st.error(f"Not allowed: {_err(e)}")
         return None
+    except AlreadyDecided as e:
+        _decided_elsewhere(e)
     except (ValueError, KeyError) as e:
         st.error(_err(e))
         return None
@@ -540,6 +578,20 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
     if told := _said(out) if _said else "Done.":  # "" when the page says itself how it went
         st.success(told)
     return True if out is None else out
+
+
+def _decided_elsewhere(e: AlreadyDecided) -> NoReturn:
+    """Someone else was first, or the same person in another tab: say who and when, and draw the page again, so
+    that the item is off the list."""
+    if e.decided and e.by:
+        who = "You" if _model().is_me(e.by) else _who_words(e.by)
+        said = f"{who} already {e.did} this, {_near(e.at)}. Nothing was saved now."
+    else:
+        said = _err(e)
+    st.session_state["_elsewhere"] = said
+    _shut()
+    _run().clear()
+    st.rerun()
 
 
 def _try(fn: Any, *args: Any) -> bool:
@@ -1789,10 +1841,17 @@ FIELD_HELP: dict[str, str] = {
 }
 
 
-def _item_fields(m: AppModel, item_type: str, row: dict[str, Any], fields: list[str], key: str) -> Any:
+def _item_fields(
+    m: AppModel,
+    item_type: str,
+    row: dict[str, Any],
+    fields: list[str],
+    key: str,
+    yours: dict[str, Any] | None = None,
+) -> Any:
     """``_field_editor`` for an item. A mapping's source is picked from the project's columns, and the SQL follows it."""
     if item_type != "mapping" or not {"source_refs_json", "transform_expr"} <= set(fields):
-        return _field_editor(row, fields, key, LONG_TEXT.get(item_type))
+        return _field_editor(row, fields, key, LONG_TEXT.get(item_type), yours)
     from gaia.services.mapping.reads import one_source, with_source
 
     sql = str(row.get("transform_expr") or "")
@@ -1809,7 +1868,10 @@ def _item_fields(m: AppModel, item_type: str, row: dict[str, Any], fields: list[
         help="The columns of this project's source tables. The SQL changes with it.",
     )
     new = with_source(sql, picked) if picked and picked != now else sql
-    typed = st.text_area(
+    if yours and yours.get("transform_expr") and new == sql:
+        new = str(yours["transform_expr"])
+    typed = _typed_in(
+        st.text_area,
         "SQL that fills the column",
         new,
         key=f"{key}_transform_expr_{picked}",
@@ -1817,7 +1879,7 @@ def _item_fields(m: AppModel, item_type: str, row: dict[str, Any], fields: list[
         help="For a plain copy this is only the column. Change it to work the value out in another way.",
     )
     rest = [f for f in fields if f not in ("source_refs_json", "transform_expr")]
-    edits = _field_editor(row, rest, key)
+    edits = _field_editor(row, rest, key, yours=yours)
     if edits is None or typed.strip() == sql.strip():
         return edits
     return {**edits, "transform_expr": typed.strip()}
@@ -1828,45 +1890,52 @@ LONG_TEXT = {"table_description": {"description"}}
 
 
 def _field_editor(
-    row: dict[str, Any], fields: list[str], key: str, long: set[str] | None = None
+    row: dict[str, Any],
+    fields: list[str],
+    key: str,
+    long: set[str] | None = None,
+    yours: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Inputs for the editable fields: choices as dropdowns, JSON checked. Returns changed fields, or
-    None when something isn't valid (the error is shown next to the field)."""
+    None when something isn't valid (the error is shown next to the field). ``yours``: ``_yours``."""
+    yours = yours or {}
     edits: dict[str, Any] = {}
     ok = True
     for k in fields:
         label = FIELD_LABELS.get(k, k.replace("_", " ").capitalize())
         val = row.get(k)
         cur = "" if val is None else str(val)
+        start = str(yours.get(k) or "") if k in yours else cur
         if k in FIELD_CHOICES:
             opts = FIELD_CHOICES[k] if cur in FIELD_CHOICES[k] or not cur else [cur, *FIELD_CHOICES[k]]
             words = CHOICE_WORDS.get(k, {})
+            _keep(f"{key}_{k}")
+            st.session_state.setdefault(f"{key}_{k}", start if start in opts else opts[0])
             new = st.selectbox(
                 label,
                 opts,
-                index=opts.index(cur) if cur in opts else 0,
                 key=f"{key}_{k}",
                 format_func=lambda v, words=words: words.get(v) or v.replace("_", " ").capitalize(),
                 help=FIELD_HELP.get(k),
             )
         elif k == "code" or k.endswith(("_sql", "_expr")):
-            new = st.text_area(label, cur, key=f"{key}_{k}", height=160 if k == "code" else 80)
+            new = _typed_in(st.text_area, label, start, key=f"{key}_{k}", height=160 if k == "code" else 80)
         elif long and k in long:
-            new = st.text_area(label, cur, key=f"{key}_{k}", height=110, max_chars=1000)
+            new = _typed_in(st.text_area, label, start, key=f"{key}_{k}", height=110, max_chars=1000)
         elif k.endswith("_json") and _plain_json(k, row, key):
-            parts, fine = _json_editor(label, k, json.loads(cur or "[]"), f"{key}_{k}")
+            parts, fine = _json_editor(label, k, json.loads(cur or "[]"), f"{key}_{k}", yours.get(k))
             ok = ok and fine
             new = cur if parts == json.loads(cur or "[]") else json.dumps(parts)
         elif k.endswith("_json"):
             label = f"{label} (JSON)"
-            new = st.text_area(label, cur, key=f"{key}_{k}", height=90)
+            new = _typed_in(st.text_area, label, start, key=f"{key}_{k}", height=90)
             try:
                 json.loads(new or "null")
             except ValueError:
                 st.error(f"{label} isn't valid JSON.")
                 ok = False
         else:
-            new = st.text_input(label, cur, key=f"{key}_{k}")
+            new = _typed_in(st.text_input, label, start, key=f"{key}_{k}")
         if new != cur:
             edits[k] = new
     return edits if ok else None
@@ -1940,22 +2009,25 @@ def _names_in(text: str) -> list[str]:
     return [x.strip() for x in text.split(",") if x.strip()]
 
 
-def _json_editor(label: str, k: str, v: Any, key: str) -> tuple[Any, bool]:
-    """Fields for a stored list, table or set of settings. Returns the new value and whether it can be saved."""
+def _json_editor(label: str, k: str, v: Any, key: str, yours: Any = None) -> tuple[Any, bool]:
+    """Fields for a stored list, table or set of settings. Returns the new value and whether it can be saved.
+    ``yours``: the settings as a person had them before they pressed Undo."""
     if k == "group_by_json":
         st.markdown(f"**{label}**")
         st.caption("Clear a field to stop grouping by it.")
         parts = [
-            st.text_input(f"Part {i + 1}", x, key=f"{key}_{i}", label_visibility="collapsed")
+            _typed_in(st.text_input, f"Part {i + 1}", x, key=f"{key}_{i}", label_visibility="collapsed")
             for i, x in enumerate(v)
         ]
-        parts.append(st.text_input("Add one more", "", key=f"{key}_new", placeholder="A column or SQL"))
+        parts.append(
+            _typed_in(st.text_input, "Add one more", key=f"{key}_new", placeholder="A column or SQL")
+        )
         return [x.strip() for x in parts if x.strip()], True
     if isinstance(v, list) and v and {"target_column", "expr"} <= set(v[0]):
         st.markdown(f"**{label}**")
         rows = []
         for i, x in enumerate(v):
-            typed = st.text_input(str(x["target_column"]), str(x["expr"] or ""), key=f"{key}_{i}")
+            typed = _typed_in(st.text_input, str(x["target_column"]), x["expr"] or "", key=f"{key}_{i}")
             rows.append({**x, "expr": typed})
         return rows, True
     if isinstance(v, list) and v and isinstance(v[0], dict):
@@ -1974,7 +2046,13 @@ def _json_editor(label: str, k: str, v: Any, key: str) -> tuple[Any, bool]:
         ]
         return rows, True
     if isinstance(v, list):
-        return _names_in(st.text_input(label, ", ".join(v), key=key, help="Separate them with commas.")), True
+        said = _typed_in(st.text_input, label, ", ".join(v), key=key, help="Separate them with commas.")
+        return _names_in(said), True
+    try:
+        before = json.loads(yours or "{}")
+    except ValueError:
+        before = {}
+    start = {**v, **{n: x for n, x in before.items() if n in v}} if isinstance(before, dict) else v
     out: dict[str, Any] = {}
     ok = True
     for name, x in v.items():
@@ -1988,10 +2066,16 @@ def _json_editor(label: str, k: str, v: Any, key: str) -> tuple[Any, bool]:
             )
         elif isinstance(x, list):
             out[name] = _names_in(
-                st.text_input(says, ", ".join(x), key=at, help="Separate them with commas.")
+                _typed_in(
+                    st.text_input,
+                    says,
+                    ", ".join(map(str, start[name] or [])),
+                    key=at,
+                    help="Separate them with commas.",
+                )
             )
         else:
-            typed = st.text_input(says, "" if x is None else str(x), key=at)
+            typed = _typed_in(st.text_input, says, start[name], key=at)
             out[name] = x if typed == ("" if x is None else str(x)) else typed.strip() or None
             if isinstance(x, int | float) and out[name] is not None and out[name] != x:
                 try:
@@ -2114,7 +2198,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                     if _tried_words(m, item_id, row, edits).get("error"):
                         edits = None
                 edits = _meaning_too(m, item_type, row, edits, form)
-                note = st.text_input("Why the change", key=f"chg_note_{item_id}")
+                note = _typed_in(st.text_input, "Why the change", key=f"{form}_note")
                 if (
                     need.button("Save change", needs=edits, say="Change something first.", type="primary")
                     and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
@@ -2130,7 +2214,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
         st.caption("You can read this. Someone who decides it can reopen it.")
     elif status in ("rejected", "retired"):
         st.caption("Reopen it to put it back in the review queue for a fresh decision.")
-        note = st.text_input("Why reopen", key=f"reo_{item_id}")
+        note = _typed_in(st.text_input, "Why reopen", key=f"reo_{item_id}_{row['version']}")
         if (
             st.button("Reopen", type="primary")
             and _guard(m.reopen_item, item_type, item_id, note or None) is not None
@@ -2145,7 +2229,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
 
 def _retire(m: Any, item_type: str, item_id: str) -> None:
     st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
-    reason = st.text_input("Why", key=f"ret_{item_id}")
+    reason = _typed_in(st.text_input, "Why", key=f"ret_{item_id}")
     if need.button("Retire", needs=reason) and _guard(m.retire_item, item_type, item_id, reason) is not None:
         _run().clear()
         _done("Retired. History keeps every version.")
@@ -2222,12 +2306,15 @@ def _on_behalf_form(item_id: str, owner: str | None) -> dict[str, str] | bool | 
         help="Record a decision made by email, chat or in a meeting. It's listed with the approval exceptions.",
     ):
         return None
-    who = st.text_input("Who agreed", value=owner or "", key=f"ob_who_{item_id}")
+    who = _typed_in(st.text_input, "Who agreed", owner or "", key=f"ob_who_{item_id}")
     how = st.selectbox("How", ON_BEHALF_METHODS, key=f"ob_how_{item_id}")
-    ref = st.text_input(
-        "Evidence", key=f"ob_ref_{item_id}", placeholder="Email subject and date, meeting date, document link"
+    ref = _typed_in(
+        st.text_input,
+        "Evidence",
+        key=f"ob_ref_{item_id}",
+        placeholder="Email subject and date, meeting date, document link",
     )
-    why = st.text_input("Why they couldn't approve here (optional)", key=f"ob_why_{item_id}")
+    why = _typed_in(st.text_input, "Why they couldn't approve here (optional)", key=f"ob_why_{item_id}")
     if not who.strip() or not ref.strip():
         st.caption("Say who agreed and where the evidence is.")
         return False
@@ -2518,7 +2605,12 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
                     fields = [f for f in fields if f != "column_name"]  # it isn't about one column
                 if asks_if_personal(item_type, row):  # answered beside the Approve button
                     fields = [f for f in fields if f != "pii"]
-                edits = _inline_editor(row, fields, f"edit_{item_id}_{row['version']}")
+                edits = _inline_editor(
+                    row,
+                    fields,
+                    f"edit_{item_id}_{row['version']}",
+                    _yours(item_type, item_id, row["version"]),
+                )
                 if item_type == "dq_rule" and edits and set(edits) & RULE_ITSELF:
                     edits = _sentence_for(m, row, edits, f"edit_{item_id}_{row['version']}")
             else:
@@ -2609,7 +2701,9 @@ def _who_words(by: Any) -> str:
     return name.removeprefix("user:")
 
 
-def _inline_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str, Any] | None:
+def _inline_editor(
+    row: dict[str, Any], fields: list[str], key: str, yours: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     """The proposal's own fields, ready to change: short ones side by side, long ones below."""
     long = [f for f in fields if f in ("description", "expression", "condition_sql") or f.endswith("_json")]
     short = [f for f in fields if f not in long]
@@ -2619,10 +2713,10 @@ def _inline_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str
     for i in range(0, len(short), n):
         for col, f in zip(st.columns(n), short[i : i + n], strict=False):
             with col:
-                got = _field_editor(row, [f], key)
+                got = _field_editor(row, [f], key, yours=yours)
             edits.update(got or {})
             ok = ok and got is not None
-    got = _field_editor(row, long, key, {"description", "expression"})
+    got = _field_editor(row, long, key, {"description", "expression"}, yours)
     return {**edits, **got} if ok and got is not None else None
 
 
@@ -2772,13 +2866,12 @@ def _item_details(
         from gaia.ui.steps import corrected_home, correction_values
 
         _part("What changes")
-        correction_values(d["preview"], swapped(row), d.get("names"))
+        params = json.loads(row.get("params_json") or "{}")
+        correction_values(d["preview"], swapped(row), d.get("names"), params)
         if d.get("rows"):
             from gaia.ui import rule_rows
 
-            rule_rows.changed_rows(
-                d["rows"], d.get("rows_hidden") or {}, sum(p["rows"] for p in d["preview"]), d.get("names")
-            )
+            rule_rows.changed_rows(d["rows"], d.get("rows_hidden") or {}, d["rows_total"], d.get("names"))
         corrected_home(m, str(row["asset_id"]), "item")
         if row.get("publish_error"):
             st.warning(f"Not in the corrected table yet: {row['publish_error']}")
@@ -2979,8 +3072,7 @@ def _after_decision(
     home = st.session_state.get("item_from")
     if home in _pages() and home not in ("Review queue", "Review item", "Home"):
         _run().clear()
-        st.session_state.pop("item_undo", None)
-        st.toast(msg, icon=":material/check_circle:")
+        last["on"] = _pages()[home].title  # said there, with its Undo
         for k in ("item", "item_from", "item_back"):
             st.session_state.pop(k, None)
         st.switch_page(_pages()[home])
@@ -2989,8 +3081,7 @@ def _after_decision(
     if back := _item_back(item_id):
         st.session_state.pop("item", None)
         st.session_state.pop("item_back", None)
-        st.session_state.pop("item_undo", None)
-        st.toast(msg, icon=":material/check_circle:")
+        last["on"] = _pages()[back[0]].title
         st.switch_page(_pages()[back[0]])
     if nxt:
         st.session_state["item"] = nxt
@@ -3101,7 +3192,7 @@ def _decide(
             )
         if m.review.may(m.actor, row, item_type, "reject"):
             with st.popover("Reject it" if rule else "Withdraw it", width="stretch"):
-                why = st.text_input("Why?", key=f"wd_{item_id}")
+                why = _typed_in(st.text_input, "Why?", key=f"wd_{item_id}")
                 if (
                     need.button("Reject" if rule else "Withdraw", key=f"wdb_{item_id}", needs=why)
                     and _guard(m.reject, item_type, item_id, why) is not None
@@ -3144,7 +3235,7 @@ def _decide(
             )
         return
     name = _item_title(item_type, row, d["asset"])[0]
-    note = st.text_input("Note (optional)")
+    note = _typed_in(st.text_input, "Note (optional)", key=f"item_note_{item_id}_{row['version']}")
     yes = _count_words(str(shown["grouping_sql"])) if shown.get("grouping_sql") and not changed else "Approve"
     if shown.get("recommends") and not changed:
         yes = f"Use {shown['recommends']}"
@@ -3278,8 +3369,10 @@ def _decide(
     a = d2 = foot.container(horizontal=True, key="decide_more")
     if not in_place and item_type != "dq_correction":  # what was tried is what is approved
         with a.popover("Edit and approve"):
-            edits = _item_fields(m, item_type, row, _editable(d), f"edit_{item_id}")
-            edits = _meaning_too(m, item_type, row, edits, f"edit_{item_id}")
+            form = f"edit_{item_id}_{row['version']}"
+            mine = _yours(item_type, item_id, row["version"])
+            edits = _item_fields(m, item_type, row, _editable(d), form, mine)
+            edits = _meaning_too(m, item_type, row, edits, form)
             if item_type == "kpi":
                 st.caption(
                     "If you change the formula, it is saved and "
@@ -3314,7 +3407,12 @@ def _decide(
         "primary" if not changed and (advice or {}).get("verdict") == "reject" else "secondary"
     )
     with a.popover("Reject", type=no):
-        reason = st.text_input("Why is it wrong?", reject_reason(advice), key="reason")
+        reason = _typed_in(
+            st.text_input,
+            "Why is it wrong?",
+            reject_reason(advice),
+            key=f"item_why_{item_id}_{row['version']}",
+        )
         if (
             need.button("Reject it", key=f"item_no_{item_id}_{row['version']}", needs=reason)
             and _guard(m.reject, item_type, item_id, reason) is not None
@@ -3349,7 +3447,7 @@ def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple
         placeholder="Pick or type a name or email" if people else "Type an email address or a group",
         help="Business owners and their helpers. You can type someone else. They need access to this app.",
     )
-    ask = st.text_input("What do you want to know? (optional)", key=f"{key}_say")
+    ask = _typed_in(st.text_input, "What do you want to know? (optional)", key=f"{key}_say")
     # what an admin asks someone, that person may decide; from anyone else it takes a role on the table
     out = bool(who) and m.shut_out(str(who))
     lacks = m.cannot_decide(str(who), assets) if who and not out and not m.is_admin() else []
@@ -3374,7 +3472,7 @@ def answer_form(m: AppModel, item_type: str, item_id: str, row: dict[str, Any]) 
     who = m.asker(item_type, row)
     if not who:
         return
-    said = st.text_area("Your answer", key=f"reply_{item_id}", height=90)
+    said = _typed_in(st.text_area, "Your answer", key=f"reply_{item_id}_{row.get('version')}", height=90)
     if (
         need.button(f"Send to {who}", key=f"replyb_{item_id}", needs=said, type="primary")
         and _guard(m.reply, item_type, item_id, said) is not None
@@ -3394,7 +3492,9 @@ def _ask_someone(
     m: AppModel, place: Any, item_type: str, item_id: str, row: dict[str, Any], own: Any, note: str | None
 ) -> None:
     with place.popover("Ask someone else"):
-        who, ask, send = ask_form(m, "item", [str(row.get("asset") or "")], str(own.reviewer or ""))
+        who, ask, send = ask_form(
+            m, f"item_{item_id}", [str(row.get("asset") or "")], str(own.reviewer or "")
+        )
         fn = m.reassign if row["status"] == "needs_owner" else m.send_to_owner
         if send and _guard(fn, item_type, item_id, who, ask or note or None) is not None:
             _run().clear()
@@ -3752,7 +3852,13 @@ def _rule_today(m: AppModel, r: dict[str, Any]) -> None:
         n, of = got["matching"], got["rows"]
         st.markdown(
             f"**Today {n:,} of {of:,} rows match this rule.**"
-            + (" That is every row, so check that it leaves out what it should." if n == of and of else "")
+            + (
+                " That is every row, so check that it leaves out what it should."
+                if n == of and of
+                else f" The other {of - n:,} are left out. Gaia shows them before the formula is approved."
+                if r.get("rule_type") == "filter"
+                else ""
+            )
             if of
             else "**The table has no rows yet**, so Gaia can't say how many match."
         )
@@ -3895,25 +4001,32 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                 "A change is a new version. It needs both approvals again; then everything that uses the "
                 "rule goes back to review, and code changes only after each is approved."
             )
-            with st.form(f"br_change_{rid}", border=False):
-                stmt = st.text_area("Statement", value=str(r["statement"]), height=80)
-                sql = st.text_area("SQL", value=str(r.get("expression_sql") or ""), height=80)
-                note = st.text_input("Why")
-                if st.form_submit_button("Save as a new version", type="primary"):
-                    edits = {"statement": stmt, "expression_sql": sql}
-                    if _guard(m.change_item, "business_rule", rid, edits, note) is not None:
-                        _shut()
-                        _run().clear()
-                        st.session_state["br_reopen"] = rid
-                        st.toast("Saved as a new version. Its words are approved first, then its formula.")
-                        st.rerun()
+            at = f"br_change_{rid}_{r['version']}"
+            name = _typed_in(st.text_input, "Name", r["name"], key=f"{at}_name")
+            stmt = _typed_in(st.text_area, "Statement", r["statement"], key=f"{at}_words", height=80)
+            sql = _typed_in(st.text_area, "SQL", r.get("expression_sql"), key=f"{at}_sql", height=80)
+            note = _typed_in(st.text_input, "Why", key=f"{at}_why")
+            if need.button(
+                "Save as a new version",
+                key=f"{at}_save",
+                type="primary",
+                needs=name.strip() and stmt.strip(),
+                say="Give the rule a name and say it in words.",
+            ):
+                edits = {"name": name.strip(), "statement": stmt, "expression_sql": sql}
+                if _guard(m.change_item, "business_rule", rid, edits, note) is not None:
+                    _shut()
+                    _run().clear()
+                    st.session_state["br_reopen"] = rid
+                    st.toast("Saved as a new version. Its words are approved first, then its formula.")
+                    st.rerun()
         if m.review.may(m.actor, r, "business_rule", "retire"):
             with st.popover("Retire it"):
                 st.caption(
                     "Nothing new can use a retired rule. You can put it back in review later."
                     + (" What uses it now is listed above, so check that first." if uses else "")
                 )
-                why = st.text_input("Why?", key=f"br_gone_why_{rid}")
+                why = _typed_in(st.text_input, "Why?", key=f"br_gone_why_{rid}")
                 if (
                     need.button("Retire the rule", key=f"br_gone_{rid}", needs=why)
                     and _guard(m.retire_item, "business_rule", rid, why) is not None
@@ -3926,18 +4039,19 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
 
 def _write_business_rule(m: AppModel) -> None:
     a = st.columns([2, 2])
-    name = a[0].text_input("Name", placeholder="Large order", key="br_sql_name")
+    name = _typed_in(a[0].text_input, "Name", placeholder="Large order", key="br_sql_name")
     rtype = a[1].selectbox("Kind", list(RULE_TYPE), format_func=lambda k: RULE_TYPE[k], key="br_sql_kind")
-    stmt = st.text_area(
+    stmt = _typed_in(
+        st.text_area,
         "Statement, in the business owner's words",
         placeholder="An order is large when its total is 1,000 or more.",
         height=70,
         key="br_sql_words",
     )
-    sql = st.text_area("SQL", placeholder="orders.total >= 1000", height=70, key="br_sql")
+    sql = _typed_in(st.text_area, "SQL", placeholder="orders.total >= 1000", height=70, key="br_sql")
     st.caption("Write the columns as you know them. Gaia finds them in your tables.")
     inputs, missing = _rule_columns(m, sql) if sql.strip() else ([], "")
-    owner = st.text_input("Business owner (optional)", key="br_sql_owner")
+    owner = _typed_in(st.text_input, "Business owner (optional)", key="br_sql_owner")
     st.caption("The rule then waits in the list. The words are approved first, then the SQL.")
     left = (
         "Give the rule a name."
@@ -3950,8 +4064,7 @@ def _write_business_rule(m: AppModel) -> None:
         need.button("Save the rule", type="primary", key="br_sql_go", needs=not left, say=left)
         and (row := _guard(m.propose_business_rule, name, stmt, rtype, sql, inputs, owner)) is not None
     ):
-        for k in ("br_sql_name", "br_sql_words", "br_sql", "br_sql_owner"):
-            st.session_state.pop(k, None)
+        _start_again("br_sql_name", "br_sql_words", "br_sql", "br_sql_owner")
         st.session_state["br_saved"] = str(row["rule_id"])
         _run().clear()
         st.rerun()
@@ -4134,12 +4247,13 @@ def _description_panel(m: AppModel, aid: str) -> None:
         has_text = row is not None and row.get("description") and status not in ("rejected", "retired")
         if decides:
             with bar.popover("Edit" if has_text else "Write one", icon=":material/edit:"):
-                text = st.text_area(
+                text = _typed_in(
+                    st.text_area,
                     "Description",
                     str(row.get("description") or "")
                     if has_text and row
                     else str(d.get("current_comment") or "")[:1000],  # what people read now, to start from
-                    key=f"desc_text_{aid}",
+                    key=f"desc_text_{aid}_{(row or {}).get('version')}",
                     height=120,
                     max_chars=1000,
                     help="One to three sentences: what one row is, its keys, the source system and any caveat.",
@@ -4151,7 +4265,9 @@ def _description_panel(m: AppModel, aid: str) -> None:
                     st.rerun()
         if decides and waiting:
             with bar.popover("Reject", icon=":material/close:"):
-                reason = st.text_input("Why is it wrong?", key=f"desc_why_{aid}")
+                reason = _typed_in(
+                    st.text_input, "Why is it wrong?", key=f"desc_why_{aid}_{(row or {}).get('version')}"
+                )
                 if (
                     need.button("Reject it", key=f"desc_no_{aid}", needs=reason)
                     and _guard(m.reject, "table_description", aid, reason) is not None
@@ -5044,7 +5160,7 @@ def _undo_strip(m: AppModel, key: str) -> None:
                 "Taken back. If the catalog has it already, Gaia removes it there within minutes.",
                 [],
             )
-            st.session_state[f"{key}_undo"]["open"] = retired[0][:2]
+            st.session_state[f"{key}_undo"] |= {"open": retired[0][:2], "on": last.get("on")}
             st.rerun()
         if last.get("open") and st.button("Open it", key=f"{key}_open_go", type="tertiary"):
             _open_item(*last["open"])
@@ -5063,7 +5179,13 @@ def _undo_strip(m: AppModel, key: str) -> None:
                 if kept:
                     back += (f" {len(kept):,} stayed as they are. " if len(kept) > 1 else " ") + kept[0]
                 # said where the decision was said, in place of it: a toast alone is easy to miss
+                if yours := res.get(
+                    "yours"
+                ):  # Gaia's draft waits again, and what they wrote is still in its boxes
+                    st.session_state.setdefault("_yours", {}).update(yours)
+                    back += " What you wrote is still filled in."
                 _remember(key, " ".join(back.split()), [])
+                st.session_state[f"{key}_undo"]["on"] = last.get("on")
                 st.rerun()
 
 
@@ -6314,12 +6436,12 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
             else f"Someone who approves access decides this: {who}."
         )
         if mine:
-            why = st.text_input("Why withdraw it", key="reason")
+            why = _typed_in(st.text_input, "Why withdraw it", key=f"gv_back_{item_id}")
             if need.button("Withdraw", needs=why) and _guard(m.reject, "gov_control", item_id, why):
                 _run().clear()
                 st.rerun()
         return
-    note = st.text_input("Note (optional)", key=f"gv_note_{item_id}")
+    note = _typed_in(st.text_input, "Note (optional)", key=f"gv_note_{item_id}")
     a, _ = button_row(f"decide_{item_id}", right=True)
     if (
         a.button(
@@ -6330,7 +6452,7 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
         _run().clear()
         _done(f"Approved: {row.get('title')}. This page shows when it is in place.")
     with a.popover("Reject"):
-        reason = st.text_input("Why is it wrong?", key="reason")
+        reason = _typed_in(st.text_input, "Why is it wrong?", key=f"gv_why_{item_id}")
         if need.button("Reject it", needs=reason) and _guard(m.reject, "gov_control", item_id, reason):
             _run().clear()
             _done(m.where_rejected(item_id, str(row.get("title") or "")))
