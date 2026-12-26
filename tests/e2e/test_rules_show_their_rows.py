@@ -188,6 +188,11 @@ def test_a_fixed_ratio_is_a_wrong_calculation_and_not_two_swapped_columns(world)
     # the message for the owner says the same, and which rows
     note = m.owner_note(rid)
     assert "no single place" not in note and "1.5 times amount" in note and "sale_no: S100" in note
+    # a column that is hidden here isn't in the message: it says how to find the rows instead
+    m.g.store.update("gaia_column_meanings", {"pii": "likely"}, {"asset_id": t, "column_name": "sale_no"})
+    m.g.extras.pop("rule_rows", None)
+    note = m.owner_note(rid)
+    assert "sale_no is left out here" in note and "S100" not in note and "WHERE" in note
 
 
 def test_a_correction_shows_its_rows_before_it_is_approved(world, monkeypatch) -> None:  # noqa: F811

@@ -1172,7 +1172,9 @@ class ReviewService:
                 published_hash=None,
                 publish_error=None,
             )
-            if not (own_formula and certified):  # a certified formula keeps who proposed it
+            if item_type == "business_rule":  # it was in force all along, so who approved it and when stands
+                restore.update(reviewer=base["reviewer"], reviewed_at=base["reviewed_at"])
+            elif not (own_formula and certified):  # a certified formula keeps who proposed it
                 restore.update(proposed_by=f"user:{actor.name}", proposed_at=items.now())
         current = items.get_current(self.store, item_type, row[id_col])
         new = items.add_version(

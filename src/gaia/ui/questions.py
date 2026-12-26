@@ -495,6 +495,12 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                 _said(key, f"Sent to {who}: {name}. It waits for them now.", [], False)
 
 
+def _not_said(means: Sequence[tuple[str, str]], description: str) -> list[str]:
+    """The codes left blank that the description doesn't explain either."""
+    said = {w.strip("'\"“”‘’") for w in re.split(r"[\s,;:=()/.]+", description)}
+    return [c for c, word in means if not word and c not in said]
+
+
 def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
     v = r["version"]
     old = {x: str(r.get(x) or "") for x in ("business_name", "description", "unit")}
@@ -558,6 +564,18 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
                 say="Give it a name and say what it holds.",
             )
             st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=close)
+        if (
+            save
+            and (blank := _not_said(means, new["description"]))
+            and typed.get("_blank") != "|".join(blank)
+        ):
+            typed["_blank"] = "|".join(blank)
+            st.warning(
+                f"You left out what {_and(blank)} {'means' if len(blank) == 1 else 'mean'}. Write it above, or press "
+                "Save and approve again to go on without it.",
+                icon=":material/edit:",
+            )
+            save = False
         if save:
             edits: dict[str, Any] = {x: y or None for x, y in new.items() if y != old[x].strip()}
             if not m.values_in(r) and not shares_a_word(old["business_name"], new["business_name"]):

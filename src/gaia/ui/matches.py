@@ -1120,19 +1120,26 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             hidden = _pair(m, s, p, ask=answers, show=1)
             if answers:
                 bar = button_row(f"mpair_{sid}")  # Gaia only says its guess, so neither button stands out
-                if bar.button("Same", key=f"msame_{pid}") and not tried:
+                blind = hidden is None
+                if bar.button("Same", key=f"msame_{pid}", disabled=blind) and not tried:
                     _answer(m, pid, "same")
-                if bar.button("Different", key=f"mdiff_{pid}") and not tried:
+                if bar.button("Different", key=f"mdiff_{pid}", disabled=blind) and not tried:
                     _answer(m, pid, "different")
                 if len(rows) > 1 and bar.button("Not sure, skip", type="tertiary", key=f"mnext_{sid}"):
                     st.session_state[f"mat_{sid}"] = (at + 1) % len(rows)
                     st.rerun()
-                meta(
-                    "Your answer counts more than the rules. You can take it back later, under Look at other pairs. "
-                    + ("Answer the pairs in any order you like. " if len(rows) > 1 else "")
-                    + ("If you aren't sure, leave it: the two stay separate." if len(rows) == 1 else "A pair nobody answers stays separate.")
-                )  # fmt: skip
-                _all_at_once(m, s, p, rows)
+                if blind:
+                    text(
+                        "<b>You can't answer this pair now,</b> because Gaia can't show you the two records. The reason "
+                        "is above. Nothing is lost: the pair waits, and the two stay separate until someone answers."
+                    )
+                else:
+                    meta(
+                        "Your answer counts more than the rules. You can take it back later, under Look at other pairs. "
+                        + ("Answer the pairs in any order you like. " if len(rows) > 1 else "")
+                        + ("If you aren't sure, leave it: the two stay separate." if len(rows) == 1 else "A pair nobody answers stays separate.")
+                    )  # fmt: skip
+                    _all_at_once(m, s, p, rows)
                 if hidden:
                     _unsure(s, pid, hidden, 1)
             else:
@@ -1421,15 +1428,15 @@ def _why(s: dict[str, Any], p: dict[str, Any], fields: list[dict[str, Any]]) -> 
 
 def _pair(
     m: AppModel, s: dict[str, Any], p: dict[str, Any], *, ask: bool, show: int | None = None
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str]] | None:
     """Two records side by side. ``ask``: this person is being asked, so they hear what the issue is and what to do.
     ``show``: the step to come back to from saying whether hidden values are personal data.
-    Returns the hidden columns this person can settle, for ``_unsure``."""
+    Returns the hidden columns this person can settle, for ``_unsure``, or None when the records can't be shown."""
     try:
         d = m.match_pair_values(str(s["row"]["set_id"]), str(p["pair_id"]))
     except (KeyError, ValueError) as err:
         st.info(ui._err(err))
-        return []
+        return None
     first = _to_check(s, d) if show is not None and s["may"] and not m.read_only() else []
     if ask:
         _brief(
@@ -1483,7 +1490,7 @@ def _pair(
         )
         if ask and not any(d["keys_hidden"]):
             text("<b>Not sure?</b> Look both records up in your systems by their record ID.")
-    return first
+    return None if withheld else first
 
 
 def _to_check(s: dict[str, Any], d: dict[str, Any]) -> list[tuple[str, str]]:

@@ -378,13 +378,38 @@ def answered(g: Gaia, row: Row, rest: list[dict[str, Any]]) -> None:
 
 
 # For the person who can fix it ------------------------------------------------------------------------------
-def with_rows(note: str, rows: Sequence[Mapping[str, Any]], failing: int) -> str:
-    """``note`` with some failing rows as this person sees them, so the owner finds them."""
-    if not rows:
-        return note
-    head = "Some of the rows:" if len(rows) < failing else "The rows:" if failing > 1 else "The row:"
-    lines = ["- " + ", ".join(f"{k}: {'(blank)' if v is None else v}" for k, v in r.items()) for r in rows]
-    return "\n".join([note, "", head, *lines])
+def with_rows(
+    note: str,
+    rows: Sequence[Mapping[str, Any]],
+    failing: int,
+    *,
+    hidden: Sequence[str] = (),
+    query: str = "",
+) -> str:
+    """``note`` with some failing rows as this person sees them, so the owner finds them. ``hidden``: the columns
+    that are left out of those rows; ``query``: what finds every row, for the owner to run with their own access."""
+    out = [note]
+    if rows:
+        head = "Some of the rows:" if len(rows) < failing else "The rows:" if failing > 1 else "The row:"
+        lines = [
+            "- " + ", ".join(f"{k}: {'(blank)' if v is None else v}" for k, v in r.items()) for r in rows
+        ]
+        out += ["", head, *lines]
+    if hidden:
+        one = len(hidden) == 1
+        out += [
+            "",
+            f"{' and '.join(hidden)} {'is' if one else 'are'} left out here, because Gaia hides "
+            f"{'it' if one else 'them'}. "
+            + (
+                "To see every row, run this in Databricks with your own access:"
+                if query
+                else "To see the rows, open this rule in Gaia under Data quality, Fix what fails."
+            ),
+        ]
+        if query:
+            out += ["", query]
+    return "\n".join(out)
 
 
 def note(row: Row, rule: str, values: Sequence[Mapping[str, Any]] = (), advice: str = "") -> str:

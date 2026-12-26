@@ -188,7 +188,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             width="stretch",
         )
         note = st.text_input(
-            "Why this change",
+            "Why this change (required)",
             "" if cfg.policy_schema or cfg.clear_groups else "First setup" if picks else "",
             key="gw_note",
             placeholder="Goes in the audit log",

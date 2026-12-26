@@ -742,7 +742,7 @@ def _leaves_out(rows: list[dict[str, Any]], key: str) -> None:
         with st.container(key=f"panelhead_{key}_out"):
             st.markdown(
                 '<div class="panel-title">Rows this table leaves out</div>'
-                '<div class="panel-sub">Open one to see the rows, change it or take it back.</div>',
+                '<div class="panel-sub">Open one to see the rows, change it or retire it.</div>',
                 unsafe_allow_html=True,
             )
         for r in rows:

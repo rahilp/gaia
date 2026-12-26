@@ -180,8 +180,8 @@ VERB = {
     "cancel": "Stopped",
     "cancel_noop": "Tried to stop, but it had already ended:",
     "change_goal": "Changed",
-    "change_match_rules": "Changed the rules of",
-    "change_rules": "Changed the rules of",
+    "change_match_rules": "Changed",
+    "change_rules": "Changed",
     "check": "Checked",
     "check_key": "Checked",
     "columns_added": "Found new columns in",
@@ -495,6 +495,12 @@ def _some(names: list[str], most: int = 4) -> str:
 def _tokens(r: Row) -> str:
     n = int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0)
     return f"{n:,}" if n else ""
+
+
+def _head(name: str) -> str:
+    """The times in the list carry no zone, unlike those on the other pages, so the head says it."""
+    zone = pd.Timestamp.now(tz=job_status.zone()).tzname()
+    return f"{name} ({zone})" if name in ("When", "Started") else name
 
 
 Column = tuple[str, Callable[[Row], str]]
@@ -820,7 +826,7 @@ def _source(m: AppModel, src: str, f: Row) -> None:
                 {**r, "_name": names.get((str(r.get("entity_type")), str(r.get("entity_id"))))} for r in rows
             ]
             st.markdown(
-                html_table([h for h, _ in cols], [[draw(r) for _, draw in cols] for r in rows]),
+                html_table([_head(h) for h, _ in cols], [[draw(r) for _, draw in cols] for r in rows]),
                 unsafe_allow_html=True,
             )
         if rows:

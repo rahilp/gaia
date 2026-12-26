@@ -116,6 +116,10 @@ def test_scope_preview_grants_and_waiting(g, admin, monkeypatch) -> None:
     part = admin.grant_script(p["new_patterns"], exclude=["newcat.sales.pay*"])
     assert "ON SCHEMA `newcat`.`sales`" not in part and "pay" in part
     assert admin.grant_reach(p["new_patterns"], ["newcat.sales.pay*"])["partly"] == ["newcat.sales"]
+    # the usual names of temporary tables aren't tables someone left out
+    r = admin.grant_reach(["newcat.sales.*"], ["*.tmp_*"])
+    assert r["chosen_whole"] == ["newcat.sales"] and r["leaves_out"] == ["*.tmp_*"]
+    assert not any("tmp_" in x for x in r["also_open"])
     admin.save_scope([*before, "newcat.sales.*"], ["gaia_demo.crm.*"], note="add sales")
     assert admin.settings()["waiting_grants"] == ["newcat.sales"]
     assert admin.check_scope_grants() == ["newcat.sales"]  # still nothing discovered there

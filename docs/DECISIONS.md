@@ -455,3 +455,6 @@ When a person picks another source, the old reasons, percentage and question go,
 
 ### D-296 A decision keeps its place (2026-12-26)
 Rejecting a change to an approved business rule leaves the approved rule in force. The item a person opened, the mapping project and the Settings section are in the page's address, so a reload stays there, and an Undo belongs to the project it was offered in. A decision is confirmed once, in the strip that carries Undo.
+
+### D-297 A count and its list come from the same rows (2026-12-26)
+The number on a step and the list under it are worked out once, from the same rows. A pair of records can be answered only when both can be shown. A message to a data owner never contains hidden columns: it names them and gives the query that finds the rows. The usual names of temporary tables aren't called tables that someone left out.

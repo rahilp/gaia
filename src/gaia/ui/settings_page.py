@@ -1305,7 +1305,7 @@ def _pipeline_fields(d: Draft) -> None:
     times = list(dict.fromkeys([p.schedule, *ui.SCHEDULES]))
     zones = _zones(p.timezone)
     actions = list(ui.PIPE_ACTION)
-    styles = {"sdp": "Declarative pipelines", "sql_job": "SQL job tasks"}
+    styles = ui.PIPE_STYLE
     d.put(
         "pipelines",
         schedule=a.selectbox(
