@@ -350,7 +350,7 @@ PAGES: dict[str, Page] = {
             "code": Step(
                 "Generate code",
                 (
-                    "Press **Generate and check**. Gaia writes the code from what you approved, and tests it on your data.",
+                    "An engineer or admin presses **Generate and check**, once every mapping is approved. Gaia writes the code from what you approved, and tests it on your data.",
                     "If a check fails, Gaia says what it found and suggests a fix to approve.",
                 ),
                 staff=True,
@@ -369,6 +369,11 @@ PAGES: dict[str, Page] = {
                 "Does this change my original tables?",
                 "No. Gaia makes a new table next to them. If you choose to fill a table you already have, it adds and "
                 "updates rows there, and never replaces the table.",
+            ),
+            (
+                "Why can't I press Generate and check?",
+                "It needs two things: every mapping approved, and an engineer or admin to press it. If you are a "
+                "business owner, approve the mappings that are yours and ask an engineer to do the rest.",
             ),
             (
                 "Why are there fewer rows than I expected?",
@@ -474,6 +479,11 @@ PAGES: dict[str, Page] = {
         },
         words=("Quality rule", "Incident", "Correction", "Business owner"),
         asked=(
+            (
+                "Who approves a quality rule?",
+                "An engineer or admin approves most of them. A rule that depends on how the business works waits for the "
+                "table's business owner. When a rule isn't yours to decide, the page says who decides it.",
+            ),
             (
                 "Does a correction change my original data?",
                 "No. It shows in a corrected table next to the original. Press **Take back** to remove it.",
@@ -648,6 +658,11 @@ PAGES: dict[str, Page] = {
         },
         words=("Mask", "Row filter", "Business owner", "Approve"),
         asked=(
+            (
+                "Who can see personal data, such as emails, before it is masked?",
+                "Everyone Databricks lets read the table, until a mask hides the column. A mask only works after someone "
+                "with the security role, or an admin, approves it.",
+            ),
             (
                 "What will people see after I approve a mask?",
                 "Groups you chose still see real values. Everyone else sees them hidden, in part or as a code. The change "
@@ -835,7 +850,8 @@ PAGES: dict[str, Page] = {
             ),
             (
                 "How do I limit what Gaia spends on AI?",
-                "Open **Models and budget** and set the most tokens in one run and in a month.",
+                "Open **Models and budget** and set the most tokens in one run and in a month. When the month's are used up, Gaia "
+                "stops drafting until the next month.",
             ),
             (
                 "Is it safe to turn a module off?",
@@ -877,8 +893,9 @@ GENERAL: Pairs = (
     ),
     (
         "Can this chat answer questions about my data?",
-        "No. It explains Gaia and how to use it. It can't see your tables, and it can't approve or change anything. To "
-        "ask your data something, use **Ask in Genie** on Home, once Gaia has approved work to build it from.",
+        "No. It explains Gaia and how to use it. It can't see your tables, and it can't approve or change anything. "
+        "Databricks' assistant Genie can answer questions about your data. When it is ready, **Ask in Genie** is on "
+        "Home.",
     ),
     (
         "Who do I ask when I'm stuck?",

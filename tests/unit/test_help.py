@@ -61,6 +61,8 @@ def test_the_help_names_only_what_is_on_a_screen() -> None:
         ("what is a business key", "Home", "order number"),
         ("gaia got a description wrong", "Asset", "**Edit**"),
         ("how do I bring in salesforce", "Home", "**Connect a system**"),
+        ("why can't I press generate and check?", "Mapping workbench", "two things"),
+        ("can other people see our customers' emails?", "Governance", "until a mask"),
         ("my job failed", "Run", "Gaia already tried again"),
         ("what is this page?", "Quality", PAGES["Quality"].what),
     ],
@@ -125,6 +127,13 @@ def test_an_answer_that_rests_on_the_help_is_shown_as_ai() -> None:
 def test_an_answer_gaia_cannot_check_is_never_shown(said: str) -> None:
     got = ask(Model({"found": True, "answer": said, "used": used()}))
     assert got.how != "ai" and got.why_written == "failed" and (not said or said not in got.text)
+
+
+def test_steps_written_on_one_line_are_steps() -> None:
+    """A real model wrote its steps like this, and their numbers were taken for facts the help doesn't have."""
+    said = "1. Press **Undo** in the line after your decision. 2. After an hour, open the item. 3. Choose **Change it**."
+    got = ask(Model({"found": True, "answer": said, "used": used()}))
+    assert got.how == "ai" and help_panel.rich(got.text).count("<li>") == 3
 
 
 def test_an_answer_must_name_what_it_read() -> None:

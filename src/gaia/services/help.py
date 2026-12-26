@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 PURPOSE = "help_answer"
 MAX_QUESTION = 400
-MAX_ANSWER_TOKENS = 700
+MAX_ANSWER_TOKENS = 1500  # a model that thinks first spends most of these on thinking
 SENT = 6  # passages the model reads
 LONGEST = 900  # characters in one passage of the guide
 KNOWN = 0.5  # share of what was asked that the written help has to cover before it answers by itself
@@ -49,6 +49,9 @@ SAME_WORDS = {  # what people call it -> what Gaia calls it
     "import": "connect load",
     "cost": "budget spend",
     "email": "mask personal",
+    "emails": "mask personal",
+    "customer": "personal",
+    "customers": "personal",
     "sensitive": "mask personal",
     "private": "mask personal",
     "pii": "mask personal",
@@ -62,7 +65,7 @@ SMALL_WORDS = frozenset(
         """
         a about after am an and another anything are be before can cant could did didn do does doesn don for
         from gaia get give got had has have here how i if in into is isn it its ll m many may me mean means
-        much my need now of on one ones or out page please re s say screen see should show so someone
+        much my need now of on one ones or other people out page please re s say screen see should show so someone
         something stop t take tell than that the then there these they this to us use ve want was way we
         went what when where which who why will with wont work would you your
         """,
@@ -78,6 +81,7 @@ PHRASES = (  # what people say -> what to look for as well
 )
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _NUMBER = re.compile(r"\d[\d.,]*")
+_LISTED = re.compile(r"(?:^|(?<=\s))\d[.)]\s")  # the number of a step, not a number that was said
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _URL = re.compile(r"https?://\S+|www\.\S+|<[^>]*>", re.I)
 # The chat only explains: an answer that says it did something is wrong, whatever it says it did
@@ -274,7 +278,7 @@ def problem(answer: str, used: list[str], ctx: dict[str, Any], guide: str) -> st
         plain = name.lower().strip(" .:,")
         if plain not in read and plain not in names:
             return "names a button or page that isn't in the help"
-    numbers = set(_NUMBER.findall(re.sub(r"^\s*\d+[.)]\s", "", answer, flags=re.M)))
+    numbers = set(_NUMBER.findall(_LISTED.sub("", answer)))
     if any(n.strip(".,") not in read for n in numbers):
         return "has a number that isn't in the help"
     said = set(_stems(answer))
@@ -293,7 +297,10 @@ def _names(guide: str) -> frozenset[str]:
 
 def plain(answer: str) -> str:
     """The model's words without links, addresses or tags: the page draws bold and lists, and nothing else."""
-    return _URL.sub("", _LINK.sub(r"\1", answer)).strip()
+    said = _URL.sub("", _LINK.sub(r"\1", answer)).strip()
+    if re.match(r"1[.)]\s", said) and "\n" not in said:  # steps written on one line
+        said = re.sub(r"\s+(?=[2-9][.)]\s)", "\n", said)
+    return said
 
 
 @dataclass
