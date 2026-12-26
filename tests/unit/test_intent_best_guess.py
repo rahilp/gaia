@@ -104,3 +104,37 @@ def test_what_can_be_added_comes_nearest_first() -> None:
     ids = [o.id for o in _could_cover(cat, interpret(None, cat, "/kpi @shop.pos.txn_hdr", use_model=False))]
     assert ids[:2] == ["shop.pos.txn_hdr", "shop.pos.item"] and ids[2].startswith("shop.")
     assert ids[-1].startswith("fleet.") and len(ids) == len(cat.objects)
+
+
+def test_a_question_about_time_finds_the_table_that_holds_it() -> None:
+    def table(name: str, *cols: str) -> tuple[ObjRef, list[str]]:
+        sch, tbl = name.split(".")
+        return ObjRef("table", f"care.{name}", name, group=f"care.{sch}", aliases=(tbl, name)), list(cols)
+
+    made = [
+        table("ops.clinics", "Clinic ID", "City"),
+        table("ops.patients", "Patient ID", "Name"),
+        table("ops.visits", "Visit ID", "Clinic ID", "Held Minutes"),
+        table("ops.invoices", "Patient ID", "Amount"),
+        table("ops.stays", "Patient ID", "Stay Hours"),
+        table("ops.shifts", "Nurse", "Hours"),
+    ]
+    cat = Catalog(objects=[o for o, _ in made], column_names={o.id: c for o, c in made})
+    goal = interpret(None, cat, "Find out which clinics keep our patients there the longest", use_model=False)
+    assert goal.goal_type is GoalType.KPI
+    assert [o.label for o in goal.objects] == ["ops.clinics", "ops.patients", "ops.visits"]
+    assert "It added ops.visits, because that table has “Held Minutes” for ops.clinics." in goal.guess
+    goal = interpret(None, cat, "Describe clinics and patients", use_model=False)
+    assert len(goal.objects) == 2  # nothing about time
+
+
+def test_the_model_has_room_to_think_before_it_answers() -> None:
+    asked: dict[str, int] = {}
+
+    class Gateway:
+        def complete_json(self, *_: object, max_tokens: int = 0, **__: object) -> IntentResponse:
+            asked["tokens"] = max_tokens
+            return IntentResponse(goal_type=GoalType.KPI, summary="Refunds", confidence=0.9)
+
+    interpret(SimpleNamespace(gateway=lambda **_: Gateway()), _cat(), REFUNDS)
+    assert asked["tokens"] >= 1500  # 400 cut the answer of a model that reasons first

@@ -341,6 +341,13 @@ def _candidates(g: Gaia, parents: dict[str, list[str]]) -> dict[str, list[str]]:
     return out | {k.lower(): [c.lower() for c in v] for k, v in parents.items()}
 
 
+def _match_tables(g: Gaia) -> set[str]:
+    """The tables that say which records are the same thing."""
+    from gaia.services.matching import sets
+
+    return {t.lower() for t in sets.output_tables(g)} if sets.installed(g) else set()
+
+
 def find_foreign(
     g: Gaia,
     asset_id: str,
@@ -348,6 +355,9 @@ def find_foreign(
     schemas: SchemaCache,
 ) -> list[tuple[str, dict[str, Any], list[str], bool]]:
     """(referenced table, counts, evidence, seen in a join) for each relationship from ``asset_id``."""
+    matches = _match_tables(g)
+    if asset_id.lower() in matches:
+        return []  # source_key holds the keys of every system together, so it points to no one table
     mine = {k.lower(): (k, v) for k, v in (schemas.columns(asset_id) or {}).items()}
     seen = _joins_seen(g, asset_id, schemas)
     likely = _candidates(g, parents)
@@ -368,6 +378,8 @@ def find_foreign(
         ]
         if (tuple(c.lower() for c in cols), parent.lower()) in declared:
             return
+        if parent.lower() in matches and how != JOINED:
+            return  # its record_id is worked out from a record and is no table's number
         if any(key_evidence.family(a) != key_evidence.family(b) for a, b in types if a.lower() != b.lower()):
             c = _other_types(cols, pcols, parent, types)
             if how == VALUES:
@@ -563,7 +575,7 @@ def _draft(
     cols = list(checks["columns"])
     kid = pk_id(asset_id) if kind == PRIMARY else fk_id(asset_id, cols, ref_asset or "")
     cur = items.get_current(g.store, ITEM, kid)
-    if cur is not None:
+    if cur is not None and not (cur["status"] == Status.SUPERSEDED.value and cur.get("proposed_by") == KEYS):
         if cur["status"] not in WAITING or cur.get("proposed_by") != KEYS:
             aside = cur["status"] == Status.REJECTED.value and cur.get("review_note") == UNTIL_FIXED
             if not aside or checks.get("problem") or (kind == PRIMARY and not _clean(checks)):
@@ -598,6 +610,31 @@ def _draft(
     }
     row["rationale"] = approval_problem(row)
     return cur, row
+
+
+NO_LONGER = "Gaia looked again and no longer suggests this link."
+
+
+def _drop_unusable(g: Gaia, asset_id: str, found: set[str]) -> None:
+    """A suggested link nobody could approve, which Gaia itself no longer suggests, stops waiting."""
+    for r in g.store.select(TABLE, {"kind": FOREIGN, "is_current": True, "status": sorted(WAITING)}):
+        if (
+            str(r["asset_id"]).lower() == asset_id.lower()
+            and str(r["key_id"]) not in found
+            and r.get("proposed_by") == KEYS
+            and not r.get("review_note")
+            and approval_problem(r)
+        ):
+            items.set_status(
+                g.store,
+                ITEM,
+                r,
+                Status.SUPERSEDED,
+                actor=KEYS,
+                actor_type=ActorType.SERVICE,
+                extra={"review_note": NO_LONGER},
+                check=False,
+            )
 
 
 def _save(g: Gaia, kind: str, drafts: list[tuple[Row | None, Row]]) -> int:
@@ -664,10 +701,12 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
     around = _sig(sorted((k, v, base[k]) for k, v in parents.items()))
     for r in todo:
         aid = str(r["asset_id"])
-        want = _sig(base[aid], around)
+        want = _sig(base[aid], around, "without match tables")
         if force or before[aid].get("fk") != want:
             try:
-                for ref, c, why, joined in find_foreign(g, aid, parents, schemas):
+                links = find_foreign(g, aid, parents, schemas)
+                _drop_unusable(g, aid, {fk_id(aid, c["columns"], ref) for ref, c, _, _ in links})
+                for ref, c, why, joined in links:
                     conf = (0.95 if joined else 0.8) - (0.1 if c["orphan_rows"] else 0.0)
                     conf = (
                         0.4
@@ -771,6 +810,8 @@ def publish_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
                 )
             if problem := approval_problem(row):
                 return _kept(g, row, problem)
+            if not items.unchanged(g.store, ITEM, row):
+                return row  # decided or replaced since this run read it: nothing is declared (D-283)
             with platform_write(
                 g.store,
                 actor=PUBLISHER,
@@ -817,13 +858,11 @@ def publish_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
                 g.store, ITEM, h, Status.SUPERSEDED, actor=PUBLISHER, actor_type=ActorType.SERVICE
             )
     stats.published += 1
-    done = items.set_status(
+    done = items.set_published(
         g.store,
         ITEM,
         row,
-        Status.PUBLISHED,
         actor=PUBLISHER,
-        actor_type=ActorType.SERVICE,
         extra={
             "published_at": items.now(),
             "published_hash": text_hash(items.dumps(cols)),
@@ -838,6 +877,18 @@ def publish_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
             if str(r["ref_asset"]).lower() == asset.asset_id.lower():
                 publish_key(g, r, stats)
     return done
+
+
+def _made_not_null(g: Gaia, r: Row) -> list[str]:
+    """The columns Gaia made NOT NULL for this key. A key that was retired, or whose approval was undone, while
+    Gaia was still declaring it doesn't hold them itself: the version before it got them a moment later (D-283)."""
+    own = [str(c) for c in items.loads(r.get("not_null_set_json"), []) or []]
+    if own or int(r["version"]) < 2:
+        return own
+    before = g.store.select(TABLE, {"key_id": r["key_id"], "version": int(r["version"]) - 1}, limit=1)
+    if before and before[0]["status"] == Status.PUBLISHED.value:
+        return [str(c) for c in items.loads(before[0].get("not_null_set_json"), []) or []]
+    return own
 
 
 def withdraw_keys(g: Gaia, stats: PublishStats) -> None:
@@ -858,7 +909,7 @@ def withdraw_keys(g: Gaia, stats: PublishStats) -> None:
             live = live_columns(g, r)
             if live is None:
                 continue
-            not_null = [str(c) for c in items.loads(r.get("not_null_set_json"), []) or []]
+            not_null = _made_not_null(g, r)
             with platform_write(
                 g.store,
                 actor=PUBLISHER,

@@ -14,7 +14,7 @@ from __future__ import annotations
 import html
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -30,6 +30,7 @@ from gaia.services.container import Gaia
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
 from gaia.services.semantics.discover import slug
 from gaia.services.semantics.sql import read_from, variant_sql
+from gaia.services.semantics.today import is_share
 from gaia.services.semantics.words import is_plain, version_words
 
 MAX_VERSIONS = 6  # what fits one page; the rest are counted, not dropped in silence
@@ -267,7 +268,7 @@ def _percent(v: float, base: float) -> str | None:
     return f"{p:+,.1f}%" if abs(p) >= 0.05 else ("under +0.1%" if p > 0 else "under -0.1%")
 
 
-def _difference(v: Any, base: Any, percent_only: bool) -> str:
+def _difference(v: Any, base: Any, percent_only: bool, share: bool = False) -> str:
     if v is None or base is None:
         return "Same" if v is None and base is None else "Can't compare"
     a, b = _number(v), _number(base)
@@ -278,24 +279,39 @@ def _difference(v: Any, base: Any, percent_only: bool) -> str:
     pct = _percent(a, b)
     if percent_only:
         return pct or "Different"
+    if share:  # "+3.1%" of a percentage reads two ways
+        return f"{(a - b) * 100:+,.1f} points"
     d = v - base if type(v) is type(base) else a - b
     return f"{'+' if a > b else ''}{say(d)}" + (f" ({pct})" if pct else "")
 
 
 def _column_of_numbers(
-    ids: list[str], values: Mapping[str, Any], why: Mapping[str, str], percent_only: bool
+    ids: list[str],
+    values: Mapping[str, Any],
+    why: Mapping[str, str],
+    percent_only: bool,
+    shares: Collection[str] = (),
 ) -> dict[str, dict[str, Any]]:
-    """Each version's cell, compared with the most used version that has a result."""
+    """Each version's cell, compared with the most used version that has a result. ``shares``: the versions whose
+    number is a part of the rows, said as a percentage."""
     base = next((i for i in ids if values.get(i) is not None), None)
     out: dict[str, dict[str, Any]] = {}
     for i in ids:
         if i not in values:
             out[i] = {"why": why.get(i) or "Not worked out."}
             continue
+        n = _number(values[i])
+        both = i in shares and base in shares
         out[i] = {
-            "value": None if percent_only else say(values[i]),
+            "value": None
+            if percent_only
+            else f"{n:.1%}"
+            if i in shares and n is not None and 0 <= n <= 1
+            else say(values[i]),
             "base": i == base,
-            "diff": None if i == base or base is None else _difference(values[i], values[base], percent_only),
+            "diff": None
+            if i == base or base is None
+            else _difference(values[i], values[base], percent_only, both),
         }
     return out
 
@@ -365,10 +381,11 @@ def build(
         pct = bool(hidden_columns)
         if numbers.get("corrected"):
             notes.append("Worked out on the corrected data, like this table's other KPIs.")
-        all_rows = _column_of_numbers(ids, numbers["all"], numbers["why"], pct)
+        shares = {i for i, v in zip(ids, shown, strict=True) if is_share(str(v.get("expression") or ""))}
+        all_rows = _column_of_numbers(ids, numbers["all"], numbers["why"], pct, shares)
         if numbers.get("month"):
             why = {**numbers["month_why"], **numbers["why"]}
-            month = _column_of_numbers(ids, numbers["month_values"], why, pct)
+            month = _column_of_numbers(ids, numbers["month_values"], why, pct, shares)
         if hidden_columns:
             notes.append(
                 f"Only the percentage differences are shown, because {_listed(hidden_columns)} "

@@ -19,6 +19,7 @@ from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.listrows import ListRows
 from gaia.services.mapping.project import Project
+from gaia.services.mapping.sqlbuild import FOUND, count_alias, counted_assets
 
 COPIES = ("direct", "rename", "cast")  # one source column, its value carried over
 
@@ -82,6 +83,8 @@ def read_refs(expr: str | None, project: Project) -> list[str]:
     known, listed = _assets(project), _list_of(project)
     out: list[str] = []
     for r in reads(expr):
+        if counts_found(r.alias, r.path):
+            continue  # a number of rows, not a column of the table
         path = r.path
         owners = known.get(r.alias.lower()) if path else None
         if owners is None:
@@ -105,6 +108,11 @@ def row_refs(mapping: dict[str, Any], project: Project | None) -> list[str]:
     return [*said, *(r for r in read if _key(r) not in have)]
 
 
+def counts_found(alias: str, path: Path) -> bool:
+    """``cust_addr_count.rows_found``: how many rows of a joined table belong to the row (``sqlbuild``)."""
+    return path == (FOUND,) and alias.lower().endswith(count_alias(""))
+
+
 def only_counts(expr: str | None) -> bool:
     """Every column in it is counted: how many loyalty numbers there are says nothing about whose they are."""
     try:
@@ -112,7 +120,7 @@ def only_counts(expr: str | None) -> bool:
     except sqlsafe.UnsafeSQL:
         return False
     cols = list(tree.find_all(exp.Column)) if tree is not None else []
-    return bool(cols) and all(_counted(c) for c in cols)
+    return bool(cols) and all(_counted(c) or counts_found(c.table, (c.name,)) for c in cols)
 
 
 def _counted(node: exp.Expr) -> bool:
@@ -182,6 +190,21 @@ def _over_many_rows(sql: str) -> bool:
     return any(not f.find_ancestor(exp.Window) for f in tree.find_all(exp.AggFunc))
 
 
+def _refs_after(row: dict[str, Any], sql: str, project: Project) -> list[str]:
+    """What the SQL reads, with the key a joined table's rows are counted by."""
+    counted = {a.lower() for a in counted_assets(project, {r.alias for r in reads(sql)})}
+    try:
+        had = items.loads(row.get("source_refs_json"), []) if counted else []
+    except ValueError:  # typed text that isn't a list
+        had = []
+    kept = [
+        str(r)
+        for r in (had if isinstance(had, list) else [])
+        if ".".join(parts_of(str(r))[:3]).lower() in counted
+    ]
+    return list(dict.fromkeys([*read_refs(sql, project), *kept]))
+
+
 def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
     """What a mapping's SQL, rewritten by a person, changes on its row: the sources it reads, and no check results
     of the SQL before it (D-227). Refuses a column the sources don't have, in words."""
@@ -204,7 +227,7 @@ def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
             "Take that part out, or ask an engineer to change what one row means first."
         )
     out: dict[str, Any] = {
-        "source_refs_json": items.dumps(read_refs(sql, project)),
+        "source_refs_json": items.dumps(_refs_after(row, sql, project)),
         "validation_json": None,
         "sample_null_rate": None,
         "sample_type_ok": None,
@@ -213,6 +236,63 @@ def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
     ev = items.loads(row.get("evidence_json"), []) or []
     if any(str(x).startswith(measured) for x in ev):
         out["evidence_json"] = items.dumps([x for x in ev if not str(x).startswith(measured)])
-    if row.get("transform_type") in ("direct", "rename", "unmapped"):
+    read = reads(sql)
+    copy = len(read) == 1 and read[0].copied
+    if copy and row.get("transform_type") in ("unmapped", "derive", "constant"):
+        out["transform_type"] = "direct"
+    elif not copy and row.get("transform_type") in (
+        "direct",
+        "rename",
+        "unmapped",
+        *(("constant",) if read else ()),
+    ):
         out["transform_type"] = "derive"
+    was, now = _names_of(row.get("source_refs_json")), _names_of(out["source_refs_json"])
+    if {x.lower() for x in was} != {x.lower() for x in now}:
+        # the reasons, the percentage and the question were about the source it no longer reads
+        said = f"reads {', '.join(now) or 'no source column'} now"
+        out |= {
+            "evidence_json": items.dumps([f"{said}, in place of {', '.join(was)}" if was else said]),
+            "rationale": None,
+            "confidence": None,
+            "question_for_owner": None,
+        }
     return out
+
+
+def _names_of(refs_json: Any) -> list[str]:
+    try:
+        refs = items.loads(refs_json, []) or []
+    except ValueError:
+        return []
+    return [".".join(parts_of(str(r))[2:]) for r in refs] if isinstance(refs, list) else []
+
+
+def one_source(sql: str | None) -> str | None:
+    """The one column some SQL reads, as its table's short name and its own (``orders.id``), or None."""
+    read = list(dict.fromkeys((r.alias, r.path) for r in reads(sql)))
+    return f"{read[0][0]}.{written(read[0][1])}" if len(read) == 1 and read[0][1] else None
+
+
+def with_source(sql: str | None, column: str) -> str:
+    """The SQL with its one source column replaced by ``column``. A mapping without SQL becomes a plain copy of it."""
+    if one_source(sql) is None:
+        return column
+    tree = sqlsafe.parse_one(str(sql))
+    new = sqlsafe.parse_one(column)
+    for node in [_whole(c) for c in tree.find_all(exp.Column)]:
+        if node is tree:
+            return column
+        node.replace(new.copy())
+    return sqlsafe.render(tree)
+
+
+def _whole(col: exp.Expr) -> exp.Expr:
+    """The column with the fields inside it that are read by name: all of ``a.b.c`` or ``a.b['c']``."""
+    node = col
+    while isinstance(up := node.parent, exp.Dot | exp.Bracket) and up.this is node:
+        key = up.expression if isinstance(up, exp.Dot) else (up.expressions or [None])[0]
+        if not (isinstance(key, exp.Identifier) or (isinstance(key, exp.Literal) and key.is_string)):
+            break
+        node = up
+    return node

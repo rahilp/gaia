@@ -275,7 +275,7 @@ def test_the_app_asks_only_who_is_signed_in() -> None:
     import yaml
 
     raw = yaml.safe_load((ROOT / "platforms/databricks/core/databricks.yml").read_text())
-    assert raw["resources"]["apps"]["gaia_app"]["user_api_scopes"] == ["iam.current-user:read"]
+    assert raw["resources"]["apps"]["gaia_app"]["user_api_scopes"] == []
 
 
 # -- 2. the wheel --------------------------------------------------------------------------------------------

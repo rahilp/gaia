@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from gaia.domain.pipelines import ColumnDef, Dataset, PipelineSpec
+from gaia.domain.pipelines import ColumnDef, Dataset, Expectation, PipelineSpec
 from gaia.services.pipelines.change import classify, narrows
 
 
@@ -47,7 +47,7 @@ def test_business_key_change_is_breaking_with_a_migration_plan() -> None:
     old.datasets[0].properties["pipelines.reset.allowed"] = "false"
     ch = classify(old, spec(keys=("id", "company")))
     assert ch.change_class == "breaking" and ch.approvals() == ["owner", "engineer"]
-    assert "business key" in ch.breaking[0]
+    assert "identify a row change from id to id, company" in ch.breaking[0]
     assert "lose older versions" in ch.migration[0] and "two approvals" in ch.migration[0]
 
 
@@ -69,3 +69,15 @@ def test_narrows() -> None:
     assert narrows("decimal(12,2)", "decimal(10,2)") and narrows("decimal(12,4)", "decimal(14,2)")
     assert not narrows("decimal(12,2)", "decimal(14,2)") and not narrows("date", "string")
     assert narrows("timestamp", "date") and narrows("string", "int")
+
+
+def test_reasons_are_words_and_an_edited_check_is_one_change() -> None:
+    old, new = spec(), spec(scd=1)
+    old.datasets[0].expectations = [Expectation(name="a", expr="x > 1"), Expectation(name="b", expr="y > 1")]
+    new.datasets[0].expectations = [Expectation(name="a", expr="x > 2"), Expectation(name="c", expr="z > 1")]
+    ch = classify(old, new)
+    assert "customer: 1 check added, 1 check changed, 1 check removed" in ch.reasons
+    assert ch.breaking == [
+        "customer: until now every version of a row is kept, from now on only the latest version of a row is kept"
+    ]
+    assert classify(old, old).reasons == ["the same tables and columns, loaded with changed code"]

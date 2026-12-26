@@ -8,6 +8,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+ONE_ROW = "rows_per_key = 1"  # what a key check table asks (services/pipelines/draft.py)
 MOST = 6  # allowed values named before "and 12 more"
 Said = tuple[str, str]  # what it is about, and what is true of it
 
@@ -18,6 +19,8 @@ class _NoWords(Exception):
 
 def said(sql: str) -> str:
     """The condition a row passes, in words, or its SQL without the wrapper."""
+    if sql.strip() == ONE_ROW:
+        return "each key is there once"
     try:
         tree = sqlglot.parse_one(sql, read="databricks")
     except SqlglotError:

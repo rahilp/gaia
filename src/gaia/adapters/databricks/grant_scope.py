@@ -81,6 +81,20 @@ def left_out(cfg: GaiaConfig) -> list[str]:
     return out
 
 
+# The names a new install leaves out in every schema: temporary tables, which nobody chose to keep closed.
+TEMPORARY = ("*.tmp_*", "*._*")
+
+
+def by_pattern_only(cfg: GaiaConfig, plan: ScopePlan) -> list[str]:
+    """The places in ``plan.partly`` that were chosen whole, and are read in part only because names are left out."""
+    include = [p.lower() for p in cfg.scope.include]
+    return [
+        x
+        for x in plan.partly
+        if any(_covers(p, f"{x}." if x.count(".") else f"{x}.{_ANY}.") for p in include)
+    ]
+
+
 def _covers(pattern: str, prefix: str) -> bool:
     """Whether the pattern takes in every table whose name starts with ``prefix`` ("cat.sch.")."""
     return pattern.endswith("*") and fnmatch.fnmatchcase(prefix.lower(), pattern.lower())

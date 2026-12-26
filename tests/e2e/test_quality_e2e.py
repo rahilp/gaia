@@ -225,4 +225,6 @@ def test_failing_rows_say_which_rows_they_are(qg) -> None:
     spec = RuleSpec(id="r1", type="not_null", column="ZIP5", severity="error")
     res = evaluate_asset(qg, AssetRef.parse(asset), [RuleToRun("r1", 1, spec)], with_stats=False)
     (one,) = res.results
-    assert one.samples and list(one.samples[0]) == ["MBR_ID", "ZIP5"], one.samples
+    names = list(one.samples[0]) if one.samples else []
+    assert names[:1] == ["MBR_ID"] and names[-1] == "ZIP5", one.samples
+    assert len(names) > 2  # this key is hidden here, so other columns stand beside it

@@ -19,19 +19,23 @@ def test_a_rule_drafted_from_a_value_nobody_saw_says_so(sql: str, wrong: bool) -
 
 
 def test_the_table_of_a_new_rule_comes_from_its_words() -> None:
-    pytest.importorskip("streamlit")
-    from types import SimpleNamespace
-
-    from gaia.ui.model import AppModel
+    from gaia.services.quality.which_table import find
 
     rows = [
         {"asset_id": "c.sales.orders", "column_name": "ship_dt", "business_name": "Ship date"},
         {"asset_id": "c.hr.people", "column_name": "hire_dt", "business_name": "Hire date"},
     ]
-    me = SimpleNamespace(g=SimpleNamespace(store=SimpleNamespace(select=lambda *a, **k: rows)))
     both = ["c.sales.orders", "c.hr.people"]
-    assert AppModel._table_said(me, "Orders without a ship date are open", both) == "c.sales.orders"  # type: ignore[arg-type]
-    assert AppModel._table_said(me, "Everything must be fine", both) is None  # type: ignore[arg-type]
+    got = find("Orders without a ship date are open", both, rows)
+    assert got.table == "c.sales.orders" and got.columns == ["Ship date"]  # and why
+    assert find("Everything must be fine", both, rows).table is None
+    # a table Gaia built repeats the columns of the one people load, which wins
+    copy = [{**rows[0], "asset_id": "c.built.orders"}]
+    three = [*both, "c.built.orders"]
+    assert find("The ship date is never blank", three, rows + copy, ["c.built.orders"]).table == both[0]
+    # two loaded tables that fit as well: the person picks, and Gaia names them
+    fits = find("The ship date is never blank", three, rows + copy)
+    assert fits.table is None and set(fits.others) == {"c.sales.orders", "c.built.orders"}
 
 
 def test_a_label_from_before_a_decision_leaves_the_match_open(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,6 +4,7 @@ keys, audit columns and the null policy. ``finish`` wraps the generated SELECT; 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +12,7 @@ import yaml
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import Status
+from gaia.domain.keys import columns_of
 from gaia.domain.mapping import TargetModel, load_target_model, sql_type
 from gaia.services.container import Gaia
 from gaia.services.mapping.candidates import family
@@ -75,14 +77,24 @@ def _target_type(t: str) -> str:
     return t if _TYPE.match(t) else "string"
 
 
-def import_target(g: Gaia, table: str, *, description: str | None = None) -> str:
+def import_target(
+    g: Gaia, table: str, *, description: str | None = None, known_key: Sequence[str] = ()
+) -> str:
     """Target model YAML for an existing table: its columns, types, comments, and primary key as the
-    business key (spec 10.8 #1). The person can edit it before creating the project."""
+    business key (spec 10.8 #1). The person can edit it before creating the project. Without a primary key in the
+    catalog: ``known_key``, the key of the project that built it, or the key people approved for the table."""
     ref = AssetRef.parse(table)
     if not g.engine.table_exists(ref):
         raise ValueError(f"There's no table {table}, or Gaia can't read it.")
     schema = g.collector.describe(ref)
-    pk = {c.lower() for c in g.collector.primary_key(ref)}
+    pk = {c.lower() for c in g.collector.primary_key(ref)} or {c.lower() for c in known_key}
+    if not pk and g.store.table_exists("gaia_table_keys"):
+        pk = {
+            c.lower()
+            for r in g.store.select("gaia_table_keys", {"asset_id": ref.asset_id, "is_current": True})
+            if r.get("kind") == "primary" and r["status"] in ("approved", "published")
+            for c in columns_of(r)
+        }
     cols = []
     for c in schema.columns:
         if c.name.startswith("_") and c.name in (

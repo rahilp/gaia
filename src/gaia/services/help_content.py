@@ -139,7 +139,8 @@ PAGES: dict[str, Page] = {
             ),
             (
                 "Is it safe to approve many at once?",
-                "Gaia only offers it for drafts with a lot of evidence, and leaves out the ones a second model doubts. "
+                "Gaia only offers it for drafts with a lot of evidence. It leaves out the ones a second model doubts, and quality "
+                "rules that rows break today. "
                 "You can change any of them later.",
             ),
             (
@@ -385,7 +386,7 @@ PAGES: dict[str, Page] = {
             ),
             (
                 "How does the table stay up to date?",
-                "Once the code is approved, use **Pipelines** to load it on a schedule.",
+                "Once Gaia has built it, press **Put it in a pipeline**. A pipeline loads it on a schedule.",
             ),
         ),
         guide="Mapping",
@@ -457,7 +458,7 @@ PAGES: dict[str, Page] = {
                 "Review rules",
                 (
                     "Ask yourself for each rule: should this always be true?",
-                    "Look at how many rows fail today. Many failures mean the data has a problem, or the rule is wrong.",
+                    "If rows break it today, look at them first. Gaia says whether it would approve, change or reject the rule.",
                     "Only approved rules are checked.",
                 ),
             ),
@@ -653,6 +654,7 @@ PAGES: dict[str, Page] = {
                 (
                     "Gaia checks every day that the approved protection is still there.",
                     "If someone changed it in Databricks, you choose whether to put it back.",
+                    "**Taken off** lists protection that was removed. You can propose putting it back.",
                 ),
             ),
         },

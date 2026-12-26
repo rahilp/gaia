@@ -287,3 +287,17 @@ def test_who_approved_the_words_is_told_someone_else_checks_the_sql(rg) -> None:
     assert "You approved the words" in asks.yours(half)
     done = other.approve("business_rule", rid)
     assert not first.wrote("business_rule", done)
+
+
+def test_a_rejected_change_leaves_the_approved_rule_in_use(rg) -> None:
+    """The change was refused, and the rule everyone used was gone from the list of approved rules."""
+    rs = ReviewService(rg.store)
+    rule = ACTIVE.model_copy(update={"name": "Kept member"})
+    rid = br.propose_rule(rg.store, rule, actor="eng")["rule_id"]
+    _approve_both(rs, rid)
+    for sql in ("{status} = 'A'", "{status} = 'F'"):  # refused twice in a row
+        br.change_rule(rg.store, rid, {"expression_sql": sql}, "eng")
+        rs.reject("business_rule", rid, OWNER, reason="No, both count.")
+        now = items.get_current(rg.store, "business_rule", rid)
+        assert now["status"] == "approved" and now["expression_sql"] == rule.expression_sql
+        assert br.pending_half(now) is None and br.rule_at(rg.store, rid)["version"] == now["version"]

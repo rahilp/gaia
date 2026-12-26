@@ -119,6 +119,21 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   audit row whose version never landed). Find the cause, then **Accept…** in Audit → Is the log intact?. To skip rows from
   before a known clean point, set Settings → Audit and logs → "Check items against the audit log from" (D-116;
   needs a note, is announced on the webhook and listed in the next check).
+- **A change with no recorded outcome (D-116, D-292).** On Databricks every change is an `attempt` row, the
+  change, then a `done` or `failed` row. A job that is cancelled, times out or reaches a workspace limit in
+  between leaves an attempt with neither, and after an hour the nightly check looks at what became of it.
+  Where the item itself shows it, the check passes and says so in a notice, every night for a week:
+  `change_settled` ("It landed: version 1 holds what it wrote", "It didn't land: version 2 isn't in
+  gaia_dq_rules, and version 1 is still the current one") or `platform_write_settled` (the same comment was
+  written again and recorded). Nothing needs doing: a job that didn't finish does the rest on its next run.
+  Where the item doesn't show it, the finding is `change_unconfirmed` or `platform_write_unconfirmed` and the
+  check fails: look at the item it names (Audit → Changes, filter by the item's id) or at the object on the
+  platform, then **Accept…** with a reason. One case needs more than that. `change_unconfirmed` together with
+  `audit_without_item` for the same item means half of a save landed: the version before it was ended and the
+  new one never went in, so the item has no current version and the app doesn't list it. As an admin, make
+  the earlier version the current one again, `UPDATE <catalog>.<schema>.<item table> SET is_current = true
+  WHERE <id column> = '<id>' AND version = <the earlier version>`. The statement shows in the table's Delta
+  history, and the next check settles both findings by itself.
 - **Items changed behind the log (D-196).** `item_changed` is a notice: an item version's row no longer holds
   what its audit rows recorded for the columns it names (a status, a formula, who reviewed it). It doesn't fail
   the check. Either someone wrote the item table directly, or a change didn't leave its audit row. Look at the
@@ -133,6 +148,9 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   both, and the next change makes both history. Nothing needs doing, and the notice stays while both rows are
   there. Since D-242 the second save is refused, so a version that turns up twice after the upgrade was written
   outside Gaia: look at the table's Delta history as above.
+- **A version marked published after it was replaced (D-283).** Not a finding. Someone retired, changed or undid
+  the item while a job was writing it to Databricks, and Gaia recorded what it had written on the version it
+  wrote. Audit → Changes shows the reason. See "Upgrading to writes that are always recorded".
 - **Platform cross-check.** `unknown_writer` (Delta history), `platform_run_unrecorded`, `run_not_on_platform`
   and `platform_unknown_writer` (`system.access.audit`). List admins who legitimately write to GAIA's tables in
   Settings → Audit and logs → "Principals allowed to write audit tables directly" (needs a note). "skipped" in the check output means the system tables can't be read (grant script
@@ -255,7 +273,8 @@ setup jobs from the app.
    the nightly `gaia-core-audit-verify` job purges older rows (never the latest per column or observation, never
    under a legal hold). Core setup also masks any history snapshot still unmasked.
 4. **New verify findings.** `platform_write_unconfirmed`: GAIA started a write to the platform and recorded no
-   outcome; check the named object, then accept it in Audit → Is the log intact? (**Accept…**), with a reason. `history_protection_off`: a full refresh couldn't
+   outcome; check the named object, then accept it in Audit → Is the log intact? (**Accept…**), with a reason
+   (a comment that was written again is settled by the check itself, D-292). `history_protection_off`: a full refresh couldn't
    re-protect a pipeline's history tables; redeploy the approved code at once (Pipelines → Deploy; a successful
    redeploy or re-protect to that pipeline and environment clears it).
 5. **Incidents.** Resolving or dismissing an incident now needs a reason (Quality → the incident → Resolve or
@@ -390,6 +409,34 @@ Deploy the new code. There is no migration, and no table or setting changes.
   another job for all that time. Run it again.
 - **Versions that are already there twice** are named by the nightly check and left as they are. See "An item
   version that is there twice" under Audit evidence.
+
+## Upgrading to writes that are always recorded (D-283)
+
+Deploy the new code. There is no migration, and no table or setting changes.
+
+- **What changed.** A publish job reads its list once and can reach an item minutes later. It used to write the
+  item to Databricks and mark it published last, and that last step is refused when someone retired, changed or
+  undid the item in between (D-275). The write was then in Databricks with nothing on the item to say so. Now the
+  job looks at the item again right before it writes, and writes nothing when the item is no longer as the job
+  read it. What it does write is always recorded.
+- **How it reads in Audit → Changes.** For an item someone changed in the second or two while Gaia wrote it:
+  the refused step (`status:published` with `outcome = 'failed'`, "Someone else just changed this one, so
+  nothing was saved."), and right after it either "Published ..." on the version that is now history, or
+  "Recorded what Gaia had already written for ..." (`written_before_change`) when a job had marked that version
+  as replaced. Both carry the reason "Gaia had already written this version when the item was changed, so it is
+  recorded as written." Nothing needs doing. What the person decided stays as they left it.
+- **What happens to the write.** The same run takes a description, key or KPI that was retired or undone out of
+  the catalog again, and gives back the table's own comment and the columns Gaia had made required. A new draft
+  that is approved later is written over Gaia's own text. An access change that was replaced by a new request
+  while Gaia ran it stays on the table and is recorded as in force, until the new request is decided. A mapped
+  table that was built while its code was replaced is recorded as built by Gaia, so the next approved code can
+  replace it.
+- **Job runs** no longer count this case as failed with "Someone else just changed this one", and no publish
+  error is put on the item for it.
+- **KPIs.** A measure in the metric view that already says what the version being published says is no longer
+  reported as changed outside Gaia, also after a run that stopped between the write and its record. A question
+  about an outside edit by "unknown" that Gaia asked before the upgrade, right after someone retired or changed
+  that KPI, may have been about Gaia's own write. It is answered like any other.
 
 ## Upgrading to fix suggestions (D-189)
 

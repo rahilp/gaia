@@ -10,11 +10,12 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from gaia.domain.config import is_group
+from gaia.domain.evidence import canonical_time
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
 from gaia.services.leftout import TAKES_OUT, Seen
-from gaia.services.pipelines.draft import LANDING
+from gaia.services.mapping.copies import is_copies
+from gaia.services.pipelines.draft import COMPARED, LANDING
 from gaia.services.review import approvable_together
 from gaia.ui import asks, check_words, connect, desk, job_status, leaving, need, redraw
 from gaia.ui import screens as ui
@@ -65,6 +66,25 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         *([f"keep the mask functions in {mono(ours['schema'])}"] if ours["schema"] else []),
         *([f"let {mono(', '.join(ours['groups']))} see real values"] if ours["groups"] else []),
     ]
+    unknown, _ = m.who_to_fix()
+    if unknown:
+        them = "it" if len(unknown) == 1 else "them"
+        strip(
+            "gov_unknown",
+            f"Databricks has no person or group called {mono(', '.join(unknown))} in this workspace, so nobody can approve "
+            f"or see real values under {'that name' if len(unknown) == 1 else 'those names'}. "
+            + (
+                f"Gaia left {them} out of Who sees real values. "
+                if any(x in unknown for x in gov["sees_values"])
+                else ""
+            )
+            + (
+                f"Take {them} out under Who decides too, or correct the spelling, then choose <b>Save</b>."
+                if any(x in unknown for x in gov["approvers"])
+                else "Check the choice and choose <b>Save</b>."
+            ),
+            "warnstrip",
+        )
     if lost := ours["unseen"]:
         strip(
             "gov_unseen",
@@ -91,7 +111,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         )
     left, right = st.columns([2, 1], gap="medium")
     roles = sorted({str(r["principal"]) for r in m.g.store.select("gaia_roles")}, key=str.lower)
-    seen = [x for x in (cfg.clear_groups or gov["sees_values"]) if x not in ours["unseen"]]
+    seen = [x for x in (cfg.clear_groups or gov["sees_values"]) if x not in (*ours["unseen"], *unknown)]
     with left:
         with st.container(key="panel_gov_who"):
             title("Who decides")
@@ -120,7 +140,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 list(
                     dict.fromkeys(
                         x
-                        for x in [*seen, *ours["groups"], *filter(is_group, roles)]
+                        for x in [*seen, *ours["groups"], *m.access_groups()]
                         if x not in ours["unseen"] and not m.only_in_this_workspace([x])
                     )
                 ),
@@ -131,7 +151,8 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 placeholder="A Databricks account group, or a person's email",
             )
             b.markdown(
-                '<div class="gaia-meta">Everyone else sees masked values.</div>', unsafe_allow_html=True
+                f'<div class="gaia-meta">{e(m.who_really_sees(clear))} Everyone else sees masked values.</div>',
+                unsafe_allow_html=True,
             )
         styles = _styles(cfg) if not tags else dict(cfg.mask_styles)
     with right, st.container(key="panel_side"):
@@ -157,16 +178,18 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         )
         ui._download(
             st,
-            "Get the grant script",
+            "Download the grant script (.sql)",
             lambda: m.download_grant_script(),
             "gaia_grants.sql",
             "text/plain",
             key="gw_grants",
+            icon=":material/download:",
+            help="Saves the file gaia_grants.sql on your computer. Nothing runs until an admin runs it.",
             width="stretch",
         )
         note = st.text_input(
-            "Why this change",
-            "First setup" if picks else "",
+            "Why this change (required)",
+            "" if cfg.policy_schema or cfg.clear_groups else "First setup" if picks else "",
             key="gw_note",
             placeholder="Goes in the audit log",
         )
@@ -179,7 +202,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         if clear != (cfg.clear_groups or gov["sees_values"]):
             new["clear_groups"] = clear
         changed = {k: v for k, v in new.items() if v != getattr(cfg, k)}
-        ui._unknown_names(m, [*added, *new.get("clear_groups", [])])
+        ui._unknown_names(m, [x for x in [*added, *new.get("clear_groups", [])] if x not in unknown])
         if need.button(
             "Save",
             type="primary",
@@ -190,8 +213,10 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         ) and _save_who(m, added, gone, changed, note):
             st.toast("Saved.", icon=":material/check_circle:")
             redraw.forget(("gw_approvers", "gw_clear", "gw_note"))
-            if unmasked(gov["scan"]) and schema and clear and m.can_approve_access():
-                ui._start(m, "gaia-gov-scan", "Find what's exposed")  # now it can suggest the masks
+            waits = "clear_groups" in new and any(r["kind"] == "mask" for r in gov["waiting"])
+            if (unmasked(gov["scan"]) or waits) and schema and clear and m.can_approve_access():
+                # now it can suggest the masks, and the ones that wait get the new people
+                ui._start(m, "gaia-gov-scan", "Find what's exposed")
             if changed:
                 ui._reload()
             refresh()
@@ -356,7 +381,12 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
     if skipped := scan.get("skipped"):
         with st.expander(f"Left as they are ({sum(skipped.values())})"):
             for why, n in skipped.items():
-                st.markdown(f"- {e(str(why))} ({n})")
+                which = [str(x) for x in (scan.get("left") or {}).get(why) or []]
+                more = f" and {n - len(which):,} more" if len(which) < n else ""
+                st.markdown(
+                    f"- {e(str(why))} ({n})" + (f": {mono(', '.join(which))}{more}" if which else ""),
+                    unsafe_allow_html=True,
+                )
     if errors:
         reasons: dict[str, list[str]] = {}
         for x in errors:
@@ -429,21 +459,21 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
             panel_head("outside", "Changed outside Gaia")
             for r in outside:
                 _outside(m, r)
+    # an approved change to something in place is in both lists: one row says both
+    kept = {str(r["control_id"]) for r in gov["in_place"]}
+    going = {str(r["control_id"]) for r in gov["applying"]}
+
+    def state(r: dict[str, Any]) -> tuple[str, str]:
+        if not (change := r.get("change_waiting")):
+            return "In place", "hi"
+        if str(r["control_id"]) in going:
+            return "Being taken off" if change == "remove" else "In place, being changed", "mid"
+        return "In place, removal waiting" if change == "remove" else "In place, change waiting", "mid"
+
     rows = [
         *((r, "Changed", "lo") for r in outside),
-        *((r, "Being applied", "mid") for r in gov["applying"]),
-        *(
-            (r, "In place", "hi")
-            if not r.get("change_waiting")
-            else (
-                r,
-                "In place, removal waiting"
-                if r["change_waiting"] == "remove"
-                else "In place, change waiting",
-                "mid",
-            )
-            for r in gov["in_place"]
-        ),
+        *((r, "Being applied", "mid") for r in gov["applying"] if str(r["control_id"]) not in kept),
+        *((r, *state(r)) for r in gov["in_place"]),
     ]
     with st.container(key="panel_rows_kept"):
         head = panel_head("kept", "Kept in place")
@@ -484,10 +514,33 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
                 if st.button(f"Show {len(shown) - limit} more", key="kept_more", type="tertiary"):
                     st.session_state["kept_shown"] = limit + 50
                     st.rerun()
+    _taken_off(gov["removed"])
     meta(
         "Turning Governance off leaves masks, filters and access as they are. Never delete "
         f"{_schemas_of([r for r, _, _ in rows])}: tables that use them can't be read without it."
     )
+
+
+def _taken_off(rows: list[dict[str, Any]]) -> None:
+    """What people took off again. Gaia doesn't suggest it a second time, so this is where to find it."""
+    if not rows:
+        return
+    with st.expander(f"Taken off ({len(rows):,})", icon=":material/lock_open:"):
+        text(
+            "People approved taking these off, so Gaia doesn't suggest them again. Open one to see who did it and "
+            "why, or to put it back."
+        )
+        for r in sorted(rows, key=lambda r: str(r.get("published_at") or ""), reverse=True):
+            cid = str(r["control_id"])
+            with st.container(key=f"prow_job_off_{cid}", horizontal=True, vertical_alignment="center"):
+                st.markdown(
+                    f'<b>{e(str(r["title"]))}</b><br><span class="gaia-meta">{mono(ui._short(r["asset_id"]))}, approved by '
+                    f"{e(str(r.get('reviewer') or ''))}, off since {e(ui._near(r.get('published_at')))}</span>",
+                    unsafe_allow_html=True,
+                    width="stretch",
+                )
+                if st.button("Open", key=f"off_{cid}"):
+                    ui._open_item("gov_control", cid)
 
 
 def _outside(m: AppModel, r: dict[str, Any]) -> None:
@@ -549,6 +602,8 @@ def _here(d: dict[str, Any], env: str) -> bool:
 
 def _state(d: dict[str, Any]) -> tuple[str, str]:
     art = d["artifact"]
+    if d["row"].get("status") == "retired":
+        return "Retired", ""
     if not art:
         return "No code yet", ""
     if art["status"] in WAITING:
@@ -607,10 +662,29 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
                 ),
                 unsafe_allow_html=True,
             )
-    if waiting:
-        with st.expander(f"Not in a pipeline yet ({len(waiting)})"):
-            for name, why in waiting.items():
-                st.markdown(f"**{e(str(name))}**: {e('; '.join(str(x) for x in why))}")
+    # what the last run said may be over: look at what the pipelines load now
+    now = m.outside_pipelines()
+    ready = "Its code is approved. Choose Draft pipelines now to put it in a pipeline."
+    left_out = {
+        k: "; ".join(str(x)[:1].upper() + str(x)[1:] for x in v).rstrip(".") + "."
+        for k, v in waiting.items()
+        if k not in now["newer"]
+    }
+    left_out |= dict.fromkeys(now["new"], ready)
+    left_out |= dict.fromkeys(
+        now["retired"], "Its pipeline was retired. You can reopen it in the step Release."
+    )
+    if left_out:
+        with st.expander(f"Not in a pipeline yet ({len(left_out)})", expanded=bool(now["new"])):
+            for name, says in left_out.items():
+                st.markdown(f"**{e(str(name))}**: {e(says)}")
+    if now["newer"]:
+        with st.expander(f"Newer code waits ({len(now['newer'])})"):
+            for name in now["newer"]:
+                st.markdown(
+                    f"**{e(name)}**: The pipeline keeps loading it with the code that was approved before. Approve the "
+                    "newer code under Mapping and the pipeline takes it."
+                )
     connect.panel(m)
     if pid:
         every = _all(m, pls)
@@ -770,6 +844,7 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
                 else "A check or a mask was changed, so this code is out of date. Gaia is writing it again, and you "
                 "approve the new version here. If nothing changes in a few minutes, choose Draft pipelines now in step 1.",
             )
+            job_status.watch(m, {"gaia-pipe-draft": None})  # the page moves on when the new version is there
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_pcode"):
         # the names stay as they are: a tab whose name changes sends the person back to the first one
@@ -781,17 +856,26 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
             why = [str(x) for x in loads((art or {}).get("change_reasons_json"), [])]
             if art and (says := loads_what(d)):
                 text(f"<b>{e(says)}</b>")
-            text(
-                e("; ".join(x[:1].upper() + x[1:] for x in why) + ".")
-                if why
-                else "No code yet. Draft pipelines first."
-                if not art
-                else "The same tables, with new code."
+            if not why:
+                text("The same tables, with new code." if art else "No code yet. Draft pipelines first.")
+            against = next(
+                (x for x in loads((art or {}).get("evidence_json"), []) if str(x).startswith(COMPARED)), None
             )
+            if against:
+                meta(f"{e(str(against))}.")
+            named = {str(t["dataset"]) for t in d["datasets"]}
+            for x in why:
+                table_, _, what = x.partition(": ")
+                text(
+                    f"<b>{e(table_)}</b>: {e(what)}."
+                    if table_ in named and what
+                    else f"{e(x[:1].upper() + x[1:])}."
+                )
             if code["withheld"]:
                 st.info(code["withheld"], icon=":material/visibility_off:")
             if art:
-                ui._diff_view(code["diff"])
+                with st.expander("See the code that changed", key="pchanged_code"):
+                    ui._diff_view(code["diff"])
         with code_tab, st.container(key="pad_pcode"):
             if art:
                 ui._files_view(m, pid, code["files"], key=pid)
@@ -806,7 +890,10 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
 
 def _open_parts(d: dict[str, Any]) -> tuple[int, bool]:
     """How many checks wait for a decision, and whether the schedule is settled."""
-    return sum(r["status"] in WAITING for r in d["expectations"]), d["row"].get("status") not in WAITING
+    return sum(r["status"] in WAITING for r in d["expectations"]), d["row"].get("status") not in (
+        *WAITING,
+        "rejected",
+    )
 
 
 def _also_open(d: dict[str, Any]) -> None:
@@ -874,7 +961,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 elif res is not None:
                     _none_fail(m)
                     refresh()
-    for r in rows:
+    for r in [*todo, *(x for x in rows if x not in todo)]:  # the ones to decide come first
         xid = str(r["expectation_id"])
         with st.container(key=f"prow_exp_{xid}"):
             a, b, c = st.columns([1.2, 1.1, 1.05], gap="small", vertical_alignment="center")
@@ -1015,12 +1102,17 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
         edits["schedule"] = new
     if float(limit) != cap:
         edits["monthly_cost_alert"] = float(limit)
-    waiting = row.get("status") in WAITING
+    turned_down = row.get("status") == "rejected"  # it waits for another one
+    waiting = row.get("status") in WAITING or turned_down
+    if row.get("status") == "retired":
+        return
     if may and st.button(
         "Save schedule" if edits or not waiting else "Approve this schedule",
         key=f"ps_save_{pid}",
         disabled=not edits and not waiting,
     ):
+        if turned_down and ui._guard(m.reopen_item, "pipeline", pid) is None:
+            return
         done = (
             ui._guard(m.approve, "pipeline", pid, edits=edits or None)
             if waiting
@@ -1102,8 +1194,16 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
             st.session_state["pipe_next"] = str(nxt["pipeline_id"])
             _go(1)
         return
-    if breaking:
-        strip("breaking", "The table's business owner approves this first, then an engineer.")
+    halves = breaking and "owner" in (loads(art.get("approvals_needed_json"), []) or [])
+    alone = m.alone()
+    if breaking and not alone:
+        strip(
+            "breaking",
+            "This needs two approvals. 1 of 2: the table's business owner accepts what changes for people. 2 of 2: an "
+            "engineer approves the code."
+            if halves
+            else "Approval 2 of 2: the business owner accepted what changes for people. An engineer approves the code.",
+        )
     if m.read_only():
         return
     if d["out_of_step"]:
@@ -1111,6 +1211,8 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
         return
     aid = str(art["artifact_id"])
     ask = asks.ask_for("pipeline_artifact", art)
+    if ask and alone:
+        ask = asks.in_one(ask, art)
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if not m.review.may(m.actor, art, "pipeline_artifact", "approve"):
@@ -1123,7 +1225,11 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
     both = bool(checks or when) and _with_it(checks, when, pid)
     note = st.text_area("Note (optional)", key=f"pnote_{pid}", height=80)
     if st.button(
-        "Approve the code and these" if both else "Approve code",
+        "Approve the code and these"
+        if both
+        else "Accept the change (1 of 2)"
+        if halves and not alone
+        else "Approve code",
         key=f"papprove_{pid}",
         type="primary",
         icon=":material/check:",
@@ -1142,7 +1248,11 @@ def _code_decision(m: AppModel, d: dict[str, Any], pid: str) -> None:
         )
         if done is not None:
             ui._run().clear()
-            ui._done("Approved. Test it in dev next.")
+            ui._done(
+                "Accepted, 1 of 2. An engineer approves the code next."
+                if halves and not alone
+                else "Approved. Test it in dev next."
+            )
     with st.popover("Reject", width="stretch"):
         why = st.text_input("What is wrong", key=f"preason_{pid}")
         if (
@@ -1215,7 +1325,7 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
         for p in pls:
             _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid, said)
     with right, st.container(key="panel_side"):
-        _last_test(every[pid])
+        _last_test(m, every[pid])
     if says := _dev_note(m, pls):
         strip("devnote", e(says), "notestrip")
     if not m.can_run_jobs():
@@ -1269,7 +1379,36 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
             meta("<b>Deploy to dev and run</b> opens once the code is approved, in the step before this one.")
 
 
-def _last_test(d: dict[str, Any]) -> None:
+def _aside(m: AppModel, pid: str, env: str, n: Any) -> None:
+    """The way to the rows a run kept aside: a count alone doesn't tell a wrong code from a wrong check."""
+    if _whole(n) and st.button("See the rows kept aside", key=f"aside_{env}_{pid}"):
+        _rows_aside(m, pid, env)
+
+
+@st.dialog("Rows kept aside", width="large")
+def _rows_aside(m: AppModel, pid: str, env: str) -> None:
+    with st.spinner("Reading the rows\u2026"):
+        try:
+            got = m.rows_aside(pid, env)
+        except Exception as err:
+            st.error(ui._err(err))
+            return
+    got = [x for x in got if x["seen"].total or x["seen"].rows is None]
+    if not got:
+        text("No rows are kept aside now.")
+        return
+    text(
+        "These rows failed a check, so they aren't in the new table. They stay in a table of their own. If they are "
+        "right, change the check. If they are wrong, correct them where they come from."
+    )
+    for x in got:
+        if x["checks"]:
+            text(f"<b>{e(ui._short(x['of']))}</b>, by the check they failed:")
+            lines([(k, f"{v:,} row{'' if v == 1 else 's'}") for k, v in x["checks"].items()])
+    leaving.rows_of([x["seen"] for x in got])
+
+
+def _last_test(m: AppModel, d: dict[str, Any]) -> None:
     rep = loads((d["artifact"] or {}).get("validation_report_json"), {})
     est = loads((d["artifact"] or {}).get("cost_estimate_json"), {})
     title(f"Last test: {_area(d['row'])}")
@@ -1294,6 +1433,7 @@ def _last_test(d: dict[str, Any]) -> None:
             ("Expected cost", f"${float(cost):,.0f} a month" if cost is not None else ""),
         ]
     )
+    _aside(m, str(d["row"].get("pipeline_id") or ""), "dev", run.get("rows_quarantined"))
     ui._issues([str(x) for x in rep.get("errors", [])])
     for x in rep.get("reconciliation", []):
         meta(e(str(x)))
@@ -1340,10 +1480,51 @@ def pipes_release(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> No
                         _go(step)
     if d["deployments"]:
         with st.expander(f"Earlier deployments ({len(d['deployments'])})"):
-            df = ui._df(
-                d["deployments"], ["env", "result", "release_state", "pr_url", "deployed_by", "deployed_at"]
-            )
-            ui._table(df, column_config={"pr_url": st.column_config.LinkColumn("Pull request")})
+            _deployments(d["deployments"])
+
+
+DEPLOYED = {
+    "deployed": ("Deployed", "hi"),
+    "failed": ("Failed", "lo"),
+    "pr_opened": ("Pull request opened", "mid"),
+    "restored": ("Approved code restored", "hi"),
+    "unprotected": ("Opened for a rebuild", ""),
+}
+RELEASED = {
+    "pending": "Not merged yet",
+    "merged": "Merged",
+    "released": "Released",
+    "closed": "Closed without merging",
+    "drifted": "Changed outside Gaia since",
+}
+
+
+def _deployments(rows: list[dict[str, Any]]) -> None:
+    def said(v: Any, words: dict[str, str]) -> str:
+        v = "" if v is None or pd.isna(v) else str(v)
+        return e(words.get(v, v.replace("_", " ").capitalize()))
+
+    st.markdown(
+        html_table(
+            ["When", "Where", "Result", "State", "By"],
+            [
+                (
+                    e(job_status.clock(job_state.when(r["deployed_at"]))),
+                    "Production" if r["env"] == "prod" else "Dev",
+                    chip(*DEPLOYED.get(str(r["result"]), (str(r["result"]).replace("_", " "), "")))
+                    + (
+                        f' <a href="{e(str(r["pr_url"]))}" target="_blank" rel="noopener">Pull request</a>'
+                        if str(r.get("pr_url") or "").startswith("https://")
+                        else ""
+                    ),
+                    said(r.get("release_state"), RELEASED),
+                    e(ui._who_words(r.get("deployed_by"))),
+                )
+                for r in rows
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
 
 
 def _missing(d: dict[str, Any]) -> tuple[str, int, str]:
@@ -1417,12 +1598,16 @@ def _mapping_leaves_out(m: AppModel, pid: str) -> list[tuple[str, list[Any]]]:
     and today's rows."""
     out = []
     for r in m.pipeline_narrows(pid):
-        if r["item_type"] == "map_filter":
+        if is_copies(r):  # it has no condition of its own
+            what = f"{mono(ui._short(r['asset_id']))}: extra copies of the same row are left out, so each row counts once"
+        elif r["item_type"] == "map_filter":
             what = f"{mono(ui._short(r['asset_id']))} keeps only rows where {mono(r['filter_sql'])}"
         else:
             what = f"{mono(ui._short(r['left_asset']))} joined to {mono(ui._short(r['right_asset']))}"
             if r.get("join_filter_sql"):
                 what += f", only where {mono(r['join_filter_sql'])}"
+        if r.get("fills"):  # the same filter can belong to several tables
+            what = f"For <b>{e(ui._short(r['fills']))}</b>: {what}"
         out.append((what, _out_today(m, r["item_type"], r["item_id"], r.get("version"))))
     return out
 
@@ -1455,6 +1640,8 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
                 "Expected cost",
                 f"About ${float(est):,.0f} a month"
                 if est is not None
+                else "Gaia can't tell from the run in dev"
+                if d["deployed"].get("dev")
                 else "Not known until it has run in dev",
             ),
         ]
@@ -1468,6 +1655,8 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
             said = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
             if str(r["expectation_id"]) in fails:
                 said = f"{said.rstrip('.')}. {_fails_words(fails[str(r['expectation_id'])])}"
+            if r.get("dataset"):  # two tables can have the same check
+                said = f"{str(r['dataset']).removesuffix('_key_check')}: {said}"
             does.setdefault(str(r["action"]), []).append(said)
     for action, says in {
         "quarantine": "A row that fails one of these is set aside, so it isn't in the new table:",
@@ -1505,6 +1694,23 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
 
 def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     art, name = d["artifact"], _area(d["row"])
+    if d["row"].get("status") == "retired":
+        title(f"{name} was retired")
+        text(
+            "Gaia doesn't draft or release it any more."
+            + (" What already runs in Databricks keeps running." if d["deployed"] else "")
+        )
+        if note := str(d["row"].get("review_note") or ""):
+            meta(f"{e(str(d['row'].get('reviewer') or ''))}: {e(note)}")
+        if (
+            m.can_run_jobs()
+            and not m.read_only()
+            and st.button("Reopen the pipeline", key=f"reopen_{pid}")
+            and ui._guard(m.reopen_item, "pipeline", pid) is not None
+        ):
+            ui._run().clear()
+            ui._done("It is open again. Agree on when it runs, in the step Review code.")
+        return
     approved = bool(art and art["status"] in DONE)
     word, _, when = _test(d)
     tested = approved and _here(d, "dev") and word == "Passed"
@@ -1581,7 +1787,10 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if asked:
         going = job_status.state(m, "gaia-pipe-act", {"pipeline": pid}).busy
         if going or items.now() - (job_state.when(asked["requested_at"]) or items.now()) < LATE:
-            meta("Approved. Gaia is carrying it out, which takes a few minutes.")
+            meta(
+                "Approved. Gaia is carrying it out, which takes a few minutes. This page says when it is done."
+            )
+            job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
         else:
             text("This was approved, but nothing has happened since. Start it again.")
             ui._pipe_job(m, "gaia-pipe-act", "Carry it out now", pid)
@@ -1613,12 +1822,12 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
                 "Asked. It shows on every engineer's Home" + (", and a message went out." if sent else ".")
             )
     git = d["mode"] != "gaia"
-    settled = not n_open and agreed
+    undecided = [*(["checks"] if n_open else []), *([] if agreed else ["schedule"])]
     if bar.button(
         "Approve and open the pull request" if git else "Deploy to production",
         key=f"promote_{pid}",
         type="secondary" if mine else "primary",
-        disabled=mine or old or not tested or not settled,
+        disabled=mine or old or not tested or bool(undecided),
     ):
         _before_release(m, d, pid, note, git)
     meta(
@@ -1628,8 +1837,8 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         if old
         else "Approve the code and test this version in dev first."
         if not tested
-        else "Decide the checks and the schedule in the steps before this one first."
-        if not settled
+        else f"Decide the {' and the '.join(undecided)} first, in the step Review code."
+        if undecided
         else e(ui.DEPLOY_MODE.get(d["mode"], ""))
     )
 
@@ -1654,15 +1863,31 @@ def _running(m: AppModel, d: dict[str, Any], pid: str, kind: str = "run") -> str
 
 def _first_run(m: AppModel, d: dict[str, Any], pid: str) -> None:
     """After a release: the tables have no rows until something runs, so say when that is and offer it now."""
-    if not d["deployed"].get("prod") or any(r["env"] == "prod" for r in d["runs"]):
+    if not d["deployed"].get("prod"):
+        return
+    ran = max((str(canonical_time(r.get("started_at"))) for r in d["runs"] if r["env"] == "prod"), default="")
+    put = max(
+        (
+            str(canonical_time(r.get("deployed_at")))
+            for r in d.get("deployments") or []
+            if r["env"] == "prod" and r.get("result") == "deployed"
+        ),
+        default="",
+    )
+    if ran and ran >= put:
         return
     if now := _running(m, d, pid):
-        text(f"{e(now)}. The new tables have their rows once it is done.")
+        text(f"{e(now)}. The tables have their new rows once it is done.")
         job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
         return
     at = schedules.next_run({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")})
     when = f": {job_status.clock(at)}" if at else ", which starts on its schedule"
-    text(f"<b>The tables in production are empty until the first run{e(when)}.</b>")
+    text(
+        f"<b>The release loads nothing by itself: the next run does{e(when)}.</b> Until then a new table isn't there "
+        "yet, and the others keep the rows of the version before."
+        if ran
+        else f"<b>The tables in production are empty until the first run{e(when)}.</b>"
+    )
     if m.can_run_jobs() and st.button(
         "Run it now", key=f"firstrun_{pid}", type="primary", disabled=d["paused"]
     ):
@@ -1717,7 +1942,7 @@ def pipes_watch(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
             meta("An engineer does this.")
         else:
             if now := _running(m, d, pid, "full_refresh"):
-                text(f"{e(now)}. How it ended shows in the list of runs.")
+                text(f"{e(now)}. How it ended shows under Approved actions.")
                 job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
             if st.button("Rebuild a table", key=f"rebuild_{pid}", width="stretch"):
                 st.session_state.pop(f"fr_seen_{pid}", None)
@@ -1725,6 +1950,8 @@ def pipes_watch(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
     if d["runs"]:
         with st.expander(f"Runs of {_area(d['row'])} ({len(d['runs'])})"):
             _runs(d["runs"])
+        env = "prod" if d["deployed"].get("prod") else "dev"
+        _aside(m, pid, env, sum(_whole(r.get("rows_quarantined")) or 0 for r in d["runs"] if r["env"] == env))
     if d["requests"]:
         with st.expander(f"Approved actions ({len(d['requests'])})"):
             _actions(d["requests"])

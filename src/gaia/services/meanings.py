@@ -12,6 +12,7 @@ from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, ColumnProfile, ContextPacket, TableSchema
 from gaia.domain.blanks import shown, surely_blank
 from gaia.domain.enums import PII, ActorType, Role, Status
+from gaia.domain.mapping import AUDIT_COLUMNS
 from gaia.domain.meanings import ColumnMeaningProposal, ColumnMeaningsResponse
 from gaia.domain.questions import (
     BLANK_QUESTION,
@@ -37,6 +38,8 @@ from gaia.services.context import APPROVED, SchemaCache, build_packet, prompt_co
 from gaia.services.history import profile_evidence
 from gaia.services.masking import Sensitivity
 from gaia.services.ownership import reviewer_for
+from gaia.services.profiling import profile_from_rows
+from gaia.services.publish import comment_text
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +51,10 @@ UNIT_NOTE = "The unit is a guess: {unit} isn't in the name, a comment or a query
 # above the one that makes every such draft a question.
 GUESS_CONFIDENCE = 0.6
 INHERIT_CONFIDENCE = 0.95
+INHERITED = "Copied unchanged from {column}, whose meaning people approved"
+OTHER_ENVIRONMENT = "The same column of the same table in {catalog} has this approved meaning"
+FROM_OWN_COMMENT = "Gaia adds this column to the tables it builds"
+SCALE_NOTE = "The draft says {said}, but the values go {shown}. Check it before you approve"
 # A current meaning in one of these states is left alone unless the column changed.
 KEEP_STATUSES = {Status.PROPOSED, Status.NEEDS_OWNER, Status.APPROVED, Status.PUBLISHED}
 
@@ -130,6 +137,19 @@ def _owner_for(g: Gaia, asset_row: dict[str, Any]) -> str:
     return reviewer_for(g, str(asset_row["asset_id"]))
 
 
+def inherited_too_easily(row: Mapping[str, Any]) -> bool:
+    """A draft from before Gaia checked that a column is a plain copy, which no person has touched: a month was
+    called "Load Date" because it is worked out from one. It is drafted again, once."""
+    from gaia.services.second_opinion import untouched
+
+    return (
+        row.get("proposed_by") == "rule:inherit"
+        and row["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+        and "(1:1 lineage)" in str(row.get("evidence_json") or "")
+        and untouched(dict(row))
+    )
+
+
 def _columns_to_infer(schema: TableSchema, current: dict[str, dict[str, Any]], force: bool) -> list[str]:
     out = []
     for col in schema.columns:
@@ -144,6 +164,7 @@ def _columns_to_infer(schema: TableSchema, current: dict[str, dict[str, Any]], f
             continue
         if (
             force
+            or inherited_too_easily(cur)
             or status not in KEEP_STATUSES
             or (cur.get("data_type") or "").lower() != col.data_type.lower()
         ):
@@ -167,11 +188,56 @@ def _base_row(asset_id: str, column: str, data_type: str, proposed_by: str) -> d
     }
 
 
+def _plain(text: Any) -> str:
+    return " ".join(str(text or "").lower().split()).rstrip(".")
+
+
+def _number(text: str | None) -> float | None:
+    try:
+        return float(str(text))
+    except ValueError:
+        return None
+
+
+def plain_copy(
+    packet: ContextPacket,
+    column: str,
+    source: Mapping[str, Any],
+    prof: ColumnProfile | None,
+    comments: set[str],
+) -> bool:
+    """Whether a column that is read from one other column holds the same thing. Lineage says only that it was read:
+    a month worked out from a date and a total of many charges look the same there. So the name and the type have to
+    be equal, a comment of its own must not say something else, and the values have to fit in the source's.
+    ``prof``: the source column's profile. ``comments``: the texts the source column goes by."""
+    col = packet.schema_.column(column)
+    if col is None or str(source["column_name"]).lower() != column.lower():
+        return False
+    if str(source.get("data_type") or "").lower() != col.data_type.lower():
+        return False
+    if col.comment and _plain(col.comment) not in {_plain(c) for c in comments}:
+        return False
+    mine = packet.profile.column(column) if packet.profile else None
+    if mine is None or prof is None:
+        # nothing to compare: a number may still be a total
+        return source.get("semantic_type") not in ("amount", "quantity", "percentage")
+    if mine.distinct_count > prof.distinct_count:
+        return False
+    lo, hi, low, high = (_number(v) for v in (mine.min_value, mine.max_value, prof.min_value, prof.max_value))
+    if None not in (lo, hi, low, high) and (lo < low or hi > high):  # type: ignore[operator]
+        return False
+    # fewer rows with an amount: it may be the highest or the average one of a group
+    return (
+        source.get("semantic_type") not in ("amount", "quantity", "percentage")
+        or mine.row_count >= prof.row_count
+    )
+
+
 def inherit_prepass(
     g: Gaia, packet: ContextPacket, columns: list[str], approved: list[dict[str, Any]]
 ) -> dict[str, tuple[dict[str, Any], str]]:
-    """Deterministic matches, no model call: same table+column in another catalog (environment), or a
-    column fed 1:1 by an approved upstream column."""
+    """Deterministic matches, no model call: same table+column in another catalog (environment), or a plain copy
+    of an approved upstream column. Name and text are taken over together."""
     asset = packet.asset
     by_ref = {f"{m['asset_id']}.{m['column_name']}".lower(): m for m in approved}
     out: dict[str, tuple[dict[str, Any], str]] = {}
@@ -183,10 +249,7 @@ def inherit_prepass(
                 and aid[0].lower() != asset.catalog.lower()
                 and str(m["column_name"]).lower() == col.lower()
             ):
-                out[col] = (
-                    m,
-                    f"inherited from {m['asset_id']}.{m['column_name']} (same table in another environment)",
-                )
+                out[col] = (m, OTHER_ENVIRONMENT.format(catalog=aid[0]))
                 break
         if col in out:
             continue
@@ -194,8 +257,37 @@ def inherit_prepass(
         if len(edges) == 1:
             e = edges[0]
             up = by_ref.get(f"{e.source_asset}.{e.source_column}".lower())
-            if up:
-                out[col] = (up, f"inherited from {e.source_asset}.{e.source_column} (1:1 lineage)")
+            if up and str(up["column_name"]).lower() == col.lower():
+                src = str(up["asset_id"])
+                rows = g.store.select("gaia_profiles", {"asset_id": src, "column_name": up["column_name"]})
+                prof = profile_from_rows(AssetRef.parse(src), rows) if rows else None
+                texts = {str(up["description"] or ""), comment_text(g.cfg.publish.comment_template, up)}
+                if plain_copy(packet, col, up, prof.column(col) if prof else None, texts):
+                    out[col] = (up, INHERITED.format(column=f"{e.source_asset}.{e.source_column}"))
+    return out
+
+
+# What a pipeline adds to the rows it sets aside and to its key check, without a comment.
+PIPELINE_COLUMNS = {
+    "_gaia_failed_rules": "The quality rules this row broke, which is why the pipeline set it aside.",
+    "_gaia_quarantined_at": "When the pipeline set this row aside.",
+    "_gaia_update_id": "The run of the pipeline that set this row aside.",
+}
+
+
+def _own_comments(packet: ContextPacket, columns: list[str]) -> dict[str, str]:
+    """The columns Gaia adds to the tables it builds, with the comment it wrote on them: nothing to work out."""
+    out = {}
+    for name in columns:
+        col = packet.schema_.column(name)
+        if name.lower() in PIPELINE_COLUMNS:
+            out[name] = PIPELINE_COLUMNS[name.lower()]
+        elif packet.asset.table.lower().endswith("_key_check") and name.lower() == "rows_per_key":
+            out[name] = "How many rows share this key."
+        elif (
+            name.lower() in AUDIT_COLUMNS and col is not None and col.comment and readable(col.comment, name)
+        ):
+            out[name] = " ".join(col.comment.split())
     return out
 
 
@@ -230,6 +322,7 @@ def infer_table(
         not force
         and asset_row.get("meaning_signature") == sig
         and all(c.name.lower() in current for c in packet.schema_.columns)
+        and not any(inherited_too_easily(r) for r in current.values())
     ):
         if unnamed and not stats.budget_exhausted:
             _name_only(g, gateway, packet, current, _owner_for(g, asset_row), stats)
@@ -264,16 +357,36 @@ def infer_table(
             question_for_owner=None,
             status=Status.PROPOSED.value,
             confidence=INHERIT_CONFIDENCE,
-            evidence_json=items.dumps([why, f"source status: {m['status']}, version {m['version']}"]),
-            rationale="Deterministic match to an approved meaning; no model call.",
+            evidence_json=items.dumps([why]),
+            rationale="Gaia took over a meaning that is already approved.",
+            assigned_role=Role.ENGINEER.value,
+            assigned_to=None,
+        )
+        rows[col] = row
+    own = _own_comments(packet, [c for c in todo if c not in inherited])
+    for col, said in own.items():
+        kind = dtypes[col].lower()
+        row = _base_row(asset.asset_id, col, dtypes[col], "rule:inherit")
+        row.update(
+            business_name=" ".join(col.replace("_", " ").split()).capitalize(),
+            description=said,
+            semantic_type="timestamp" if kind.startswith("timestamp") else "other",
+            unit=None,
+            pii=PII.NONE.value,
+            alternatives_json="[]",
+            question_for_owner=None,
+            status=Status.PROPOSED.value,
+            confidence=INHERIT_CONFIDENCE,
+            evidence_json=items.dumps([FROM_OWN_COMMENT]),
+            rationale=None,
             assigned_role=Role.ENGINEER.value,
             assigned_to=None,
         )
         rows[col] = row
     stats.columns_inherited += len(write(rows, "rule:inherit", "propose:inherit", ActorType.SERVICE))
-    todo = [c for c in todo if c not in inherited]
+    todo = [c for c in todo if c not in inherited and c not in own]
     if unread:
-        _leave_unread(g, packet, [c for c in unread if c not in inherited], dtypes, current, stats)
+        _leave_unread(g, packet, [c for c in unread if c not in rows], dtypes, current, stats)
         todo = [c for c in todo if c not in unread]
 
     # 2) model, in batches of max_columns_per_call
@@ -416,7 +529,11 @@ def _propose_table_name(
             "description": (resp.table_summary or "").strip() or None,
             "status": routing.status.value,
             "confidence": conf,
-            "evidence_json": items.dumps([f"drafted with the meanings of {len(resp.columns)} columns"]),
+            "evidence_json": items.dumps(
+                [
+                    f"Drafted with the meanings of {len(resp.columns)} column{'' if len(resp.columns) == 1 else 's'}"
+                ]
+            ),
             "rationale": "Named from what its columns mean.",
             "proposed_by": by,
             "proposed_at": items.now(),
@@ -552,6 +669,24 @@ def unit_shown(packet: ContextPacket, column: str, unit: str | None) -> bool:
     )  # km/h, kmh
 
 
+_TO_ONE = re.compile(
+    r"(?<![\d.])0(?:\.0+)?\s*(?:-|\u2010|\u2011|\u2012|\u2013|to|and)\s*1(?:\.0+)?(?![\d.,]*\d)", re.I
+)
+_TO_HUNDRED = re.compile(r"(?<![\d.])0\s*(?:-|\u2010|\u2011|\u2012|\u2013|to|and)\s*100(?!\d)", re.I)
+
+
+def scale_against(description: str, p: ColumnProfile) -> str | None:
+    """A share described as 0 to 1 whose values go to 100, or the other way around."""
+    top = _number(p.max_value)
+    if top is None or p.data_type.lower().startswith(("string", "varchar", "char")):
+        return None
+    if _TO_ONE.search(description) and top > 1.5:
+        return SCALE_NOTE.format(said="0 to 1", shown="above 1")
+    if _TO_HUNDRED.search(description) and 0 < top <= 1 and p.distinct_count > 2:
+        return SCALE_NOTE.format(said="0 to 100", shown="no higher than 1")
+    return None
+
+
 ASK_BLANKS = 0.001  # one "-" in a million rows is noted, not worth a question
 
 
@@ -596,6 +731,9 @@ def _proposal_row(
         evidence.append(note)
     if prof is not None and (against := misfit(p.semantic_type.value, prof)):  # D-221
         evidence.append(against)
+        confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
+    if prof is not None and (wrong := scale_against(p.description, prof)):
+        evidence.append(wrong)
         confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
     unit = p.unit or _unit_in(p.description)
     if not unit_shown(packet, col, unit):
@@ -730,17 +868,7 @@ def infer_meanings(
         stats.links_followed = follow_links(
             g.store, asset_ids
         )  # a guess the links contradict gives way (D-221)
-        rv = g.cfg.review
-        settle_questions(
-            g.store,
-            asset_ids,
-            {
-                "high_confidence": rv.high_confidence,
-                "owner_threshold": rv.owner_threshold,
-                "close_alternative_gap": rv.close_alternative_gap,
-                "bulk_approve_min_confidence": rv.bulk_approve_min_confidence,
-            },
-        )
+        settle_questions(g.store, asset_ids)
     except Exception as e:
         log.exception("comparing the drafts with the links failed")
         stats.errors.append(f"links: {e}")

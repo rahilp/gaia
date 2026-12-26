@@ -147,3 +147,19 @@ def test_notes_become_rules_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
     assert saved[0].expression_sql == "{customer_status} = 'A'"
     assert saved[0].inputs[0].column == "c.s.cust.STATUS"
     assert stats.skipped == ["Made up: Gaia doesn't know the column c.s.nope.X"]
+
+
+def test_a_rule_for_a_table_the_code_never_reads_says_so() -> None:
+    from gaia.services.rule_drafting import _not_in_code
+
+    rule = BusinessRule(
+        name="Kept",
+        statement="Rows that aren't void.",
+        rule_type="filter",
+        expression_sql="{s} <> 'VOID'",
+        inputs=[RuleInput(name="s", term="Status", column="c.erp.cust.STATUS")],
+    )
+    code = "SELECT * FROM pos.txn_hdr WHERE STATUS <> 'VOID'"
+    assert "doesn't mention cust." in _not_in_code("existing_code", code, rule)
+    assert not _not_in_code("existing_code", code.replace("txn_hdr", "CUST"), rule)
+    assert not _not_in_code("workshop_notes", code, rule)

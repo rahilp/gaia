@@ -46,7 +46,7 @@ def wrapped(fail: str) -> str:
             wrapped("(`a` IS NOT NULL AND `b` IS NOT NULL AND NOT (`a` >= `b`))"),
             "a is empty or b is empty or a >= b",
         ),
-        ("rows_per_key = 1", "rows_per_key is 1"),
+        ("rows_per_key = 1", "each key is there once"),
     ],
 )
 def test_the_condition_in_words(sql: str, words: str) -> None:

@@ -129,7 +129,9 @@ def not_here(m: AppModel) -> None:
             return
         if st.button("My data isn't here yet" if ready else "Turn them on", key="nothere_go"):
             if ready:
-                handoff.go("Pipelines", {"connect": True, "step": "draft", "quiet": True}, ui._pages())
+                from gaia.ui import connect
+
+                connect.ask(m)  # here, at once: Pipelines first reads everything it shows
             else:
                 go_settings("modules")
 
@@ -145,23 +147,21 @@ def path(m: AppModel, c: dict[str, Any]) -> None:
         if at is not None
         else "Every step you use is done"
     )
-    rows = []
-    for i, s in enumerate(stages):
-        mark = '<span class="gmi">check</span>' if s["state"] == "done" else str(i + 1)
-        cls = {"done": "done", "now": "next", "bad": "bad"}.get(s["state"], "")
-        body = (
-            f'<span class="goal-n {cls}" aria-hidden="true">{mark}</span><div><b>{e(s["title"])}</b>'
-            f'<span class="{"bad" if s["state"] == "bad" else ""}">{e(s["line"])}</span></div>'
+    with st.container(key="panel_rows_way"):
+        st.html(
+            f'<div class="stand-head"><div class="panel-title">Your way through<span>{e(sub)}</span></div></div>'
         )
-        link = s["screen"] in menu and s["state"] != "off"
-        current = ' aria-current="step"' if i == at else ""
-        rows.append(
-            f'<a class="way" href="./{ui._URLS[s["screen"]]}" target="_self"{current}>{body}</a>'
-            if link
-            else f'<div class="way {s["state"]}"{current}>{body}</div>'
-        )
-    st.html(
-        f'<div class="stand"><div class="panel-title">Your way through<span>{e(sub)}</span></div>'
-        + "".join(rows)
-        + "</div>"
-    )
+        for i, s in enumerate(stages):
+            mark = '<span class="gmi">check</span>' if s["state"] == "done" else str(i + 1)
+            cls = {"done": "done", "now": "next", "bad": "bad"}.get(s["state"], "")
+            off = " off" if s["state"] == "off" else ""
+            current = ' aria-current="step"' if i == at else ""
+            with st.container(key=f"wayrow_{i}"):
+                st.html(
+                    f'<div class="way{off}"{current}>'
+                    f'<span class="goal-n {cls}" aria-hidden="true">{mark}</span><div><b>{e(s["title"])}</b>'
+                    f'<span class="{"bad" if s["state"] == "bad" else ""}">{e(s["line"])}</span></div></div>'
+                )
+                # not a link: that would load the whole app again and lose the focus and the filters
+                if s["screen"] in menu and s["state"] != "off" and st.button(s["title"], key=f"wayto_{i}"):
+                    st.switch_page(ui._pages()[s["screen"]])

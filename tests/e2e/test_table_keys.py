@@ -104,6 +104,11 @@ def test_approving_declares_the_key_then_the_relationship(core) -> None:
     assert (cols, ref, ref_cols) == (["LOC_NO"], LOC, ["LOC_NO"])
     assert _platform_ops(g) == ["platform:add_primary_key", "platform:add_foreign_key"]
     assert job_publish(g).published == 0
+    # the step counts what the page under it lists: keys and descriptions too, not only columns
+    m = AppModel(g, ENGINEER)
+    n = len(m.to_catalog()["published"])
+    step = next(x for x in m.steps("core") if x.key == "publish")
+    assert n >= 2 and step.status.startswith(f"{n} published")
 
 
 def test_retiring_takes_it_off_again(core) -> None:

@@ -204,7 +204,8 @@ def test_a_stage_with_a_problem_is_the_current_one(gaia_local: Any, monkeypatch:
     monkeypatch.setattr(journey.st, "html", lambda h, **k: out.append(h))
     monkeypatch.setattr(screens, "_menu", lambda _: set())
     journey.path(m, c)
-    assert "Every step you use is done" not in out[0] and 'aria-current="step"' in out[0]
+    said = "".join(out)  # the title, then a row per step
+    assert "Every step you use is done" not in said and said.count('aria-current="step"') == 1
 
 
 def test_a_connect_plan_finds_the_system_it_is_about(gaia_local: Any) -> None:

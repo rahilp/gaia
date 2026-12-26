@@ -23,7 +23,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.publish import text_hash
-from gaia.services.review import ReviewService
+from gaia.services.review import ReviewService, same_formula
 from gaia.services.semantics.decide import clean_dimensions, fix_kpi
 from gaia.services.semantics.metricview import (
     MeasureMismatch,
@@ -33,7 +33,14 @@ from gaia.services.semantics.metricview import (
     measure_name,
     view_ref,
 )
-from gaia.services.semantics.sql import SQLCheckError, check_measure, embeddable, measure_value, read_from
+from gaia.services.semantics.sql import (
+    SQLCheckError,
+    check_measure,
+    embeddable,
+    formula_error,
+    measure_value,
+    read_from,
+)
 
 log = logging.getLogger(__name__)
 PURPOSE = "kpi_fix"
@@ -42,6 +49,7 @@ ALONE_OK = (
     "This calculation publishes on its own, so another KPI on the same metric view is stopping it. "
     "Fix that one first."
 )
+_REFUSED = re.compile(r"PERMISSION|PRIVILEGE", re.I)
 _NOT_THE_FORMULA = re.compile(
     r"PERMISSION|PRIVILEGE|^waiting for the owner|^set semantics\.|Gaia didn't make it", re.I
 )
@@ -81,8 +89,14 @@ def _columns(g: Gaia, asset: str) -> list[dict[str, Any]]:
     ]
 
 
+class CantTry(RuntimeError):
+    """The formula runs on the table, but whoever runs this may not make a view to try it in. Only the publishing
+    job may, so it is the one that checks."""
+
+
 def _check(g: Gaia, kpi: Row, sql: str, dims: list[Any]) -> str | None:
-    """Why this calculation can't be published, or None. No values from the data are in the answer."""
+    """Why this calculation can't be published, or None. No values from the data are in the answer. Raises
+    ``CantTry`` when only the view couldn't be made."""
     asset = str(kpi["source_asset"])
     try:
         sql = check_measure(g, asset, sql)
@@ -91,19 +105,25 @@ def _check(g: Gaia, kpi: Row, sql: str, dims: list[Any]) -> str | None:
             "expression_sql": sql,
             "dimensions_json": items.dumps(clean_dimensions(g, asset, dims)),
         }
+        want = measure_value(g, asset, sql)
+    except SQLCheckError as e:
+        return scrub_error(str(e), 300)
+    except Exception as e:
+        return scrub_error(formula_error(e), 300)
+    try:
         _verify_on_staging(
             g,
             kpi,
             view_ref(g, asset),
             build_yaml(read_from(g, asset).asset_id, [trial]),
             measure_name(str(kpi["name"])),
-            measure_value(g, asset, sql),
+            want,
         )
     except MeasureMismatch:
         return "the metric view gives a different number than the same calculation on the table"
-    except SQLCheckError as e:
-        return scrub_error(str(e), 300)
     except Exception as e:
+        if _REFUSED.search(str(e)):
+            raise CantTry(scrub_error(e, 300)) from e
         return scrub_error(e, 300)
     return None
 
@@ -133,7 +153,10 @@ def try_fix(g: Gaia, gateway: Gateway, kpi: Row) -> dict[str, Any]:
     asset = str(kpi["source_asset"])
     dims = items.loads(kpi.get("dimensions_json"), []) or []
     by = f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}"
-    first = _check(g, kpi, str(kpi["expression_sql"]), dims)
+    try:
+        first = _check(g, kpi, str(kpi["expression_sql"]), dims)
+    except CantTry:  # it runs on the table, so what stops it is what the publishing job said
+        first = scrub_error(str(kpi["publish_error"]), 300)
     if first is None:
         return _save(g, kpi, {"tried": [], "question": ALONE_OK}, by)
     runs, certified = _certified_value(g, kpi)
@@ -156,7 +179,14 @@ def try_fix(g: Gaia, gateway: Gateway, kpi: Row) -> dict[str, Any]:
             question = resp.question_for_owner or resp.rationale
             break
         sql = embeddable(resp.expression_sql.strip())
-        error = _check(g, kpi, sql, list(resp.dimensions))
+        built = True
+        try:
+            error = _check(g, kpi, sql, list(resp.dimensions))
+        except CantTry:
+            error, built = None, False
+            again = [t for t in tried if same_formula(t["expression_sql"], sql)]
+            if again and list(resp.dimensions) == again[0]["dimensions"]:
+                error = str(again[0]["error"])
         if error is None and runs and not _close(measure_value(g, asset, sql), certified):
             error = "it gives a different number than the certified calculation"
         if error is not None:
@@ -169,12 +199,16 @@ def try_fix(g: Gaia, gateway: Gateway, kpi: Row) -> dict[str, Any]:
             "rationale": resp.rationale,
             "confidence": resp.confidence,
             "same_number": runs,  # False: the certified calculation doesn't run, so nothing to compare with
+            "built": built,  # False: Gaia couldn't try it as a view here, so the publishing job does
             "tried": tried,
             "by": by,
             "call_id": getattr(call, "call_id", None),
         }
         return _save(g, kpi, fix, by)
-    question = question or f"Gaia tried {len(tried) - 1} other ways to calculate this and none could publish."
+    last = str(tried[-1]["error"])
+    question = (
+        question or f"None of them works. What went wrong with the last one: {last[:1].lower()}{last[1:]}"
+    )
     return _save(g, kpi, {"tried": tried, "question": question}, by)
 
 

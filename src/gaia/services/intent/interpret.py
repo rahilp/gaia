@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 MAX_TABLE_CANDIDATES = 40
 MAX_BUSINESS_NAMES = 25
+ANSWER_TOKENS = 2000  # a model that thinks first writes that down too: at 400 its answer was cut off (L2-7)
 CLARIFY = "Tell Gaia a bit more: do you want to connect, describe, check, fix, match, build, protect or explain something?"
 
 
@@ -50,6 +51,13 @@ def interpret(g: Any, cat: Catalog, text: str, *, use_model: bool = True) -> Goa
         if found:
             names = " and ".join(f"{o.label} (for “{'”, “'.join(w)}”)" for o, w in found)
             said.append(f"It chose {names}, because the names there match your words.")
+    if (
+        goal.source == "keyword"
+        and not (goal.unknown or goal.out_of_scope)
+        and (more := _where_the_time_is(cat, parsed.clean_text, goal))
+    ):
+        goal.objects.append(more[0])
+        said.append(f"It added {more[0].label}, because that table has “{more[1]}” for {more[2]}.")
     _nearest_first(goal, cat, said)
     goal.guess = " ".join(said)
     if goal.goal_type == GoalType.UNCLEAR and not goal.clarification:
@@ -65,7 +73,7 @@ MAX_GUESSED = 3
 _ASKS = re.compile(r"\b(which|who|what|how (many|much|often)|where)\b", re.I)
 _AMOUNT = re.compile(
     r"\b(how (many|much|often)|most|least|top|best|worst|highest|lowest|biggest|fewest|more|less|total|average|"
-    r"number of|share|percent\w*|trend|per|each|every|by (hour|day|week|month|quarter|year))\b",
+    r"number of|share|percent\w*|trend|longest|shortest|slowest|fastest|largest|smallest|oldest|newest|cheapest|per|each|every|by (hour|day|week|month|quarter|year))\b",
     re.I,
 )
 
@@ -127,6 +135,42 @@ def _best_tables(cat: Catalog, text: str) -> list[tuple[ObjRef, list[str]]]:
         out.append((o, sorted(has[o.id] & left)))
         left -= has[o.id]
     return out
+
+
+_HOW_LONG = re.compile(
+    r"\b(how long|long(er|est)|short(er|est)|slow(er|est|ly)?|fast(er|est)?|quick(er|est|ly)?|wait\w*|delay\w*)\b",
+    re.I,
+)
+_TIMES = {"minute", "hour", "second", "duration", "delay", "wait", "elapsed"}
+
+
+def _where_the_time_is(cat: Catalog, text: str, goal: Goal) -> tuple[ObjRef, str, str] | None:
+    """For "which clinics keep patients waiting the longest?" with the clinics and patients named: the table that
+    has a time for them, the column that holds it, and which of them it is about. It shares no other word with the
+    question. None when a table of the goal has a time itself, or no other one does."""
+    mine = [o for o in goal.objects if o.kind == "table"]
+    if not mine or not _HOW_LONG.search(text) or len(goal.objects) >= MAX_OBJECTS:
+        return None
+
+    def timed(o: ObjRef) -> str:
+        return next((n for n in cat.column_names.get(o.id, []) if _folded(n) & _TIMES), "")
+
+    if any(timed(o) for o in mine):
+        return None
+    catalogs = {o.id.split(".")[0] for o in mine}
+    names = {o.label: _folded(o.id.rsplit(".", 1)[-1]) for o in mine}
+    about: dict[str, tuple[ObjRef, set[str]]] = {}
+    for o in cat.objects:
+        if o.kind == "table" and o.in_scope and o not in mine and o.id.split(".")[0] in catalogs:
+            cols = [_folded(n) for n in cat.column_names.get(o.id, [])]
+            if things := {label for label, n in names.items() if any(n <= c for c in cols)}:
+                about[o.id] = (o, things)
+    many = {label: sum(label in things for _, things in about.values()) for label in names}
+    found = [(o, things) for o, things in about.values() if timed(o)]
+    if not found:
+        return None
+    o, things = min(found, key=lambda x: (-sum(1 / many[t] for t in x[1]), x[0].id))
+    return o, timed(o), " and ".join(sorted(things))
 
 
 def _nearest_first(goal: Goal, cat: Catalog, said: list[str]) -> None:
@@ -208,7 +252,7 @@ def _ask_model(g: Any, cat: Catalog, text: str, res: Resolution) -> Goal | None:
     try:
         gateway = g.gateway(run_id=None, module="core")
         out: IntentResponse = gateway.complete_json(
-            "intent", templates.render("intent", ctx), IntentResponse, max_tokens=400
+            "intent", templates.render("intent", ctx), IntentResponse, max_tokens=ANSWER_TOKENS
         )
         call = getattr(gateway, "last_call", None)
     except Exception as e:  # budget, endpoint down, bad output: keywords still work

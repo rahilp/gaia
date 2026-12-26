@@ -103,20 +103,45 @@ def advice(
     )
 
 
-def lean(verdicts: Iterable[str]) -> tuple[str, str] | None:
-    """(same or different, why) for one pair, from what was compared. None when nothing could be."""
-    seen = [v for v in verdicts if v != "missing"]
+WHO = (
+    "id",
+    "name",
+    "email",
+    "phone",
+)  # the kinds that say who or what a record is; a region or a status doesn't
+
+
+def lean(fields: Iterable[tuple[str, str, str]]) -> tuple[str, str] | None:
+    """(same or different, why) for one pair, from (name, kind, verdict) of each field. None when nothing could be
+    compared. A number that identifies someone and differs always speaks against it, and what identifies someone
+    counts above a region or a status, which many records share."""
+    seen = [(n.replace("_", " "), k, v) for n, k, v in fields if v != "missing"]
     if not seen:
         return None
-    against = sum(v == "different" for v in seen)
-    if not against:
-        return "same", "nothing that could be compared is different"
-    if len(seen) - against > against:
-        return "same", "more of what was compared agrees than differs"
-    return (
-        "different",
-        "not more agrees than differs, and two records kept separate can still be matched later",
-    )
+
+    def said(some: list[str]) -> str:
+        return " and ".join([", ".join(some[:-1]), some[-1]] if len(some) > 1 else some)
+
+    if off := [n for n, k, v in seen if k == "id" and v == "different"]:
+        return "different", f"the {said(off)} {'is' if len(off) == 1 else 'are'} different"
+    who = [x for x in seen if x[1] in WHO]
+    ok, no = ([n for n, _, v in who if (v != "different") is x] for x in (True, False))
+    rest = [v != "different" for _, k, v in seen if k not in WHO]
+    if not who:
+        return (
+            "different",
+            f"only the {said([n for n, _, _ in seen])} could be compared, and that doesn't say who or what a record is",
+        )
+    if no and len(ok) <= len(no):
+        less = f", also if the {said(ok)} {'agrees' if len(ok) == 1 else 'agree'}" if ok else ""
+        return "different", f"the {said(no)} {'differs' if len(no) == 1 else 'differ'}{less}"
+    if not no and [k for _, k, _ in who] == ["name"] and rest and sum(rest) * 2 < len(rest):
+        return "different", f"only the {said(ok)} agrees, and two different things can have that in common"
+    why = f"the {said(ok)} {'agrees' if len(ok) == 1 else 'agree'}"
+    if no:
+        return "same", f"{why}, and only the {said(no)} {'differs' if len(no) == 1 else 'differ'}"
+    against = ", which says more than what differs" if rest and not all(rest) else ""
+    return "same", why + (against or ", and nothing that identifies them is different")
 
 
 def one_of(name: str) -> str:

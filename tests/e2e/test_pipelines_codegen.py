@@ -18,7 +18,7 @@ from gaia.services.mapping.codegen import artifact_id
 from gaia.services.mapping.project import create_project, load_project
 from gaia.services.mapping.propose import propose
 from gaia.services.pipelines import render
-from gaia.services.pipelines.draft import draft, load_spec, pipeline_id
+from gaia.services.pipelines.draft import draft, load_spec, mapping_moved, out_of_step, pipeline_id
 from gaia.services.review import ReviewService
 
 pytestmark = pytest.mark.spark
@@ -188,7 +188,9 @@ def test_redraft_is_stable_and_keeps_a_persons_action(pg):
     got = next(x for d in spec.datasets for x in d.expectations if x.name == e["expectation_name"])
     assert got.action == "warn"
     art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
-    assert "ON VIOLATION DROP ROW" in art["diff_text"] and art["change_class"] == "compatible"
+    assert "ON VIOLATION DROP ROW" in art["diff_text"]
+    # nobody approved a version before this one, so all of it is new to whoever decides
+    assert art["change_class"] == "new" and items.loads(art["change_reasons_json"], []) == ["first version"]
 
 
 def test_a_table_has_one_pipeline(pg):
@@ -225,3 +227,68 @@ def test_unapproved_mapping_waits(pg):
     create_project(g, "erp2_lines_b", LINES.replace("target: order_line", "target: order_line_b"),
                    ["gaia_demo.erp2.ord_line"], "eng")  # fmt: skip
     assert draft(g, ["erp2_lines_b"]).waiting["erp2_lines_b"] == ["the mapping's code isn't approved yet"]
+
+
+def test_a_table_keeps_its_approved_code_while_newer_code_waits(pg):
+    """A redraft left the table out, so an approval would have stopped loading it."""
+    g, rs = pg
+    pid, every = pipeline_id("General"), ["erp2_lines", "erp2_account"]
+    draft(g, every)
+    before = load_spec(g, pid)
+    project = load_project(g, "erp2_lines")
+    qty = next(
+        r
+        for r in g.store.select("gaia_mappings", {"project_id": project.project_id, "is_current": True})
+        if r["target_column"] == "qty"
+    )
+    rs.change("mapping", qty["mapping_id"], ADMIN, edits={"transform_expr": f"ABS({qty['transform_expr']})"})
+    job_codegen(g)
+    aid = artifact_id(project)
+    assert items.get_current(g.store, "map_artifact", aid)["status"] == "proposed"
+
+    # something else in the pipeline changed, so it is written again
+    rs.approve("pipeline_expectation", *_first_check(g, pid, "erp2_account"), edits={"action": "warn"})
+    stats = draft(g, every)
+    assert stats.pipelines == ["gaia_general"] and "erp2_lines" in stats.waiting
+    kept = load_spec(g, pid)
+    assert {d.name for d in kept.datasets} == {d.name for d in before.datasets}
+    assert kept.dataset("stg_order_line").sql == before.dataset("stg_order_line").sql
+    assert kept.outputs["order_line"] == before.outputs["order_line"]
+    assert project.project_id in kept.project_ids
+    assert not mapping_moved(g, pid) and not out_of_step(g, pid)
+    ref = g.pipeline_ops.deploy(kept, _files(g, pid), "dev")
+    assert g.pipeline_ops.validate(ref).ok
+    assert draft(g, every).pipelines == []  # the same again
+
+    rs.approve("map_artifact", aid, ADMIN)
+    assert mapping_moved(g, pid)  # so the page and the approval ask for a new draft
+    assert draft(g, every).pipelines == ["gaia_general"]
+    assert "ABS(" in load_spec(g, pid).dataset("stg_order_line").sql
+    assert not out_of_step(g, pid)
+
+
+def test_a_table_an_earlier_draft_dropped_comes_back(pg):
+    """The approved code still has it, so the next draft keeps it from there."""
+    from gaia.services.pipelines.draft import save
+
+    g, rs = pg
+    pid = pipeline_id("General")
+    rs.approve("pipeline_artifact", f"{pid}:code", ADMIN)
+    whole = load_spec(g, pid)
+    without = whole.model_copy(deep=True)
+    without.datasets = [d for d in whole.datasets if "order_line" not in d.name]
+    without.project_ids = [load_project(g, "erp2_account").project_id]
+    assert save(g, without, actor="gaia:pipe-draft")
+    aid = artifact_id(load_project(g, "erp2_lines"))
+    g.store.update("gaia_map_artifacts", {"status": "proposed"}, {"artifact_id": aid, "is_current": True})
+    draft(g, ["erp2_lines", "erp2_account"])
+    assert {d.name for d in load_spec(g, pid).datasets} == {d.name for d in whole.datasets}
+
+
+def _first_check(g, pid: str, table: str) -> tuple:
+    row = next(
+        r
+        for r in g.store.select("gaia_pipeline_expectations", {"pipeline_id": pid, "is_current": True})
+        if table in r["dataset"] and r["status"] == "proposed" and r["action"] != "warn"
+    )
+    return row["expectation_id"], ADMIN

@@ -240,6 +240,7 @@ def edit_waiting(
     words need the statement's approval again; a change to only the SQL keeps the one it has."""
     from gaia.services import separation
 
+    looked = "expression_sql" in edits
     edits = {k: v for k, v in edits.items() if v != row.get(k)}
     if not edits:
         raise ValueError("Nothing changed.")
@@ -266,9 +267,8 @@ def edit_waiting(
         proposed_by=f"user:{actor.name}",
         proposed_at=items.now(),
         review_note=note,
-        evidence_json=items.dumps(
-            [*items.loads(row.get("evidence_json"), []), f"edited by {actor.name}", *_diff(row, edits)]
-        ),
+        evidence_json=items.dumps(_changed(row, edits, actor.name, looked)),
+        rationale=None if "statement" in edits else row.get("rationale"),
     )
     row = items.add_version(
         store, "business_rule", row, new, actor=actor.name, actor_type=ActorType.USER, action="change"
@@ -285,6 +285,7 @@ def change_rule(store: StateStore, rule_id: str, edits: Row, actor: str, note: s
         raise KeyError(f"no business rule {rule_id}")
     if row["status"] not in APPROVED:
         raise ValueError("Only an approved rule can be changed. Review this one instead.")
+    looked = "expression_sql" in edits
     edits = {k: v for k, v in edits.items() if v != row.get(k)}
     if not edits:
         raise ValueError("Nothing changed.")
@@ -297,15 +298,41 @@ def change_rule(store: StateStore, rule_id: str, edits: Row, actor: str, note: s
         proposed_by=f"user:{actor}",
         proposed_at=items.now(),
         review_note=note,
-        evidence_json=items.dumps([f"changed from version {row['version']}", *_diff(row, edits)]),
+        evidence_json=items.dumps(_changed({**row, "evidence_json": "[]"}, edits, actor, looked)),
+        rationale=None if "statement" in edits else row.get("rationale"),
     )
     return items.add_version(
         store, "business_rule", row, new, actor=actor, actor_type=ActorType.USER, action="change"
     )
 
 
-def _diff(old: Row, edits: Row) -> list[str]:
-    return [f"{k.replace('_', ' ')}: {old.get(k)!r} -> {v!r}" for k, v in edits.items()][:4]
+SQL_BEHIND = "The words changed and the SQL didn't, so they may no longer say the same. Compare them before you approve the SQL"
+_WAS = {"name": "The name was", "statement": "The words were", "expression_sql": "The SQL was"}
+
+
+def _changed(row: Row, edits: Row, who: str, looked: bool) -> list[str]:
+    """The evidence after a change. ``looked``: the SQL was given with the new words, changed or not, so the two
+    belong together."""
+    from gaia.domain import own_words
+
+    old = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
+    wrote = own_words.WROTE.format(who=who)
+    if "statement" in edits:
+        out = [wrote]  # what led to the old words says nothing about these
+    else:
+        out = [x for x in old if x != SQL_BEHIND or "expression_sql" not in edits]
+        out += [f"{who} changed this"]
+    if "statement" in edits and row.get("expression_sql") and not looked:
+        out.append(SQL_BEHIND)
+    out += [f"{_WAS[k]}: {row[k]}" for k in _WAS if k in edits and row.get(k)]
+    return list(dict.fromkeys(out))[:8]
+
+
+def sql_behind(row: Row) -> bool:
+    """The rule's words were changed after its SQL was written, and nobody has approved that SQL since."""
+    if row.get("sql_behind"):  # said by the page's own copy of the row, which has no evidence
+        return True
+    return pending_half(row) is not None and SQL_BEHIND in (items.loads(row.get("evidence_json"), []) or [])
 
 
 # --- reading -------------------------------------------------------------------------------------------

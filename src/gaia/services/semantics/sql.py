@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import difflib
+import re
 from datetime import date
 from typing import Any
 
 from sqlglot import exp
 
 from gaia.domain.assets import AssetRef
+from gaia.domain.scrub import no_access, plain_error
 from gaia.services import snapshot, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
@@ -72,11 +74,46 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
     try:
         g.engine.sql(f"SELECT {qualified} AS v FROM {g.engine.table_name(AssetRef.parse(asset))} AS source")
     except Exception as e:
-        raise SQLCheckError(str(e).splitlines()[0][:200]) from e
+        raise SQLCheckError(formula_error(e)) from e
     try:  # the stored text goes into the metric view as it is written, so it is checked as written too
         return sqlsafe.checked_expression(sql)
     except sqlsafe.UnsafeSQL as e:
         raise SQLCheckError(str(e)) from e
+
+
+def checked_formula(g: Gaia, asset: str, sql: str) -> str:
+    """The one check for a formula a person or Gaia wrote, wherever it is written: ``check_measure``, and that it
+    gives a number. Raises ``ValueError`` with what is wrong; returns the text to store."""
+    sql = check_measure(g, asset, sql)
+    if why := not_a_number(g, asset, sql):
+        raise SQLCheckError(why)
+    return sql
+
+
+_NO_COLUMN = re.compile(
+    r"UNRESOLVED_COLUMN.*?with name (?P<name>`.+?`) cannot be resolved"
+    r"(?:.*?Did you mean one of the following\? \[(?P<near>[^\]]*)\])?",
+    re.S,
+)
+_DIVIDES = re.compile(r"DIVIDE_BY_ZERO|division by zero", re.I)
+
+
+def _last(quoted: str) -> str:
+    return re.findall(r"`([^`]+)`", quoted)[-1] if "`" in quoted else quoted.strip()
+
+
+def formula_error(e: BaseException | str) -> str:
+    """What the database said about a formula, in words the person who wrote it can use."""
+    text = str(e)
+    if m := _NO_COLUMN.search(text):
+        name = _last(m["name"])
+        near = [_last(x) for x in (m["near"] or "").split(",") if x.strip()]
+        close = difflib.get_close_matches(name.lower(), [x.lower() for x in near], 1, 0.6)
+        meant = next((x for x in near if close and x.lower() == close[0]), "")
+        return f"This table has no column called {name}." + (f" Did you mean {meant}?" if meant else "")
+    if _DIVIDES.search(text):
+        return "The formula divides by zero. Put NULLIF(…, 0) around what it divides by."
+    return no_access(text) or plain_error(text.strip())[:200]
 
 
 def _one_number(tree: exp.Expr) -> str:

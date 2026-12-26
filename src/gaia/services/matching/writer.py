@@ -193,13 +193,11 @@ def publish_match_set(g: Gaia, row: Row, stats: Any = None) -> Row:
                 g.store, sets.ITEM, h, Status.SUPERSEDED, actor=sets.MATCHER, actor_type=ActorType.SERVICE
             )
     if row["status"] == Status.APPROVED.value:
-        row = items.set_status(
+        row = items.set_published(
             g.store,
             sets.ITEM,
             row,
-            Status.PUBLISHED,
             actor=sets.MATCHER,
-            actor_type=ActorType.SERVICE,
             extra={"published_at": items.now(), "published_hash": sets.plan_of(row).plan_hash()},
         )
     if stats is not None:

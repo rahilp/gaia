@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain.assets import AssetRef, ColumnProfile, TableSchema
+from gaia.domain.keys import generic_key
 from gaia.domain.mapping import TargetColumn
 from gaia.domain.nested import Path, fields, leaves, ref_of, written
 from gaia.llm.gateway import LLMGateway, embed_logged
@@ -50,6 +51,8 @@ STOP = {
 }
 
 log = logging.getLogger(__name__)
+SAME_NAME = 0.8  # what a source column with the target's own name scores at least
+SAME_NAME_SAID = "the source column has the same name"
 
 
 def tokens(text: str | None) -> set[str]:
@@ -137,6 +140,13 @@ def value_overlap(listed: list[str], profile: ColumnProfile | None) -> float | N
         if x in vals or (all(len(v) == 1 for v in vals) and x[:1] in vals):
             hit += 1
     return hit / len(listed)
+
+
+def same_name(target: str, source: SourceColumn) -> bool:
+    """The source column is named like the target's: ``unit_price``, ``UNIT_PRICE`` or ``unitPrice``. ``id`` alone
+    says nothing, since every table can have one."""
+    a, b = (re.sub(r"[^a-z0-9]", "", x.lower()) for x in (target, (source.column, *source.path)[-1]))
+    return bool(a) and a == b and not generic_key(target)
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -290,7 +300,11 @@ def retrieve(
                 parts["values"] = ov
             total_w = sum(w.get(p, 0) for p in parts)
             score = sum(w.get(p, 0) * v for p, v in parts.items()) / total_w if total_w else 0.0
+            same = same_name(t.name, s) and parts["data_type"] >= 0.6
+            if same:  # a strong candidate whatever its meaning says, and several still rank by the rest
+                score = max(score, SAME_NAME + (1 - SAME_NAME) * score)
             ev = [
+                *([SAME_NAME_SAID] if same else []),
                 f"source meaning: {bn} ({stype or 'no meaning yet'})",
                 f"name match {parts['name']:.2f}"
                 + (f", description similarity {alike:.2f}" if alike is not None else ""),

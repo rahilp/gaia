@@ -464,6 +464,106 @@ RUN_SAYS = {
     "assets": "Tables",
     "things": "Kinds of records looked at",
     "sensitive_columns": "Columns with personal data",
+    "tables": "Tables looked at",
+    "skipped_cached": "Tables that didn't change since the last time",
+    "columns_proposed": "Column meanings drafted",
+    "columns_inherited": "Column meanings taken over from an approved one",
+    "needs_owner": "Drafts with a question for a person",
+    "not_read": "Columns that couldn't be read",
+    "descriptions_drafted": "Table descriptions drafted",
+    "description_calls": "Calls to the AI model for table descriptions",
+    "keys_proposed": "Table keys drafted",
+    "relationships_proposed": "Links between tables drafted",
+    "links_followed": "Meanings changed because of a link between tables",
+    "second_opinions": "Drafts checked by a second model",
+    "second_opinion_calls": "Calls to the second model",
+    "second_disagreed": "Drafts the second model disagreed with",
+    "auto_approved": "Drafts approved without a person",
+    "budget_exhausted": "Stopped because the limit for AI use was reached",
+    "baseline": "Rules drafted from what the data looks like",
+    "ai": "Rules drafted by the AI model",
+    "replaced_baseline": "Simple rules replaced by a better one",
+    "invalid": "Drafts that couldn't run, left out",
+    "proposed": "Drafts waiting for a decision",
+    "kept_decided": "Already decided, left as they are",
+    "dropped": "Drafts left out because today's data shows they are wrong",
+    "flagged_high_fail": "Rules that many rows break today",
+    "rules": "Rules checked",
+    "failed_error": "Rules counted as an error that rows break",
+    "queries": "Queries on your data",
+    "row_pass_queries": "Queries that checked many rules at once",
+    "suggested": "Fixes suggested for rules",
+    "corrections": "Corrections drafted",
+    "candidates": "Possible problems looked at",
+    "incidents": "New problems found",
+    "already_open": "Problems that were known already",
+    "explained": "Problems explained",
+    "explain_failed": "Problems Gaia couldn't explain",
+    "rules_proposed": "Rules drafted",
+    "notified": "Messages sent",
+    "projects": "Mappings looked at",
+    "sources_inferred": "Source tables Gaia found by itself",
+    "joins_proposed": "Joins drafted",
+    "joins_kept": "Joins left as they are",
+    "unjoined": "Tables with no join yet",
+    "mappings_proposed": "Columns mapped",
+    "mappings_kept": "Mapped columns left as they are",
+    "unmapped": "Columns with no source yet",
+    "blockers": "Things to settle before the code can be written",
+    "invalid_expressions": "Formulas that didn't run",
+    "repaired": "Fixed by Gaia after a check failed",
+    "filters_proposed": "Row filters drafted",
+    "precedence_proposed": "Choices drafted of which system wins",
+    "grain_mismatches": "Tables where one row means something else than in the new table",
+    "schema_changed": "Mappings whose source tables changed",
+    "reopened": "Opened again for a decision",
+    "generated": "Tables with new code",
+    "waiting": "Waiting for something else first",
+    "failed_validation": "Code that didn't pass its checks",
+    "drafted": "Drafted",
+    "checked": "Checked",
+    "written": "Results written",
+    "nothing_to_match": "Nothing to match",
+    "published": "Published",
+    "statements": "Queries read",
+    "observations": "Calculations found in them",
+    "metric_view_measures": "Calculations found in the catalog",
+    "kept": "KPIs kept from before",
+    "below_min_usage": "Calculations used too rarely to suggest",
+    "invalid_sql": "Calculations that couldn't be read",
+    "bi_observations": "Reports and dashboards read",
+    "bi_notes": "Notes about reports",
+    "pipelines": "Pipelines",
+    "refused": "Couldn't be drafted",
+    "expectations": "Checks drafted for pipelines",
+    "dataset_rules": "Rules about a whole table",
+    "flagged": "Sources someone has to load first",
+    "protected_columns": "Columns already protected",
+    "inherited_access": "Access given higher up, which Gaia can't change",
+    "decided": "Decided by someone while Gaia worked",
+    "turned_down": "Not applied, because it wouldn't work",
+    "applied": "Access changes made",
+    "back_to_review": "Sent back for a decision",
+    "events": "Changes made outside Gaia",
+    "started": "Jobs started",
+    "retried": "Jobs run again",
+    "gave_up": "Jobs Gaia stopped retrying",
+    "done": "Done",
+    "ok": "Worked",
+    "seals_checked": "Seals checked",
+    "rows_checked": "Rows of the log checked",
+    "unsealed_rows": "Rows of the log not sealed yet",
+    "findings": "Problems found in the log",
+    "acknowledged": "Problems someone accepted",
+    "notices": "Things to know",
+    "checks": "Kinds of checks",
+    "archived": "Kinds of records archived",
+    "history_purged": "Old records deleted",
+}
+# The same word means something else in these jobs
+RUN_SAYS_IN = {
+    ("gaia-dq-run", "failed"): "Rules that rows break",
+    ("gaia-kpi-discover", "candidates"): "KPIs found",
 }
 
 
@@ -474,7 +574,7 @@ def run_result(r: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     for k, v in (got if isinstance(got, dict) else {}).items():
         if k in ("errors", "samples", "messages") or v in (None, 0, False, [], {}, ""):
             continue
-        says = RUN_SAYS.get(k) or k.replace("_", " ").capitalize()
+        says = RUN_SAYS_IN.get((str(r.get("job")), k)) or RUN_SAYS.get(k) or k.replace("_", " ").capitalize()
         if v is True:
             out.append((says, "Yes", []))
         elif isinstance(v, int | float):
@@ -712,7 +812,9 @@ def glossary() -> None:
             n = int(st.session_state.get("gl_saved", 0))  # a saved term leaves an empty form for the next one
             term = st.text_input("Term", key=f"gl_term_{n}")
             definition = st.text_area("Definition", height=90, key=f"gl_definition_{n}")
-            syn = st.text_input("Synonyms (optional)", placeholder="member number; mbr id", key=f"gl_syn_{n}")
+            syn = st.text_input(
+                "Synonyms (optional)", placeholder="another name; an old name", key=f"gl_syn_{n}"
+            )
             owner = st.text_input("Owner (optional)", key=f"gl_owner_{n}")
             if (
                 st.form_submit_button("Save term", type="primary", width="stretch")
@@ -770,6 +872,7 @@ def rules() -> None:
         st.session_state["br_text"] = str(goal["text"])[:2000]
         st.info("Your goal is pasted below under Draft rules. Say where it came from, then draft.")
     every, edit = m.business_rules(), m.can_edit_rules()
+    fresh: set[str] = set()
     if edit:
         busy = desk.going(m, "business_rules")
         if head.button(
@@ -787,6 +890,8 @@ def rules() -> None:
             ui._draft_result(res)
             said = str(st.session_state.get("br_said") or "")
             if res.proposed:
+                fresh = {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
+                every = sorted(every, key=lambda r: str(r["rule_id"]) not in fresh)
                 st.session_state.pop("br_said", None)
             elif said:
                 st.markdown(
@@ -829,7 +934,7 @@ def rules() -> None:
                 )
         start, end = _page_foot("br", len(shown), TERMS_PAGE)
         for r in shown[start:end]:
-            _rule_row(m, r)
+            _rule_row(m, r, str(r["rule_id"]) in fresh and r["status"] in ui.WAITING)
         if again := st.session_state.pop("br_reopen", None):  # the statement was just approved: on to the SQL
             for r in every:
                 if str(r["rule_id"]) == again:
@@ -840,7 +945,7 @@ def rules() -> None:
         _draft_rules(m, goal)
 
 
-def _rule_row(m: AppModel, r: dict[str, Any]) -> None:
+def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
     rid, uses = str(r["rule_id"]), int(r["uses"] or 0)
     live = r["status"] in (
         "approved",
@@ -855,7 +960,7 @@ def _rule_row(m: AppModel, r: dict[str, Any]) -> None:
         horizontal_alignment="distribute",
     ):
         st.markdown(
-            f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
+            f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {chip("New", "hi") if new else ""} {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
             + (mono(r["expression_sql"]) if r.get("expression_sql") else "")
             + f"</div><div>{e(kind)}<br>{used}"
             "</div></div>",
@@ -884,7 +989,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         value=st.session_state.get("br_said", ""),
         key="br_words",
         height=110,
-        placeholder="A member is active when their status is A or F and they visited in the last 90 days.",
+        placeholder="An order is large when its total is 1,000 or more.",
     )
     st.caption(
         "Gaia finds the columns it needs and writes the SQL. The rule then waits in the list, where its business "
@@ -903,7 +1008,7 @@ def _write_rule_dialog(m: AppModel) -> None:
             m,
             "business_rules",
             "Writing the SQL for your rule…",
-            lambda _: m.draft_business_rules("workshop_notes", words),
+            lambda _: m.draft_business_rules("typed", words),
         )
         st.rerun()
 

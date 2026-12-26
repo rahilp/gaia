@@ -103,6 +103,7 @@ def _copied(g: Gaia, asset: AssetRef, column: str, live: str) -> bool:
     """A table Gaia built starts with the comments of the columns it reads: nobody wrote this one here (D-229)."""
     if "mapping" not in items.installed_modules(g.store):
         return False
+    from gaia.domain.mapping import AUDIT_COLUMNS
     from gaia.domain.nested import table_and_column
     from gaia.services.mapping.project import load_project
 
@@ -113,8 +114,13 @@ def _copied(g: Gaia, asset: AssetRef, column: str, live: str) -> bool:
         ):
             continue
         pid = str(a["project_id"])
-        if load_project(g, pid).model.existing_table:
+        model = load_project(g, pid).model
+        if model.existing_table:
             return False
+        if column.lower() in AUDIT_COLUMNS or any(
+            c.name.lower() == column.lower() and (c.description or "").strip() == live for c in model.columns
+        ):
+            return True  # Gaia's own words, written with the table
         for m in g.store.select("gaia_mappings", {"project_id": pid, "is_current": True}):
             if str(m["target_column"]).lower() != column.lower():
                 continue
@@ -123,6 +129,172 @@ def _copied(g: Gaia, asset: AssetRef, column: str, live: str) -> bool:
                 if (g.publisher.get_column_comment(AssetRef.parse(table), col) or "").strip() == live:
                     return True
     return False
+
+
+def _pipeline_datasets(g: Gaia, asset_id: str) -> list[dict[str, Any]]:
+    """What Gaia's pipelines say about a table of this name. Every version: an older one may have written it."""
+    if not g.store.table_exists("gaia_pipelines"):
+        return []
+    table = AssetRef.parse(asset_id).table.lower()
+    return [
+        d
+        for r in g.store.select("gaia_pipelines")
+        for d in (items.loads(r.get("spec_json"), {}) or {}).get("datasets") or []
+        if str(d.get("name") or "").lower() == table
+    ]
+
+
+def _rebuilt_at(g: Gaia, asset_id: str) -> str:
+    """When Gaia last made this table anew, "" when it never did. A load that merges or appends rows leaves the
+    comments and keys as they are, so what is gone after one was taken off by somebody."""
+    from gaia.domain.evidence import canonical_time
+    from gaia.services.platform_writes import earlier_writes
+
+    return max(
+        (
+            canonical_time(w["at"]) or ""
+            for w in earlier_writes(g.store, "write_target", "map_artifact", asset_id)
+            if w["outcome"] != "failed" and w["target"].get("mode") in ("table", "view")
+        ),
+        default="",
+    )
+
+
+def _written_at(g: Gaia, entity_type: str, op: str, entity_id: str, published_at: Any) -> str:
+    """When Gaia last wrote this text or key: when it was published, or put back after that."""
+    from gaia.domain.evidence import canonical_time
+    from gaia.services.platform_writes import PREFIX
+
+    log = g.store.select(
+        "gaia_audit_log",
+        {"entity_type": entity_type, "entity_id": entity_id, "action": PREFIX + op, "outcome": "done"},
+    )
+    return max([canonical_time(published_at) or "", *(canonical_time(r["event_at"]) or "" for r in log)])
+
+
+def replaced_by_gaia(g: Gaia, row: Row, live: str | None, rebuilt: str | None = None) -> bool:
+    """The approved text is gone because Gaia built the table again, not because somebody changed it: the text that
+    is there came with the table, or there is none since. ``rebuilt``: ``_rebuilt_at``, when it is known."""
+    asset, column = AssetRef.parse(row["asset_id"]), str(row["column_name"])
+    text = (live or "").strip()
+    if text and any(
+        str(c.get("name") or "").lower() == column.lower() and str(c.get("comment") or "").strip() == text
+        for d in _pipeline_datasets(g, asset.asset_id)
+        for c in d.get("columns") or []
+    ):
+        return True
+    rebuilt = _rebuilt_at(g, asset.asset_id) if rebuilt is None else rebuilt
+    if not rebuilt or rebuilt < _written_at(
+        g, "column_meaning", "set_column_comment", str(row["meaning_id"]), row.get("published_at")
+    ):
+        return False
+    return not text or _copied(g, asset, column, text)
+
+
+def _build_took(g: Gaia, row: Row, there: str, rebuilt: str) -> bool:
+    """The comment on a table is what a build of Gaia's left there, and not somebody's own."""
+    if there:
+        return built_with_comment(g, str(row["asset_id"]), there)
+    return bool(rebuilt) and rebuilt >= _written_at(
+        g, "table_description", "set_table_comment", str(row["description_id"]), row.get("published_at")
+    )
+
+
+def put_back_texts(g: Gaia, asset_id: str) -> int:
+    """A table Gaia built again has the texts of the build: write the approved ones back, and declare its keys again.
+    What somebody changed or took off outside Gaia stays, for the check for outside changes to ask about.
+    Returns how many column texts were put back."""
+    from gaia.domain.evidence import canonical_time
+    from gaia.services import table_keys
+
+    asset = AssetRef.parse(asset_id)
+    rebuilt = _rebuilt_at(g, asset_id)
+    live = g.publisher.get_column_comments(asset)
+    lost = [
+        (r, comment_text(g.cfg.publish.comment_template, r))
+        for r in g.store.select(
+            "gaia_column_meanings",
+            {"asset_id": asset_id, "is_current": True, "status": Status.PUBLISHED.value},
+        )
+    ]
+    lost = [(r, t) for r, t in lost if live.get(str(r["column_name"]).lower(), "").strip() != t]
+    done = 0
+    for r, text in lost:
+        column = str(r["column_name"])
+        if not replaced_by_gaia(g, r, live.get(column.lower()), rebuilt):
+            continue
+        if not items.unchanged(
+            g.store, "column_meaning", r
+        ):  # retired or decided on since it was read (D-283)
+            continue
+        done += 1
+        with platform_write(
+            g.store,
+            actor=PUBLISHER,
+            entity_type="column_meaning",
+            entity_id=str(r["meaning_id"]),
+            op="set_column_comment",
+            target={"object": f"{asset_id}.{column}", "kind": "column_comment", "version": r["version"]},
+            before={"comment": live.get(column.lower())},
+            intended={"comment_sha256": text_hash(text)},
+        ) as w:
+            g.publisher.set_column_comment(asset, column, text)
+            tags = items.loads(r.get("published_tags_json"), {}) if g.cfg.publish.write_tags else {}
+            if tags:
+                g.publisher.set_column_tags(asset, column, tags)
+            w.note(comment_sha256=text_hash(text), written=True)
+        if r.get("published_hash") != text_hash(text):
+            items.set_fields(
+                g.store,
+                "column_meaning",
+                r,
+                {"published_hash": text_hash(text)},
+                actor=PUBLISHER,
+                action="put_back",
+            )
+    if g.store.table_exists("gaia_table_descriptions") and g.cfg.descriptions.write_to_catalog:
+        d = items.get_current(g.store, "table_description", asset_id)
+        there = (g.publisher.get_table_comment(asset) or "").strip()
+        text = str((d or {}).get("description") or "").strip()
+        if (
+            d
+            and d["status"] == Status.PUBLISHED.value
+            and text
+            and there != text
+            and _build_took(g, d, there, rebuilt)
+            and items.unchanged(g.store, "table_description", d)
+        ):
+            with platform_write(
+                g.store,
+                actor=PUBLISHER,
+                entity_type="table_description",
+                entity_id=str(d["description_id"]),
+                op="set_table_comment",
+                target={"object": asset_id, "kind": "table_comment", "version": d["version"]},
+                before={"comment": there},
+                intended={"comment_sha256": text_hash(text)},
+            ):
+                g.publisher.set_table_comment(asset, text)
+    if table_keys.installed(g) and g.cfg.keys.write_to_catalog:
+        keys = g.store.select(
+            table_keys.TABLE, {"asset_id": asset_id, "is_current": True, "status": Status.PUBLISHED.value}
+        )
+        for k in sorted(keys, key=lambda k: k["kind"] != table_keys.PRIMARY):
+            if rebuilt < (canonical_time(k.get("published_at")) or "") or not rebuilt:
+                continue  # it was there after the last build: somebody took it off
+            if table_keys.live_columns(g, k) is None:
+                k = items.set_status(
+                    g.store,
+                    table_keys.ITEM,
+                    k,
+                    Status.APPROVED,
+                    actor=PUBLISHER,
+                    actor_type=ActorType.SERVICE,
+                    extra={"published_at": None, "published_hash": None},
+                    check=False,
+                )
+                table_keys.publish_key(g, k)
+    return done
 
 
 def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
@@ -174,6 +346,8 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 detect_item_drift(g, "column_meaning", row, live)
                 return row
             # resolved below, once the write has succeeded
+    if not items.unchanged(g.store, "column_meaning", row):
+        return row  # decided or replaced since this run read it: nothing is written (D-283)
     obj = f"{row['asset_id']}.{row['column_name']}"
     tags = {"gaia_semantic_type": row.get("semantic_type") or "", "gaia_pii": row.get("pii") or ""}
     tags = {k: v for k, v in tags.items() if v}
@@ -233,15 +407,7 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 g.store, "gaia_column_meanings", {"published_tags_json": items.dumps(written_tags)}
             )
         )
-    return items.set_status(
-        g.store,
-        "column_meaning",
-        row,
-        Status.PUBLISHED,
-        actor=PUBLISHER,
-        actor_type=ActorType.SERVICE,
-        extra=extra,
-    )
+    return items.set_published(g.store, "column_meaning", row, actor=PUBLISHER, extra=extra)
 
 
 KEPT_COLUMN_COMMENT = (
@@ -252,6 +418,22 @@ KEPT_COMMENT = (
     "The table already has a comment Gaia didn't write, so Gaia kept it. "
     "An admin can allow replacing it in Settings → Review and publishing."
 )
+
+
+def built_with_comment(g: Gaia, asset_id: str, live: str) -> bool:
+    """The table's comment came with the table, from Gaia's own mapping, matching or pipeline: nobody wrote it, so an
+    approved description replaces it."""
+    from gaia.services.platform_writes import earlier_writes
+
+    for kind in ("map_artifact", "match_set"):
+        for w in earlier_writes(g.store, "set_table_comment", kind, asset_id):
+            meant = w["intended"]
+            if w["outcome"] != "failed" and (
+                meant.get("comment_sha256") == text_hash(live)
+                or str(meant.get("comment") or "").strip() == live
+            ):
+                return True
+    return any(str(d.get("comment") or "").strip() == live for d in _pipeline_datasets(g, asset_id))
 
 
 def table_comment_plan(g: Gaia, row: Row) -> dict[str, Any]:
@@ -273,7 +455,12 @@ def table_comment_plan(g: Gaia, row: Row) -> dict[str, Any]:
         action = "off"
     elif live is not None and live == text:
         action = "same"
-    elif live is None or ours or g.cfg.descriptions.overwrite_existing:
+    elif (
+        live is None
+        or ours
+        or g.cfg.descriptions.overwrite_existing
+        or built_with_comment(g, str(row["asset_id"]), live)
+    ):
         action = "write"
     else:
         action = "keep"
@@ -323,6 +510,8 @@ def publish_table_description(g: Gaia, row: Row, stats: PublishStats | None = No
             return {**row, "publish_error": KEPT_COMMENT}
         return row
     before = _comment_before(g, row, plan)
+    if not items.unchanged(g.store, "table_description", row):
+        return row  # decided or replaced since this run read it: nothing is written (D-283)
     if plan["action"] == "write":
         try:
             with platform_write(
@@ -370,13 +559,11 @@ def publish_table_description(g: Gaia, row: Row, stats: PublishStats | None = No
                 actor_type=ActorType.SERVICE,
             )
     stats.published += 1
-    return items.set_status(
+    return items.set_published(
         g.store,
         "table_description",
         row,
-        Status.PUBLISHED,
         actor=PUBLISHER,
-        actor_type=ActorType.SERVICE,
         extra={
             "published_at": items.now(),
             "published_hash": text_hash(plan["proposed"]),
@@ -490,6 +677,11 @@ def _first_comments(g: Gaia, asset: AssetRef, rows: list[Row], stats: PublishSta
         plain = str(r["meaning_id"]) not in known and (replace or not there or there == text)
         (ready if plain else rest).append((r, text))
     left = [r for r, _ in rest]
+    # decided or replaced since this run read them: nothing is written for those (D-283)
+    still = {
+        str(r["meaning_id"]) for r in items.unchanged_many(g.store, "column_meaning", [r for r, _ in ready])
+    }
+    ready = [x for x in ready if str(x[0]["meaning_id"]) in still]
     if len(ready) < 2:
         return left + [r for r, _ in ready]
     writes = [
@@ -535,13 +727,11 @@ def _first_comments(g: Gaia, asset: AssetRef, rows: list[Row], stats: PublishSta
     if landed:
         try:
             stats.published += len(
-                items.set_status_many(
+                items.set_published_many(
                     g.store,
                     "column_meaning",
-                    [(r, None) for r, _ in landed],
-                    Status.PUBLISHED,
+                    [r for r, _ in landed],
                     actor=PUBLISHER,
-                    actor_type=ActorType.SERVICE,
                     extra={"published_at": items.now(), "publish_error": None},
                     each={str(r["meaning_id"]): {"published_hash": text_hash(text)} for r, text in landed},
                 )

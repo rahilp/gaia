@@ -24,7 +24,15 @@ from gaia.llm.templates import REGISTRY, render
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping import blanks, copies
-from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
+from gaia.services.mapping.candidates import (
+    SAME_NAME_SAID,
+    Candidate,
+    SourceColumn,
+    family,
+    load_sources,
+    retrieve,
+    type_fit,
+)
 from gaia.services.mapping.grain import REPEAT_SHARE, adds_up
 from gaia.services.mapping.joinfix import fix_edges
 from gaia.services.mapping.joins import (
@@ -39,9 +47,25 @@ from gaia.services.mapping.joins import (
 from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.mapfix import Attempt, repair
 from gaia.services.mapping.matched import branch_list
-from gaia.services.mapping.project import Project, ensure_meanings, list_projects, load_project
+from gaia.services.mapping.project import (
+    Project,
+    drop_left_columns,
+    ensure_meanings,
+    list_projects,
+    load_project,
+)
 from gaia.services.mapping.reads import COPIES, canonical, read_refs, settle
-from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+from gaia.services.mapping.sqlbuild import (
+    FOUND,
+    ExprError,
+    asset_by_alias,
+    count_alias,
+    counted_assets,
+    from_clause,
+    join_path,
+    qualify_expr,
+    with_counts,
+)
 from gaia.services.masking import HIDDEN_VALUES, Sensitivity, prompt_top_values
 from gaia.services.ownership import reviewer_for
 
@@ -409,7 +433,7 @@ def validate_sample(
     """Does it compile, null rate and result type on a sample of the driving source (spec 10.3 step 5)."""
     if not expr:
         return {"compiled": False, "error": "no expression"}
-    alias_asset = {s.alias: s.asset_id for s in sources}
+    alias_asset = asset_by_alias(project)
     try:
         by_alias = source_columns(g, project)
         from gaia.services.business_rules import RuleNotUsable
@@ -426,7 +450,7 @@ def validate_sample(
         # store CODE_MAP, not its CASE: the stored text keeps its references, in the form that is replaced
         kept = qualify_expr(raw, by_alias, refs=sqlsafe.MAPPING_REFS)[0] if refdata.refs(raw) else qexpr
         needed = {alias_asset[a] for a in used} - {driving}
-        path = join_path(joins, driving, needed)
+        path = with_counts(join_path(joins, driving, needed), counted_assets(project, used))
         frm = from_clause(g, project, driving, path, sample_rows=g.cfg.mapping.sample_rows)
     except ExprError as e:
         return {"compiled": False, "error": str(e)}
@@ -446,6 +470,7 @@ def validate_sample(
         "compiled": True,
         "expr": kept,
         "reads": read,
+        **({"counts_rows": True} if counted_assets(project, used) else {}),
         "sample_rows": rows,
         "null_rate": round(nulls / rows, 4) if rows else 0.0,
         "result_type": rtype,
@@ -478,6 +503,60 @@ def counts_rows(name: str, table: str, keys: list[str]) -> bool:
     named = [words(table), *([words(keys[0], "id", "key", "no")] if len(keys) == 1 else [])]
     said = set(words(name, "count", "cnt", "num"))
     return said <= {w for ws in named for w in ws} and any(ws and ws[-1] in said for ws in named)
+
+
+HOW_MANY = re.compile(
+    r"^(?:the_)?(?:total_)?(?:number|num|nbr|nr|no|count|cnt|qty)_(?:of_)?(?P<a>.+)$|^(?P<b>.+)_(?:count|cnt|num|total)$",
+    re.I,
+)
+
+
+def _means(word: str, name: str) -> bool:
+    """``addresses`` and ``addr``: the same word, or its first letters."""
+    a, b = word.lower(), name.lower().rstrip("s")
+    return a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a)))
+
+
+def counted_beside(
+    g: Gaia, project: Project, driving: str, t: TargetColumn, d: MappingDecision, joins: list[dict[str, Any]]
+) -> MappingDecision:
+    """``number_of_addresses`` next to a table of addresses: no column holds it, and Gaia can count it. It counts the
+    rows the joined table has for the key, also the ones its join leaves out."""
+    from gaia.services.mapping.grain import NUMERIC
+
+    m = HOW_MANY.match(t.name)
+    if (
+        d.transform_type != "unmapped"
+        or t.business_key
+        or m is None
+        or not t.type.lower().startswith(NUMERIC)
+    ):
+        return d
+    thing = re.split(r"[_\W]+", (m.group("a") or m.group("b")).lower())[-1].rstrip("s")
+    said = f"{d.question_for_owner or ''} {d.rationale}".lower()
+    fits = []
+    for j in joins:
+        right = str(j["right_asset"])
+        table = AssetRef.parse(right).table
+        keys = items.loads(j.get("keys_json"), []) or []
+        named = any(_means(thing.removesuffix("e"), w) for w in re.split(r"[_\W]+", table) if w)
+        if keys and (named or re.search(rf"\bcount\w*\b[^.?]*\b{re.escape(table.lower())}\b", said)):
+            fits.append((not named, right, str(keys[0][1])))
+    if not fits or len({f[0] for f in fits}) != len(fits):
+        return d  # nothing to count, or two tables it could be
+    _, asset, key = min(fits)
+    alias, table = project.aliases()[asset], AssetRef.parse(asset).table
+    return d.model_copy(
+        update={
+            "source_refs": [f"{asset}.{key}"],
+            "transform_type": "derive",
+            "transform_expr": f"COALESCE({count_alias(alias)}.{FOUND}, 0)",
+            "confidence": 0.8,
+            "rationale": f"No column holds this number, so Gaia counts the rows of {table} that belong to each row of "
+            f"{project.entity}. Rows the join doesn't use for other columns count too.",
+            "question_for_owner": None,
+        }
+    )
 
 
 def counted(
@@ -519,11 +598,33 @@ def counted(
     )
 
 
+def named_alike(t: TargetColumn, d: MappingDecision, cands: list[Candidate], driving: str) -> MappingDecision:
+    """A column the model found nothing for, while a source has one with its very name: that column is Gaia's
+    recommendation, for a person to look at. The main table's own comes first."""
+    if d.transform_type != "unmapped":
+        return d
+    alike = [c.source for c in cands if SAME_NAME_SAID in c.evidence]
+    alike = [s for s in alike if s.asset_id == driving] or alike
+    if len(alike) != 1:
+        return d
+    s = alike[0]
+    return MappingDecision(
+        target_column=t.name,
+        source_refs=[s.ref],
+        transform_type="direct",
+        transform_expr=s.alias_ref,
+        rationale=f"{AssetRef.parse(s.asset_id).table} has a column with the same name.",
+        confidence=0.7,
+        question_for_owner=f"{s.alias_ref} has the same name as {t.name}. Is it the right source?",
+    )
+
+
 def settled(d: MappingDecision, val: dict[str, Any], sources: list[SourceColumn]) -> MappingDecision:
     """The decision with the sources its SQL really reads (``reads``). Naming one column and copying another is
     left for a person: nothing says which of the two the model meant."""
     read = val.pop("reads", None)
-    if not val.get("compiled") or read is None:
+    counts = val.pop("counts_rows", False)
+    if not val.get("compiled") or read is None or counts:
         return d
     if not read:  # 'orders.memo' in quotes is a text, the same in every row
         if d.source_refs and d.transform_type != "constant":
@@ -772,6 +873,7 @@ def propose_project(
     from gaia.services.mapping import impact
 
     stats.projects += 1
+    drop_left_columns(g, project, "gaia:map-propose")
     if (found := impact.detect(g, project)) is not None:
         stats.reopened += impact.apply(g, project, found)
         stats.schema_changed.append(project.name)
@@ -891,7 +993,8 @@ def propose_branch(
                 confidence=0.0,
                 rationale=f"Model referred to unknown columns {bad}.",
             )
-        d = counted(g, project, driving, t, d, keyed)
+        d = counted(g, project, driving, t, counted_beside(g, project, driving, t, d, joins), keyed)
+        d = named_alike(t, d, cands.get(t.name, []), driving)
         d = fill_direct_expr(d, sources, t.type)
         if d.transform_type == "code_map":
             d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
@@ -929,7 +1032,7 @@ def shape_rows(
     from gaia.services.mapping.grain import LIVE, aggregation_id, propose_grain
 
     try:
-        stats.filters_proposed += len(propose_filters(g, gateway, project, owner, stats))
+        stats.filters_proposed += len(propose_filters(g, gateway, project, owner, stats, driving))
         if propose_grain(g, gateway, project, driving, owner, stats) is not None:
             stats.grain_mismatches.append(project.name)
     except (BudgetExceeded, AIFailed) as e:

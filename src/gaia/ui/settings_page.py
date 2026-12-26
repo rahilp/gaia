@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import fnmatch
 import html
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import available_timezones
 
 import pandas as pd
@@ -20,12 +23,13 @@ from gaia.services import module_setup, snapshot
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
 from gaia.services.roles import everywhere
-from gaia.ui import job_status, journey, need, redraw
+from gaia.ui import address, job_status, journey, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.build import strip
 from gaia.ui.layout import bring_into_view, button_row
 from gaia.ui.model import AppModel
+from gaia.ui.session import behind_apps_proxy
 from gaia.ui.steps import lines, meta, text, title
 
 e = html.escape
@@ -41,6 +45,7 @@ class Draft:
         self.values: dict[str, dict[str, Any]] = {}
         self.secrets: list[tuple[str, str, str, str]] = []  # section, field, secret's name, typed value
         self.first: dict[tuple[str, str], Any] = {}  # asked for beside the module's switch
+        self.offered: dict[tuple[str, str], Any] = {}  # filled in by Gaia: leaving it unsaved loses nothing
 
     def put(self, section: str, **values: Any) -> None:
         given = {k: v for (s, k), v in self.first.items() if s == section}
@@ -54,10 +59,22 @@ class Draft:
                 out[section] = new
         return out
 
-    def in_app(self) -> dict[str, list[str]]:
-        """Section -> its settings on this page that were changed in the app."""
-        mine = {s: sorted(k for k in self.saved.get(s, {}) if k in v) for s, v in self.values.items()}
-        return {s: ks for s, ks in mine.items() if ks}
+    def typed(self) -> bool:
+        """Whether a person changed something, and not only Gaia filled something in."""
+        return any(
+            (s, k) not in self.offered or self.offered[s, k] != v
+            for s, vs in self.changes().items()
+            for k, v in vs.items()
+        )
+
+    def in_app(self) -> dict[str, dict[str, tuple[Any, Any]]]:
+        """Section -> its settings on this page that differ from the defaults: (the default, the value now)."""
+        out: dict[str, dict[str, tuple[Any, Any]]] = {}
+        for s, v in self.values.items():
+            if mine := sorted(k for k in self.saved.get(s, {}) if k in v):
+                was, now = (getattr(c, s).model_dump() for c in (self.m.base_cfg, self.cfg))
+                out[s] = {k: (was.get(k), now.get(k)) for k in mine if was.get(k) != now.get(k)}
+        return {s: ks for s, ks in out.items() if ks}
 
 
 def _needs_note(changes: dict[str, dict[str, Any]]) -> bool:
@@ -81,7 +98,8 @@ def _forget(*prefixes: str) -> None:
 
 def _saved(words: str, *prefixes: str) -> None:
     st.toast(words, icon=":material/check_circle:")
-    _forget("note_", *prefixes)
+    _forget("note_", "dflt_", *prefixes)
+    st.session_state.pop("_set_lost", None)  # said once, not again after the next save
     ui._reload()
 
 
@@ -105,7 +123,7 @@ def save_bar(
     wrong = list(ui._run().get("set_out_of_range") or [])
     for i, msg in enumerate(wrong):
         strip(f"range_{slug}{i}", e(msg))
-    ss["_set_unsaved"] = ss.get("set_page") if dirty else None
+    ss["_set_unsaved"] = ss.get("set_page") if d.typed() or d.secrets or also else None
     need = must_note or _needs_note(changes)
     for i, msg in enumerate(ss.get(f"errs_{slug}", []) if dirty else []):
         strip(f"err_{slug}{i}", e(msg))
@@ -155,15 +173,32 @@ def _defaults(d: Draft, slug: str, prefixes: tuple[str, ...]) -> None:
     mine = d.in_app()
     if not mine:
         return
-    names = [field_name(s, k) for s, ks in mine.items() for k in ks]
-    with st.popover(f"{len(names)} changed from the defaults", type="tertiary"):
-        st.markdown(f'<div class="gaia-meta">{e(", ".join(names))}</div>', unsafe_allow_html=True)
+    n = sum(map(len, mine.values()))
+    with st.popover(f"{n} changed from the defaults", type="tertiary"):
+        back: dict[str, dict[str, Any]] = {}
+        clears = False
+        for s, ks in mine.items():
+            for k, (was, now) in ks.items():
+                empty = was in (None, "", [], {})
+                clears = clears or empty
+                if st.checkbox(ui._plain(field_name(s, k)), not empty, key=f"dflt_{slug}_{s}_{k}"):
+                    back.setdefault(s, {})[k] = was
+                a, b = _change({"section": s, "field": k, "before": was, "after": now})
+                meta(f"Default: {e(a)}. Now: {e(b)}")
+        if clears:
+            meta(
+                "What starts out empty isn't ticked: putting it back clears it, and with it who sees what or where "
+                "Gaia writes."
+            )
         why = st.text_input(
             "Why put them back", key=f"note_reset_{slug}", placeholder="Goes in the audit log"
-        )
-        if st.button("Put back the defaults", key=f"reset_{slug}") and all(
-            ui._guard(d.m.reset_settings, s, ks, why) for s, ks in mine.items()
-        ):
+        ).strip()
+        if need.button(
+            "Put back the defaults",
+            key=f"reset_{slug}",
+            needs=back and (why or not _needs_note(back)),
+            say=need.WHY if back else "Tick what to put back first.",
+        ) and all(ui._guard(d.m.reset_settings, s, list(ks), why) for s, ks in back.items()):
             _saved("The defaults are back.", *prefixes)
 
 
@@ -261,8 +296,12 @@ def page() -> None:
         ss["scope_seed"] = [*s["cfg"].scope.include, *[str(p) for p in goal["include"]]]
         ss.pop("scope_sel", None)
         ss["_scope_from_goal"] = True
+    said = address.opened(ui._URLS["Settings"], _address)
+    if said is not None and not goal["_fresh"]:
+        ss["set_page"] = said.get("section", "tables")
     if ss.get("set_page") not in PAGES:
         ss["set_page"] = "tables"
+    address.update()
     here = ss["set_page"]
     left, right = st.columns([1, 3.7], gap="large")
     with left, st.container(key="setnav"):
@@ -292,6 +331,11 @@ def page() -> None:
         else:
             ss.pop("_set_lost", None)
         draw(m, s, Draft(m, s["cfg"], s["saved"]))
+
+
+def _address() -> dict[str, str]:
+    here = str(st.session_state.get("set_page") or "")
+    return {"section": "" if here == "tables" else here}
 
 
 def _go(slug: str) -> None:
@@ -743,6 +787,14 @@ def _audit(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     ui._delta_retention(m)
 
 
+def _own_address() -> str:
+    """Gaia's own web address, when Databricks Apps runs it. Empty anywhere else."""
+    if not behind_apps_proxy():
+        return ""
+    at = urlsplit(os.environ.get("DATABRICKS_APP_URL") or str(st.context.url or ""))
+    return f"https://{at.netloc}" if at.scheme == "https" and at.netloc else ""
+
+
 def _alerts(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     with st.container(key="panel_set_summary"):
         title("Daily summary")
@@ -754,12 +806,16 @@ def _alerts(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "nt_review",
             "teams_webhook",
         )
-        d.put(
-            "databricks",
-            app_url=st.text_input(
-                "Link to Gaia in the message", d.cfg.databricks.app_url, key="nt_url", placeholder="https://"
-            ).strip(),
-        )
+        url = d.cfg.databricks.app_url
+        # someone who saved it empty wants no link
+        own = "" if url or "app_url" in d.saved.get("databricks", {}) else _own_address()
+        link = st.text_input(
+            "Link to Gaia in the message", url or own, key="nt_url", placeholder="https://"
+        ).strip()
+        d.put("databricks", app_url=link)
+        if own and link == own:
+            d.offered["databricks", "app_url"] = own
+            meta("This is Gaia's own address. Press Save changes to put it in the messages.")
         if st.button("Send a test", key="nt_test"):
             try:
                 with st.spinner("Sending…"):
@@ -791,7 +847,23 @@ def _alerts(m: AppModel, s: dict[str, Any], d: Draft) -> None:
 
 # Tables -----------------------------------------------------------------------------------------------------
 def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
+    busy = False
+    if s["waiting_grants"] and (job := job_status.state(m, "gaia-core-discover")).busy:
+        strip(
+            "scope_looking",
+            f"<b>Find and describe tables</b> is {'running' if job.state == job_status.RUNNING else 'queued'} "
+            f"{e(job_status.sentence(m, job))}. This page looks again by itself when it's done, usually within ten "
+            "minutes. The list below says what it can't read then.",
+            "notestrip",
+        )
+        job_status.watch(m, {"gaia-core-discover": None})
+        busy = True
     ui._scope_waiting(m, s["waiting_grants"])
+    if s["waiting_grants"] and not busy:
+        meta(
+            "When Gaia has to look at the tables again, Try again starts the job <b>Find and describe tables</b>. It "
+            "also drafts what the tables it can now read mean. This page then says that it runs, and when it's done."
+        )
     if st.session_state.pop("_scope_from_goal", False):
         strip("scope_goal", "Your goal's tables are ticked below. Nothing is saved yet.", "notestrip")
     inc, exc = ui._scope_picker(m, d.cfg, None)
@@ -835,6 +907,9 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         pending = {r["module"] for r in m.updates(schedules=False)["modules"] if r["needs_update"]}
     except Exception:
         pending = set()
+    if "core" in pending:  # it goes first, which only the Updates page does
+        pending = set()
+        strip("core_first", "An update of Gaia is ready. Start it on the <b>Updates</b> page.", "notestrip")
     todo: list[tuple[str, str, bool, str, str]] = []
     ready = True
     with st.container(key="panel_set_modules"):
@@ -960,7 +1035,7 @@ def _turn_off(m: AppModel, mod: str, label: str) -> tuple[bool, bool, str, str]:
         )
         expected = f"purge {mod}" if purge else mod
         meta(
-            f"{e(label)}'s jobs stop and its screens go away. "
+            f"The jobs of {e(label)} stop and its screens go away. "
             + (
                 "Its tables are copied to an archive, then deleted. This can't be undone."
                 if purge
@@ -992,7 +1067,13 @@ def _quality_fields(d: Draft) -> None:
         ),
         default_freshness_hours=float(
             b.number_input(
-                "Data is late after (hours)", 1.0, 720.0, float(q.default_freshness_hours), key="ql_fresh"
+                "Data is late after (hours)",
+                1.0,
+                720.0,
+                float(q.default_freshness_hours),
+                1.0,
+                format="%g",
+                key="ql_fresh",
             )
         ),
         anomaly_window_runs=whole(a, "Runs to compare with", q.anomaly_window_runs, "ql_window", 3, 60),
@@ -1234,7 +1315,7 @@ def _pipeline_fields(d: Draft) -> None:
     times = list(dict.fromkeys([p.schedule, *ui.SCHEDULES]))
     zones = _zones(p.timezone)
     actions = list(ui.PIPE_ACTION)
-    styles = {"sdp": "Declarative pipelines", "sql_job": "SQL job tasks"}
+    styles = ui.PIPE_STYLE
     d.put(
         "pipelines",
         schedule=a.selectbox(
@@ -1774,6 +1855,7 @@ def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             unsafe_allow_html=True,
         )
     with st.container(key="panel_set_two"):
+        two = d.cfg.review.two_people
         d.put(
             "review",
             two_people=switch(
@@ -1785,6 +1867,11 @@ def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 "to approve them. Turning it off again needs a reason.",
             ),
         )
+        if d.values["review"]["two_people"] and not two and n < 2:
+            st.warning(
+                "Gaia knows of only one admin by name. Before you save, make sure someone else can approve"
+                + (f": who is in {_few(groups)}?" if groups else ", or this work stays waiting.")
+            )
     save_bar(d, "roles", ("role_two",))
 
 
@@ -1814,8 +1901,11 @@ def _held(x: dict[str, Any]) -> str:
     return out
 
 
-@st.dialog("Roles", width="large")
 def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
+    st.dialog("Change roles" if name else "Add someone", width="large")(_person_in)(m, name, held)
+
+
+def _person_in(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
     with snapshot.page(m.g.store, "dialog", "roles", m.actor.name):  # its own when only this is redrawn
         _person_form(m, name, held)
 
@@ -1831,6 +1921,7 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
             "",
             f"{k}_who",
             blank="Nobody chosen yet. Type a name to find them",
+            aside="They aren't in this list: type the name yourself",
         )
         have = next((x for x in m.users()["people"] if x["name"].lower() == name.lower()), None)
         if name and have and have["roles"]:
@@ -1893,8 +1984,13 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         )
         if not other:  # with a role from elsewhere they keep that one, which the line above says
             st.warning(f"{name} won't be able to use Gaia, unless a group they're in has a role.")
-    if m.is_me(name) and Role.ADMIN.value in now and Role.ADMIN.value not in {r for r, _ in want}:
-        st.warning("You're taking the admin role from yourself. Another admin has to give it back.")
+    is_admin = bool(name) and Role.ADMIN.value in now
+    stuck = m.last_admin(name) if is_admin else ""  # said before the last press, not after it
+    if is_admin and (Role.ADMIN.value not in {r for r, s in want if everywhere(s)}):
+        if stuck:
+            st.error(stuck)
+        elif m.is_me(name):
+            st.warning("You're taking the admin role from yourself. Another admin has to give it back.")
     if want:
         ui._unknown_names(m, [name])
     why = st.text_input("Why (needed to save)", key=f"{k}_why", placeholder="Goes in the audit log")
@@ -1918,9 +2014,14 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         say=lacks,
     ) and ui._try(m.set_roles, name, want, why):
         _saved(f"Saved the roles of {name}.", "per_", "people_")
+    if stuck and (Role.ADMIN.value, "*") in want:
+        meta(f"{e(name)} can't lose every role. {e(stuck)}")
+    elif is_admin and m.is_me(name):
+        meta("Taking every role takes the admin role too, and another admin has to give it back.")
     if (
         name
         and held
+        and not stuck
         and need.button(f"Take every role from {name}", key=f"{k}_out", type="tertiary", needs=why)
         and ui._try(m.set_roles, name, [], why)
     ):
@@ -1962,6 +2063,7 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 ):
                     col.markdown(x, unsafe_allow_html=True)
                 if c[4].button("Edit", key=f"own_edit_{i}"):
+                    ss.pop("own_more", None)
                     ss["own_open"] = i
                     ss["own_show"] = True
         if not areas:
@@ -1985,11 +2087,19 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             f"{len(out)} table{'' if one else 's'} in {where} {'has' if one else 'have'} no business owner, so "
             f"questions about {'it' if one else 'them'} go to the catalog owner or an admin.",
         )
+        there = {str(a["name"]).lower(): j for j, a in enumerate(areas)}
         with st.container(horizontal=True, key="own_starts"):
             for x in schemas[:STARTS]:
                 name = x.rsplit(".", 1)[-1].replace("_", " ").capitalize()
                 if short[x.split(".")[-1]] > 1:
                     name += f" in {x.split('.')[0]}"
+                if (j := there.get(name.lower())) is not None:  # that area is there, without these tables
+                    if st.button(
+                        f"Put {x} in {areas[j]['name']}", key=f"own_join_{x}", help=f"Adds {x}.* to the area"
+                    ):
+                        ss["own_open"], ss["own_more"], ss["own_show"] = j, (j, f"{x}.*"), True
+                        st.rerun()
+                    continue
                 if st.button(f"Add {name}", key=f"own_start_{x}", help=f"Starts an area with {x}.*"):
                     ss["own_open"] = n
                     ss["own_show"] = True
@@ -2004,8 +2114,12 @@ STARTS = 6  # schemas without an owner that get their own button
 
 def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
     new = i >= len(areas)
-    a = (st.session_state.get("own_start") or {}) if new else areas[i]
+    ss = st.session_state
+    a = (ss.get("own_start") or {}) if new else areas[i]
     k = f"own_{'new' + str(a.get('name', '')) if new else i}"
+    more = ss.get("own_more")
+    if not new and more and more[0] == i:
+        a, k = {**a, "tables": [*a["tables"], more[1]]}, f"{k}_{more[1]}"
     with st.container(key="panel_set_area"):
         title("Add an area" if new else f"Edit {a['name']}")
         left, right = st.columns(2)
@@ -2017,6 +2131,11 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
             placeholder="main.finance.*",
             help="Patterns, separated by commas.",
         )
+        guess = m.catalog_owner(ui._groups(tables)) if new else ""
+        for key, x in ((f"{k}_owner", guess), (f"{k}_mail", guess if "@" in guess else "")):
+            was = ss.get(f"{key}_was", "")
+            if new and (ss.get(key, was) or "") == was:  # what someone typed, or emptied, stays
+                ss[key] = ss[f"{key}_was"] = x
         owner = left.text_input(
             "Owner",
             a.get("owner", ""),
@@ -2025,6 +2144,11 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
             help="The leader who answers for this data. They don't need Databricks.",
         )
         mail = right.text_input("Owner's email", a.get("owner_email") or "", key=f"{k}_mail")
+        if guess and owner == guess:
+            meta(
+                f"{e(guess)} owns these tables in Databricks. Change it if someone else in the business answers "
+                "for them."
+            )
         try:
             people = ui._option_list("principals")
         except Exception:
@@ -2048,9 +2172,11 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
                     f"{k}_place",
                     1,
                     len(areas) + new,
-                    help="A table that fits two areas belongs to the first one.",
                 )
                 - 1
+            )
+            meta(
+                "This matters only for a table that fits two areas: it belongs to the first one in the list."
             )
         note = st.text_input(
             "Why this change (optional)", key=f"{k}_note", placeholder="Goes in the audit log"
@@ -2058,9 +2184,25 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
         row, end = button_row("area", right=True)
         save = row.button("Save area", type="primary", key="own_save")
         cancel = row.button("Cancel", key="own_cancel")
-        gone = end.button("Remove this area", key="own_remove") if not new else False
+        gone = False
+        if not new and end.button("Remove this area", key="own_remove"):
+            ss["own_ask"] = i
+        if not new and ss.get("own_ask") == i:
+            here = [p.lower() for p in areas[i]["tables"]]
+            hit = sum(any(fnmatch.fnmatch(t.lower(), p) for p in here) for t in m.assets())
+            st.warning(
+                f"Remove {ui._plain(areas[i]['name'])}? {'Its table' if hit == 1 else f'Its {hit:,} tables'} then "
+                f"{'has' if hit == 1 else 'have'} no business owner, unless another area covers "
+                f"{'it' if hit == 1 else 'them'}. Open questions go to the catalog owner or an admin."
+            )
+            yes = button_row("area_gone")
+            gone = yes.button(f"Yes, remove {areas[i]['name']}", key="own_remove_yes")
+            if yes.button("Keep it", key="own_remove_no"):
+                ss.pop("own_ask", None)
+                st.rerun()
     if cancel:
-        st.session_state.pop("own_open", None)
+        for x in ("own_open", "own_more", "own_ask"):
+            ss.pop(x, None)
         _forget(k)
         st.rerun()
     if not (save or gone):
@@ -2082,7 +2224,8 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
     except (PermissionError, ValueError) as x:
         st.error(ui._err(x))
     else:
-        st.session_state.pop("own_open", None)
+        for gone_key in ("own_open", "own_more", "own_ask"):
+            ss.pop(gone_key, None)
         _saved(
             f"Saved. {moved} waiting item{'' if moved == 1 else 's'} moved." if moved else "Saved.", "own_"
         )
@@ -2167,6 +2310,18 @@ def _schedules_differ(m: AppModel, drift: list[dict[str, Any]]) -> None:
         st.info("Gaia is setting the schedules. It takes a few minutes.")
 
 
+def _watch_update(m: AppModel, busy: list[str]) -> None:
+    """Looks again by itself until the setup jobs that run now have ended, and then draws the page again."""
+
+    @st.fragment(run_every=10)
+    def look() -> None:
+        now = [x for x in busy if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
+        if now != busy:
+            st.rerun(scope="app")
+
+    look()
+
+
 def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     try:
         u = m.updates()
@@ -2178,8 +2333,25 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     todo = [r["module"] for r in rows if r["needs_update"]]
     name = {"core": "Core", **{k: v[0] for k, v in MODULES.items()}}
     versions = {str(r["installed_version"] or "") for r in rows}
+    busy = [x for x in todo if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
+    if todo and not busy and not core["needs_update"] and st.session_state.pop("update_rest", False):
+        for mod in todo:  # the same press asked for these too: Core had to come first
+            ui._guard(m.apply_update, mod, _said=lambda _: "")
+        busy = todo
     with st.container(key="panel_set_updates"):
-        if not core["needs_update"] and u["schedules_drift"]:
+        if busy:
+            title("Gaia is being updated")
+            text(
+                f"{e(', '.join(name[x] for x in busy))} {'is' if len(busy) == 1 else 'are'} being updated now. "
+                + (
+                    "The other modules follow by themselves while this page is open. If you leave, come back and press "
+                    "Apply update for them."
+                    if st.session_state.get("update_rest")
+                    else "You can leave this page."
+                )
+            )
+            _watch_update(m, busy)
+        elif not core["needs_update"] and u["schedules_drift"]:
             _schedules_differ(m, u["schedules_drift"])
         elif core["needs_update"]:
             title("An update is ready")
@@ -2189,17 +2361,19 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                     "This update changes the audit tables, which only the audit admin group can change. Ask an audit "
                     "admin to run the gaia-core-setup job in Databricks, then come back here.",
                 )
-            text("Core is updated first. When it's done, apply the update again for the modules.")
+            text("Gaia updates Core first, and then the other modules. It takes a few minutes.")
             if st.button("Apply update", type="primary", key="apply_core") and ui._guard(
                 m.apply_update, "core"
             ):
-                st.info("Core is updating. When it's done, apply the update again for the modules.")
+                st.session_state["update_rest"] = True
+                st.rerun()
         elif todo:
             title("An update is ready")
             text(f"Core is up to date. Still to update: {e(', '.join(name[x] for x in todo))}.")
             if st.button("Apply update", type="primary", key="apply_mods"):
-                for mod in todo:
-                    ui._guard(m.apply_update, mod)
+                started = [ui._guard(m.apply_update, mod) for mod in todo]
+                if None not in started:  # else the page keeps what went wrong
+                    st.rerun()
         else:
             title("Everything is up to date")
             n = len(rows) - 1
@@ -2326,7 +2500,7 @@ FIELDS = {
     ("review", "high_confidence"): "Never approved together below",
     ("review", "owner_threshold"): "Ask the business owner when below",
     ("review", "close_alternative_gap"): "Two answers are too close to call within",
-    ("publish", "mode"): "When approved work is published",
+    ("publish", "mode"): "Publish as soon as something is approved",
     ("llm", "chat_endpoint"): "Model that writes",
     ("llm", "embed_endpoint"): "Model that finds similar columns",
     ("llm", "max_tokens_per_run"): "Most tokens in one run",
@@ -2337,10 +2511,10 @@ FIELDS = {
     ("privacy", "data_viewer_group"): "Group that sees real values",
     ("privacy", "honor_platform_pii_tags"): "Tags that mean personal",
     ("privacy", "send_samples"): "Send a few sample values",
-    ("pipelines", "monthly_cost_alert"): "Cost alert for pipelines",
+    ("pipelines", "monthly_cost_alert"): "Cost alert, each month (USD)",
     ("pipelines", "promotion_second_person"): "A second engineer releases to production",
     ("databricks", "notify_webhook"): "Daily summary webhook",
-    ("databricks", "app_url"): "Link to Gaia in messages",
+    ("databricks", "app_url"): "Link to Gaia in the message",
     ("quality", "notify_webhook"): "Problem webhook",
     ("quality", "suggest_fixes"): "Suggest a fix for each failing rule",
     ("quality", "draft_corrections"): "Draft corrections for bad data",
@@ -2367,49 +2541,103 @@ FIELDS = {
     ("ownership", "domains"): "Areas and their owners",
     ("governance", "policy_schema"): "Where mask functions live",
     ("governance", "clear_groups"): "Who sees real values",
-    ("governance", "protect_with"): "How Gaia hides values",
-    ("governance", "broad_groups"): "Groups that count as everyone",
-    ("governance", "owner_groups"): "Groups that may own tables",
+    ("governance", "protect_with"): "Protect sensitive columns with",
+    ("governance", "broad_groups"): "Groups too broad for sensitive tables",
+    ("governance", "owner_groups"): "Which group should own which tables",
     ("governance", "mask_styles"): "What others see instead of the value",
     ("governance", "exempt_gaia_jobs"): "Gaia's jobs see real values",
-    ("governance", "policy_tag_key"): "Tag that marks sensitive columns",
-    ("governance", "policy_tag_value"): "Value of the tag that marks sensitive columns",
-    ("context", "query_history_days"): "Days of query history Gaia reads",
-    ("context", "query_history_table"): "Table with the query history",
-    ("context", "lineage_hops"): "Steps back when Gaia reads where data comes from",
-    ("profile", "max_rows"): "Most rows read from a table",
-    ("profile", "top_k_values"): "Most common values kept for a column",
+    ("governance", "policy_tag_key"): "Tag your policies look for",
+    ("governance", "policy_tag_value"): "Value of the tag your policies look for",
+    ("context", "query_history_days"): "Days of query history",
+    ("context", "query_history_table"): "Query history table",
+    ("context", "lineage_hops"): "Steps to follow upstream",
+    ("profile", "max_rows"): "Most rows to read in a table",
+    ("profile", "top_k_values"): "Common values to keep for a column",
     ("profile", "exact_distinct_max_rows"): "Count different values exactly up to this many rows",
-    ("llm", "max_columns_per_call"): "Most columns in one model call",
-    ("llm", "concurrency"): "Model calls at the same time",
-    ("llm", "cost_per_1k_input"): "Price of 1,000 tokens in",
-    ("llm", "cost_per_1k_output"): "Price of 1,000 tokens out",
+    ("llm", "max_columns_per_call"): "Columns in one call",
+    ("llm", "concurrency"): "Calls at once",
+    ("llm", "cost_per_1k_input"): "Cost per 1,000 input tokens (USD)",
+    ("llm", "cost_per_1k_output"): "Cost per 1,000 output tokens (USD)",
     ("privacy", "max_sample_values"): "Most sample values for a column",
     ("privacy", "max_value_chars"): "Longest sample value",
-    ("privacy", "mask_pii"): "Hide personal data",
-    ("privacy", "masking_off_max_hours"): "Most hours masking can be off",
+    ("privacy", "mask_pii"): "Mask personal data",
+    ("privacy", "masking_off_max_hours"): "Masking can be off for at most (hours)",
     ("privacy", "allow_masking_off"): "Masking can be turned off for a while",
-    ("publish", "write_tags"): "Write tags to the catalog",
-    ("publish", "overwrite_existing_column_comments"): "Replace column text someone else wrote",
-    ("descriptions", "draft"): "Draft table descriptions",
-    ("descriptions", "write_to_catalog"): "Write table descriptions to the catalog",
-    ("descriptions", "overwrite_existing"): "Replace table text someone else wrote",
+    ("publish", "write_tags"): "Also write tags",
+    ("publish", "overwrite_existing_column_comments"): "Replace column comments someone else wrote",
+    ("descriptions", "draft"): "Suggest table descriptions",
+    ("descriptions", "write_to_catalog"): "Write approved descriptions as catalog comments",
+    ("descriptions", "overwrite_existing"): "Replace table comments someone else wrote",
     ("keys", "propose"): "Suggest keys",
-    ("keys", "write_to_catalog"): "Write keys to the catalog",
-    ("mapping", "target_schema"): "Schema for new tables",
-    ("semantics", "metric_view_schema"): "Schema for KPIs",
-    ("pipelines", "prod_deploy"): "How a release reaches production",
-    ("pipelines", "dev_schema"): "Schema for testing pipelines",
-    ("pipelines", "prod_schema"): "Schema for released pipelines",
-    ("pipelines", "git_remote"): "Git repository for pipeline code",
-    ("pipelines", "release_branch"): "Git branch for releases",
-    ("pipelines", "quarantine_retention_days"): "Days to keep rows set aside",
-    ("pipelines", "dbu_price"): "Price of a DBU",
-    ("audit", "legal_hold"): "Keep everything (legal hold)",
-    ("audit", "auditor_group"): "Group that can read the audit log",
-    ("audit", "history_retention_days"): "Days to keep old versions",
+    ("keys", "write_to_catalog"): "Declare approved keys in the catalog",
+    ("mapping", "target_schema"): "Write mapped tables to",
+    ("semantics", "metric_view_schema"): "Publish metric views to",
+    ("pipelines", "prod_deploy"): "How code reaches production",
+    ("pipelines", "dev_schema"): "Dev tables go to",
+    ("pipelines", "prod_schema"): "Production tables go to",
+    ("pipelines", "git_remote"): "Git repository",
+    ("pipelines", "release_branch"): "Release branch",
+    ("pipelines", "quarantine_retention_days"): "Keep rows set aside for (days)",
+    ("pipelines", "dbu_price"): "Price of one DBU (USD)",
+    ("audit", "legal_hold"): "Legal hold",
+    ("audit", "auditor_group"): "Group that can read the log",
+    ("audit", "history_retention_days"): "Keep table profiles for (days)",
     ("audit", "archive_path"): "Where the audit evidence is kept",
-    ("logs", "level"): "How much Gaia writes in its logs",
+    ("logs", "level"): "App log detail",
+    ("publish", "beside_sources"): "Keep what Gaia makes in the catalog its data comes from",
+    ("publish", "governed_mode"): "Only Gaia changes comments",
+    ("publish", "comment_template"): "Comment format",
+    ("publish", "batch_size"): "Items written at once",
+    ("pipelines", "git_token_secret"): "Token that opens pull requests",
+    ("pipelines", "run_as_dev"): "Dev runs as",
+    ("pipelines", "run_as_prod"): "Production runs as",
+    ("pipelines", "schedule"): "When new pipelines run",
+    ("pipelines", "timezone"): "Time zone of new pipelines",
+    ("pipelines", "error_action"): "When a row breaks an error rule",
+    ("pipelines", "style"): "Build as",
+    ("pipelines", "workspace_path"): "Pipeline files live in",
+    ("pipelines", "file_drops"): "Files that land in a volume",
+    ("pipelines", "external_sources"): "Sources that aren't in the catalog yet",
+    ("llm", "response_format"): "Structured output",
+    ("mapping", "write_mode"): "Write mapped tables as",
+    ("mapping", "row_count_tolerance"): "Row counts may differ by",
+    ("mapping", "sample_rows"): "Rows in a check's sample",
+    ("mapping", "reconcile_tolerance"): "Amounts may differ by (share)",
+    ("mapping", "reconcile_sample"): "Rows compared one by one",
+    ("mapping", "candidate_weights"): "What counts when picking a source column",
+    ("mapping", "match_max_shared"): "Ignore a value more records share than",
+    ("mapping", "match_max_repeated"): "Ignore a value one table repeats more than",
+    ("mapping", "match_max_group"): "Stop when one match has more records than",
+    ("mapping", "match_max_unclear"): "Unclear pairs to keep",
+    ("mapping", "match_max_drafts"): "Rules to draft in one run",
+    ("quality", "max_dryrun_fail_rate"): "Flag a draft rule that fails more than",
+    ("quality", "default_freshness_hours"): "Data is late after (hours)",
+    ("quality", "anomaly_window_runs"): "Runs to compare with",
+    ("quality", "monitor_min_history"): "Runs needed before it compares",
+    ("quality", "anomaly_z"): "How unusual before it warns",
+    ("quality", "score_weights"): "What counts in the health score",
+    ("semantics", "min_usage"): "Uses before a query counts as a KPI",
+    ("semantics", "group_by"): "One metric view per",
+    ("semantics", "view_name_template"): "Metric view name",
+    ("semantics", "aibi_dashboards"): "KPI definitions from AI/BI dashboards",
+    ("semantics", "powerbi"): "KPI definitions from Power BI",
+    ("semantics", "tableau"): "KPI definitions from Tableau",
+    ("semantics", "bi_table_map"): "Names in your BI tools that differ from the table's name in the catalog",
+    ("audit", "run_timeout_hours"): "Report a job that still runs after (hours)",
+    ("audit", "known_principals"): "Who else may write to the audit tables",
+    ("audit", "reconcile_since"): "Check items against the log from",
+    ("logs", "console_level"): "Detail in a job's own output",
+}
+
+
+PERCENT = {("mapping", "row_count_tolerance"), ("quality", "max_dryrun_fail_rate")}
+SAID_AS: dict[str, dict[str, str]] = {  # what the form calls a value that is a choice
+    "mode": {"auto_on_approve": "On", "manual": "Off"},
+    "level": LEVELS,
+    "console_level": LEVELS,
+    "prod_deploy": ui.PROD_MODE,
+    "error_action": ui.PIPE_ACTION,
+    "per_schema": GENIE_SCHEMAS,
 }
 
 
@@ -2428,28 +2656,52 @@ def _value(section: str, field: str, v: Any) -> str:
     if isinstance(v, bool):
         return "On" if v else "Off"
     if section == "schedules" and isinstance(v, dict):
+        if v.get("paused") and (v.get("cron") or v.get("every_minutes")):
+            return f"Paused ({sched.words({**v, 'paused': False})})"
         return sched.words(v)
-    if section == "review" and isinstance(v, int | float):
+    if field == "close_alternative_gap":
+        return f"{round(v * 100)} points"
+    if isinstance(v, int | float) and (section == "review" or (section, field) in PERCENT):
         return f"{v:.0%}"
     if field == "monthly_cost_alert":
         return f"${v:,.0f}"
     if isinstance(v, int | float):
-        return f"{v:,}"
+        return f"{v:,}".removesuffix(".0")
     if field == "domains":
         return "; ".join(
             f"{x.get('name')} ({x.get('owner')}, with {', '.join(x.get('stewards') or [])})" for x in v
         )
     if isinstance(v, list) and all(isinstance(x, str) for x in v):
         return ", ".join(v[:3]) + (f" and {len(v) - 3} more" if len(v) > 3 else "")
-    if field == "mode":
-        return {"auto_on_approve": "Right away", "manual": "By hand"}.get(str(v), str(v))
+    if field in SAID_AS:
+        return SAID_AS[field].get(str(v), str(v))
     said = v if isinstance(v, str) else json.dumps(v, default=str)
     return said if len(said) <= 80 else said[:77] + "…"
+
+
+def _areas_changed(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> str:
+    """What differs between two lists of business areas, in words."""
+    was, now = ({str(x.get("name")): x for x in v} for v in (a, b))
+    said = [f"Added {_value('ownership', 'domains', [now[n]])}" for n in now if n not in was]
+    said += [f"Took out {n}" for n in was if n not in now]
+    for n in now:
+        if n not in was:
+            continue
+        for key, word in (("owner", "owner"), ("owner_email", "email"), ("stewards", "helpers"), ("tables", "tables")):  # fmt: skip
+            old, new = (
+                [x] if isinstance(x, str) else list(x or []) for x in (was[n].get(key), now[n].get(key))
+            )
+            if old != new:
+                said.append(f"{n}: {word} {', '.join(new) or 'emptied'}, was {', '.join(old) or 'empty'}")
+    return ". ".join(said) or "Another order"
 
 
 def _change(r: dict[str, Any]) -> tuple[str, str]:
     """A change's two sides. For a list, what came in and what went out: its first entries say neither."""
     a, b = r["before"], r["after"]
+    if r["field"] == "domains" and (a or b):
+        a, b = a or [], b or []
+        return _areas(len(a)), f"{_areas(len(b))}. {_areas_changed(a, b)}"
     if (
         isinstance(a, list)
         and isinstance(b, list)
@@ -2467,6 +2719,10 @@ def _change(r: dict[str, Any]) -> tuple[str, str]:
         ]
         return said[0], said[1]
     return _value(r["section"], str(r["field"]), a), _value(r["section"], str(r["field"]), b)
+
+
+def _areas(n: int) -> str:
+    return f"{n} area{'' if n == 1 else 's'}"
 
 
 HISTORY_ROWS = 25
@@ -2519,61 +2775,61 @@ def _history(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         _go_back(m, d, pick)
 
 
+def _older(d: Draft, rows: list[dict[str, Any]], full: Callable[..., dict[str, Any]]) -> list[dict[str, Any]]:
+    """The versions that differ from what is in force, the one replaced last first: the section changed last leads.
+    With each, until when it was in force. ``rows``: every saved version, newest first."""
+    out = []
+    for sec in dict.fromkeys(str(r["section"]) for r in rows if r["section"] != "module"):
+        mine = [r for r in reversed(rows) if r["section"] == sec]
+        # and as it was before anyone changed the section, which has no version of its own
+        for v, then in zip([{"section": sec, "version": 0, "values": {}}, *mine], mine, strict=False):
+            if full(sec, v["values"]) != full(sec, d.saved.get(sec, {})):
+                out.append({**v, "until": then.get("updated_at")})
+    return sorted(out, key=lambda v: str(v["until"]), reverse=True)
+
+
 def _go_back(m: AppModel, d: Draft, section: str) -> None:
-    versions = (
-        [r for r in m.settings_history(section or None) if r["section"] != "module"]
-        if section != "module"
-        else []
-    )
-    # and as it was before anyone changed the section, which has no version of its own
-    versions += [
-        {"section": x, "version": 0, "values": {}} for x in dict.fromkeys(r["section"] for r in versions)
-    ]
-    if not versions:
+    if section == "module":
         meta("Modules are turned on and off on the Modules page.")
         return
-    # what is in force now is no version to go back to
-    versions = [v for v in versions if settings_svc.diff(d.saved.get(v["section"], {}), v["values"])]
+    rows = m.settings_history(section or None)
+    defaults = {x: m.settings_defaults(x) for x in {str(r["section"]) for r in rows}}
+    names = {x: {k for r in rows if r["section"] == x for k in r["values"]} for x in defaults}
+
+    def full(sec: str, values: dict[str, Any]) -> dict[str, Any]:
+        """Every setting that was ever saved in the section, with its default where this version says nothing."""
+        return {k: values.get(k, defaults[sec].get(k)) for k in names[sec]}
+
+    versions = {f"{v['section']}:{v['version']}": v for v in _older(d, rows, full)}
     if not versions:
         meta("Nothing to go back to: everything is as it was before.")
         return
-    i = st.selectbox(
-        "Version",
-        range(len(versions)),
-        # another section has other versions, and so does this one after going back
-        key=f"hist_pick_{section}_{len(versions)}",
-        format_func=lambda i: (
-            f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, as Gaia was installed"
-            if not versions[i]["version"]
-            else f"{SECTION.get(versions[i]['section'], versions[i]['section'])}, version {versions[i]['version']}, "
-            f"{ui._near(versions[i].get('updated_at'))}, {versions[i].get('updated_by')}"
-        ),
-    )
-    v = versions[i]
-    sec = v["section"]
-    changes = settings_svc.diff(d.saved.get(sec, {}), v["values"])
-    default = (
-        getattr(m.base_cfg, sec).model_dump() if hasattr(getattr(m.base_cfg, sec, None), "model_dump") else {}
-    )
 
-    def said(c: dict[str, Any], side: str) -> str:
-        x = default.get(c["field"]) if c[side] is None else c[side]
-        return e(_value(sec, c["field"], x))
+    def named(x: str) -> str:
+        v = versions[x]
+        what = f"version {v['version']}" if v["version"] else "as Gaia was installed"
+        return f"{SECTION.get(v['section'], v['section'])}, {what}, in use until {ui._near(v['until'])}"
 
+    # a box of its own after every save: one that stays keeps showing the version it had, over another's preview
+    pick = st.selectbox("Version", list(versions), key=f"hist_pick_{section}_{len(rows)}", format_func=named)
+    v = versions[pick]
+    sec = str(v["section"])
+    changes = settings_svc.diff(full(sec, d.saved.get(sec, {})), full(sec, v["values"]))
     st.markdown(
         html_table(
             ("Setting", "Now", "After"),
-            [(e(field_name(sec, c["field"])), said(c, "before"), said(c, "after")) for c in changes],
+            [
+                (e(field_name(sec, c["field"])), *(e(x) for x in _change({"section": sec, **c})))
+                for c in changes
+            ],
         ),
         unsafe_allow_html=True,
     )
     note = st.text_input("Why go back", key="note_revert", placeholder="Goes in the audit log")
-    if st.button("Go back to this version", type="primary", key="hist_revert") and (
-        ui._guard(m.revert_settings, sec, v["version"], note)
-        if v["version"]
-        else ui._guard(m.reset_settings, sec, None, note)
+    if st.button("Go back to this version", type="primary", key="hist_revert") and ui._guard(
+        m.revert_settings, sec, v["version"], note
     ):
-        _saved("Done. The older version is in force.", *(p for p in ALL_KEYS))
+        _saved(f"Done. {SECTION.get(sec, sec)} is as it was in that version.", *ALL_KEYS)
 
 
 ALL_KEYS: tuple[str, ...] = (

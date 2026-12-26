@@ -274,6 +274,13 @@ def test_select_window(fresh_store: StateStore) -> None:
     assert sorted(r["run_id"] for r in got) == ["2", "3"]
     got = win("gaia_runs", None, column="started_at", order_by="started_at DESC", limit=2, offset=1)
     assert [r["run_id"] for r in got] == ["2", "1"]
+    fresh_store.insert(
+        "gaia_runs",
+        [{"run_id": "late", "module": "core", "job": "k", "status": "ok", "started_at": t0}],
+    )
+    got = win("gaia_runs", None, column="started_at", newest_per=("module", "job"))
+    assert sorted(r["run_id"] for r in got) == ["3", "late"]  # the latest of each job
+    assert all(not k.startswith("_") for r in got for k in r)
     with pytest.raises(ValueError):
         win("gaia_runs", None, column="started_at; DROP TABLE x")
 

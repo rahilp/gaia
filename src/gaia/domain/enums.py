@@ -18,6 +18,9 @@ class Status(StrEnum):
     RETIRED = "retired"
     AI_FAILED = "ai_failed"
     PENDING_AI = "pending_ai"
+    # A draft on a table Gaia no longer reads: nobody is asked about it, and it waits again when the table is back
+    PAUSED = "paused"
+    PAUSED_OWNER = "paused_owner"
 
 
 PENDING_STATUSES: frozenset[Status] = frozenset({Status.PROPOSED, Status.NEEDS_OWNER})

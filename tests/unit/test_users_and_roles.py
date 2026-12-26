@@ -63,6 +63,48 @@ def test_the_last_admin_stays_and_nothing_is_half_saved(g) -> None:
     assert AppModel(g, Actor(name="bo@x")).users()["admins"] == ["bo@x"]
 
 
+class _Names:
+    """Who Databricks knows. ``None``: it can't be asked."""
+
+    def __init__(self, names: set[str] | None, off: set[str] = frozenset()) -> None:  # type: ignore[assignment]
+        self.names, self.off = names, off
+
+    def list(self, *, filter: str, attributes: str) -> list[Any]:
+        from types import SimpleNamespace
+
+        if self.names is None:
+            raise PermissionError("not now")
+        return [SimpleNamespace(active=n not in self.off) for n in self.names if f'"{n}"' in filter]
+
+
+def test_a_name_databricks_does_not_know_is_no_admin(g) -> None:
+    """Admin for a misspelt name let the only real admin be removed, and then nobody could get in."""
+    from types import SimpleNamespace
+
+    def ask(users: set[str] | None, groups: set[str], off: set[str] = frozenset()) -> AppModel:  # type: ignore[assignment]
+        g.extras.pop("known_principals", None)
+        g.extras["workspace"] = SimpleNamespace(users=_Names(users, off), groups=_Names(groups))
+        return AppModel(g, ADMIN)
+
+    m = ask({ADMIN.name}, set())
+    m.set_roles("gaia-admn@x", [("admin", "*")], "a typing mistake")
+    with pytest.raises(ValueError, match="only admin who can sign in: nobody in Databricks"):
+        m.set_roles(ADMIN.name, [], "stepping down")
+    with pytest.raises(ValueError, match="only admin who can sign in"):
+        m.remove_role(ADMIN.name, "admin", "*", "stepping down")
+    assert "gaia-admn@x" in m.last_admin(ADMIN.name) and m.last_admin("nobody@x") == ""
+    assert _held(m, ADMIN.name) >= {("admin", "*")}
+    # the misspelt one can go, and so can it while Databricks is silent: whoever asks is an admin and is here
+    assert m.last_admin("gaia-admn@x") == ""
+    assert ask(None, set()).last_admin("gaia-admn@x") == ""
+    # Databricks can't be asked, or says that person may not sign in any more: Gaia keeps the admin
+    assert "couldn't ask Databricks" in ask(None, set()).last_admin(ADMIN.name)
+    assert "only admin who can sign in" in ask({"gaia-admn@x"}, set(), {"gaia-admn@x"}).last_admin(ADMIN.name)
+    # a real second one
+    ask({"gaia-admn@x"}, set()).set_roles(ADMIN.name, [], "stepping down")
+    assert ("admin", "*") not in _held(AppModel(g, Actor(name="gaia-admn@x")), ADMIN.name)
+
+
 def test_a_role_from_the_install_file_taken_away_here_stays_away(g) -> None:
     m = AppModel(g, ADMIN)
     m.set_roles(ENGINEER_GROUP, [], "not our engineers any more")

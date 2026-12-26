@@ -11,7 +11,7 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.ownership import reviewer_for
-from gaia.services.publish import comment_text, text_hash
+from gaia.services.publish import comment_text, put_back_texts, replaced_by_gaia, text_hash
 
 DRIFT = "gaia:drift"
 DRIFT_QUESTION = "Someone changed this outside GAIA. Keep their change or restore the approved one?"
@@ -208,6 +208,9 @@ def detect_drift(g: Gaia) -> DriftStats:
         asset = AssetRef.parse(row["asset_id"])
         live = g.publisher.get_column_comment(asset, row["column_name"])
         if text_hash(live) != row["published_hash"]:
+            if replaced_by_gaia(g, row, live):
+                put_back_texts(g, str(row["asset_id"]))
+                continue
             detect_item_drift(g, "column_meaning", row, live)
         else:
             want = published_tags(row)

@@ -149,14 +149,6 @@ def test_mapping_write_error_scrubbed() -> None:
             raise RuntimeError(CAST)
 
     audit: list[dict[str, Any]] = []
-    g = SimpleNamespace(
-        engine=_Engine(),
-        store=SimpleNamespace(
-            update=lambda table, values, key: stored.append(values),
-            insert=lambda table, rows: audit.extend(rows),
-            select=lambda *a, **k: [],
-        ),
-    )
     row = {
         "artifact_id": "p1:member",
         "version": 1,
@@ -173,6 +165,15 @@ def test_mapping_write_error_scrubbed() -> None:
         "target_object": "c.s.member",
         "write_mode": "table",
     }
+    g = SimpleNamespace(
+        engine=_Engine(),
+        store=SimpleNamespace(
+            update=lambda table, values, key: stored.append(values),
+            insert=lambda table, rows: audit.extend(rows),
+            # the code is still as the job read it, which it looks at again before it builds (D-283)
+            select=lambda table, *a, **k: [row] if table == "gaia_map_artifacts" else [],
+        ),
+    )
     stats = SimpleNamespace(failed=0, errors=[])
     writer.publish_artifact(g, row, stats)  # type: ignore[arg-type]
     assert stored and "John Smith" not in stored[0]["publish_error"]
