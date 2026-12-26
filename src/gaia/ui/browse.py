@@ -1018,8 +1018,10 @@ def rules() -> None:
                     else "No business rules yet. Write one, or let Gaia draft them from code, notes or query history."
                 )
         start, end = _page_foot("br", len(shown), TERMS_PAGE)
+        alike = m.rules_written_out(shown[start:end])
         for r in shown[start:end]:
-            _rule_row(m, r, str(r["rule_id"]) in fresh and r["status"] in ui.WAITING)
+            new = str(r["rule_id"]) in fresh and r["status"] in ui.WAITING
+            _rule_row(m, r, new, alike.get(str(r["rule_id"])))
         if again := st.session_state.pop("br_reopen", None):  # the statement was just approved: on to the SQL
             for r in every:
                 if str(r["rule_id"]) == again:
@@ -1030,13 +1032,15 @@ def rules() -> None:
         _draft_rules(m, goal)
 
 
-def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
+def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False, alike: list[str] | None = None) -> None:
     rid, uses = str(r["rule_id"]), int(r["uses"] or 0)
     live = r["status"] in (
         "approved",
         "published",
     )  # a rule nobody approved can't be used, so nothing is said
     used = f"Used in {uses} place{'' if uses == 1 else 's'}" if uses else "Not used yet" if live else ""
+    if alike:  # they don't follow the rule, so "Not used yet" alone would hide that they have to match it
+        used += f"<br>{ui.same_condition_said(alike)}"
     kind = ui.RULE_TYPE.get(str(r["rule_type"]), str(r["rule_type"])).split(" (")[0]
     with st.container(
         key=f"prow_rule_{rid}",

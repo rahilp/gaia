@@ -3,9 +3,11 @@ approve, and the pairs only a person can decide."""
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
+import time
 from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +29,7 @@ from gaia.domain.scrub import scrub_error
 from gaia.services.matching.check import EXAMPLES
 from gaia.services.matching.draft import FAILED, LATER, to_combine
 from gaia.services.matching.show import own_number
-from gaia.ui import handoff, job_status, need
+from gaia.ui import desk, handoff, job_status, need
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.layout import button_row
@@ -676,6 +678,8 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                 _editor(m, row, plan, sid)
     if plan.rules and waiting and not problem:
         _example(m, s, sid, doubts[0][1].label() if doubts else "")
+    if plan.rules and not unchecked and checks.get("groups") and not s.get("off"):
+        _every_group(m, s, sid)
     _about(m, s, sid)
     if not ro and s["may"] and row["status"] in DONE:
         with st.container(key=f"fold_mstop_{sid}"), st.expander("Stop using these rules"):
@@ -935,6 +939,96 @@ def _example(m: AppModel, s: dict[str, Any], sid: str, asked: str = "") -> None:
                     st.rerun()
         if hidden:
             _unsure(s, str(rows[at]["pair_id"]), hidden, 0)
+
+
+GROUPS = 20  # on one page
+
+
+def _every_group(m: AppModel, s: dict[str, Any], sid: str) -> None:
+    """All records that become one with others, not only examples: what an approval joins is seen before it is."""
+    ss, at = st.session_state, f"mgr_{sid}"
+    answers = sorted((str(p["pair_id"]), str(p["status"])) for p in m.match_pairs(sid, ["same", "different"]))
+    of = hashlib.md5(repr((s["row"]["version"], answers)).encode(), usedforsecurity=False).hexdigest()[:10]
+    if (ss.get(at) or ("",))[0] != of:
+        ss[at] = (of, None)  # other rules or answers make other groups
+    skip = ss[at][1]
+
+    def look(to: int) -> None:
+        ss[at] = (of, to)
+
+    with st.container(key="panel_match_groups"):
+        title("Every group of records that becomes one")
+        if skip is None:
+            meta(
+                "See each record that these rules and people's answers join, before anything is written. Looking changes "
+                "nothing."
+            )
+            st.button("Show every group", key=f"mgro_{sid}", on_click=look, args=(0,))
+            return
+        work = f"match_groups_{sid}_{of}_{skip}"
+        w = desk.get(m, work)
+        if w is None or (w.error is not None and w.seen and time.time() - (w.ended or 0) > desk.SAID):
+            says = "Gaia is putting the groups together…"
+            desk.start(m, work, says, lambda _: m.match_groups(sid, GROUPS, skip))
+            w = desk.get(m, work)
+        if w is None or w.going or w.error is not None:
+            desk.show(m, work)
+            if w is not None and w.error is not None and st.button("Try again", key=f"mgra_{sid}"):
+                desk.drop(m, work)
+                st.rerun()
+            return
+        w.seen = True
+        total, found = int(w.result["total"]), w.result["groups"]
+        if not found:
+            text("These rules make no group: every record stays on its own.")
+            return
+        meta(
+            f"Group {skip + 1:,} to {skip + len(found):,} of {total:,}. The largest come first, then those whose "
+            "records differ most. Records Gaia isn't sure about aren't in here: they stay apart until someone answers in "
+            "step 2."
+        )
+        for x in found:
+            _group(s, x)
+        if any(not r["key"] for x in found for r in x["records"]):
+            meta(
+                "Gaia hides IDs that are or could be personal data. The code beside a hidden one is the start of the "
+                "record_id in the table of matches, so you can still tell the records apart."
+            )
+        if total > GROUPS:
+            bar = button_row(f"mgrp_{sid}")
+            if skip:
+                bar.button("Previous groups", key=f"mgrb_{sid}", on_click=look, args=(max(0, skip - GROUPS),))
+            if skip + GROUPS < total:
+                bar.button("Next groups", key=f"mgrn_{sid}", on_click=look, args=(skip + GROUPS,))
+
+
+def _group(s: dict[str, Any], x: dict[str, Any]) -> None:
+    def named(verdict: str) -> str:
+        return ", ".join(e(spoken(f["name"])) for f in x["fields"] if f["verdict"] == verdict)
+
+    words = {r.label(): rule_words(r) for r in s["plan"].rules}
+    by = [e(words.get(r, r)) for r in x["rules"]] + ["a person said so"] * bool(x["by_person"])
+    says = [f"<b>Joined because</b> {', and '.join(by)}." if by else ""]
+    says += [f"<b>The same in all:</b> {same}." if (same := named("same")) else ""]
+    says += [f"<b>Not the same in all:</b> {off}." if (off := named("different")) else ""]
+    st.markdown(
+        f'<div class="panel-text"><b>{x["at"]:,}. {len(x["records"]):,} records become one {e(_one(s))}</b></div>'
+        + html_table(
+            ["System", "Table", "Record ID"],
+            [
+                [
+                    e(r["system"]),
+                    mono(ui._short(r["asset"])),
+                    mono(r["key"])
+                    if r["key"]
+                    else f'<span class="gaia-meta">Hidden, {e(r["rid"][:8])}</span>',
+                ]
+                for r in x["records"]
+            ],
+        )
+        + f'<div class="gaia-meta">{" ".join(y for y in says if y)}</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def _about(m: AppModel, s: dict[str, Any], sid: str) -> None:

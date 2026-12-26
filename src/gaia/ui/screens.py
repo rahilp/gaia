@@ -2169,6 +2169,8 @@ def _show_fields(fields: dict[str, Any]) -> None:
 def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable: list[str]) -> None:
     """Already decided: change it, retire it, or reopen it (D-075)."""
     status = str(row["status"])
+    if item_type == "kpi" and not m.read_only():
+        _kpi_saved(m, item_id)
     who = row.get("reviewer") or "someone"
     when = _near(row.get("reviewed_at"))
     st.markdown(f"**{ITEM_STATUS.get(status, status)}** by {who}" + (f", {when}" if when else ""))
@@ -2212,12 +2214,19 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                     if _tried_words(m, item_id, row, edits).get("error"):
                         edits = None
                 edits = _meaning_too(m, item_type, row, edits, form)
+                if item_type == "kpi" and edits and "name" in edits:
+                    st.caption(
+                        "The measure in the metric view gets the new name. A dashboard that uses the old name has to "
+                        "use the new one."
+                    )
                 note = _typed_in(st.text_input, "Why the change", key=f"{form}_note")
                 if (
                     need.button("Save change", needs=edits, say="Change something first.", type="primary")
                     and (saved := _guard(m.change_item, item_type, item_id, edits, note or None)) is not None
                 ):
                     _formula_waits(saved)
+                    if item_type == "kpi" and not _waits(saved):
+                        _remember_kpi(saved, None)
                     _run().clear()
                     if _waits(saved):
                         st.rerun()
@@ -2439,12 +2448,70 @@ def _part(title: str) -> None:
     st.markdown(f'<div class="panel-title part">{html.escape(title)}</div>', unsafe_allow_html=True)
 
 
+def _now_and_then(now: str, then: str) -> None:
+    """What a changed formula does to the number, before anything is saved."""
+    st.markdown(
+        f"On today's data this KPI is <b>{html.escape(now)}</b><br>With your formula it is "
+        f"<b>{html.escape(then)}</b><br>Nothing is saved yet.",
+        unsafe_allow_html=True,
+    )
+
+
+def _remember_kpi(row: dict[str, Any], numbers: tuple[str, str] | None) -> None:
+    said = f"{row['name']} is saved as version {row['version']}."
+    if numbers:
+        said += f" On today's data it was {numbers[0].rstrip('.')}, and now it is {numbers[1].rstrip('.')}."
+    st.session_state["kpi_saved"] = (str(row["kpi_id"]), int(row["version"]), said, time.time())
+
+
+def _kpi_saved(m: AppModel, kid: str) -> None:
+    """That this person just changed this KPI, with Undo, where the KPI is shown."""
+    of, version, said, at = st.session_state.get("kpi_saved") or ("", 0, "", 0.0)
+    if of != kid or time.time() - at > desk.SAID:
+        return
+    with st.container(
+        key=f"okstrip_saved_{kid}",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;{html.escape(said)}',
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if (
+            st.button("Undo", key=f"kpi_undo_{kid}", type="tertiary")
+            and (row := _guard(m.undo_kpi_change, kid, version)) is not None
+        ):
+            st.session_state.pop("kpi_saved", None)
+            _publish_kpi(m, row)
+            _run().clear()
+            if _waits(row):
+                _formula_waits(row)
+                st.rerun()
+            _done(f"Undone. {row['name']} is what it was before, as version {row['version']}.")
+
+
+def _publish_kpi(m: AppModel, row: dict[str, Any]) -> None:
+    if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
+        m.start_job(PUBLISH_JOB, again=True)
+
+
 def _meaning_too(
     m: AppModel, item_type: str, row: dict[str, Any], edits: dict[str, Any] | None, key: str
 ) -> dict[str, Any] | None:
     """A KPI whose formula was changed and whose words weren't: offer words for the new formula, taken unless the
     person says no."""
-    if item_type != "kpi" or not edits or "expression_sql" not in edits or "business_definition" in edits:
+    if item_type != "kpi" or not edits or "expression_sql" not in edits:
+        return edits
+    try:
+        now, then = m.kpi_change(str(row["kpi_id"]), str(edits["expression_sql"]), edits.get("unit"))
+    except (ValueError, KeyError) as err:
+        st.error(_err(err))
+        return None
+    _now_and_then(now, then)
+    if "business_definition" in edits:
         return edits
     said = m.kpi_words(str(row["source_asset"]), str(edits["expression_sql"]))
     st.warning(
@@ -3163,7 +3230,7 @@ def _decide(
     advice = m.rule_advice(item_id) if item_type == "dq_rule" and shown is row else None
     if advice:
         shown = {**row, "advice": advice["says"]}
-    ask = asks.ask_for(item_type, shown, question(item_type, shown))
+    ask = asks.ask_for(item_type, asks.with_evidence(shown, d["evidence"]), question(item_type, shown))
     if ask and item_type == "pipeline_artifact" and m.alone():
         ask = asks.in_one(ask, shown)
     if ask:
@@ -3934,6 +4001,14 @@ def _rule_halves(r: dict[str, Any], yours: str | None = None, alone: bool = Fals
 APPROVED_NOW = ("approved", "published")
 
 
+def same_condition_said(kpis: list[str]) -> str:
+    """HTML. That official KPIs have a rule's condition in their own formula."""
+    names = ", ".join(html.escape(n) for n in kpis[:3])
+    more = f" and {len(kpis) - 3:,} more" if len(kpis) > 3 else ""
+    one = len(kpis) == 1
+    return f"{names}{more} {'has' if one else 'have'} the same condition in {'its' if one else 'their'} own formula"
+
+
 def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     rid = str(r["rule_id"])
     status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
@@ -3987,6 +4062,12 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
         st.markdown(_rule_halves(r, ap["pending"] if ap["can_approve"] else None, m.alone()))
         if r["status"] in WAITING:
             _rule_today(m, r)
+    if alike := m.rules_written_out([r]).get(rid):
+        st.markdown(
+            f"{same_condition_said(alike)}. A change to this rule doesn't change "
+            f"{'it' if len(alike) == 1 else 'them'}.",
+            unsafe_allow_html=True,
+        )
     uses = m.rule_uses(rid)
     if uses:
         st.markdown("**Used by**")
@@ -4350,14 +4431,15 @@ def asset_view() -> None:
 
 def _asset_lineage(a: dict[str, Any]) -> None:
     lin = a["lineage"] or {}
-    if lin.get("unread") or lin.get("error"):
+    unread = bool(lin.get("unread") or lin.get("error"))
+    if unread:
         st.info(
-            "Gaia isn't allowed to read where Databricks tables come from, so it can't show it here. A Databricks "
+            "Gaia isn't allowed to read where Databricks tables come from, so it can only show the tables it made "
+            "itself. A Databricks "
             "account admin can allow it: give Gaia's app SELECT on system.access.table_lineage and column_lineage. The permission script "
             "under Settings, Grants has the lines.",
             icon=":material/lock:",
         )
-        return
     lc = st.columns(2)
     for col, key, title in (
         (lc[0], "upstream", "Feeds this table"),
@@ -4365,11 +4447,17 @@ def _asset_lineage(a: dict[str, Any]) -> None:
     ):
         with col, st.container(key=f"g-inset-lin_{key}"):
             st.markdown(f'<div class="gaia-cardtitle">{title}</div>', unsafe_allow_html=True)
-            names = [x if isinstance(x, str) else str(x.get("asset_id") or x) for x in lin.get(key) or []]
+            names = lin.get(key) or []
             if names:
                 st.markdown("\n".join(f"- `{n}`" for n in names))
             else:
-                st.caption("None found.")
+                st.caption("Gaia made none itself." if unread else "None found.")
+    if kpis := lin.get("kpis"):
+        with st.container(key="g-inset-lin_kpis"):
+            st.markdown(
+                '<div class="gaia-cardtitle">KPIs calculated from this table</div>', unsafe_allow_html=True
+            )
+            st.markdown("\n".join(f"- {md_plain(n)}" for n in kpis))
 
 
 def run_screen() -> None:
@@ -5159,6 +5247,7 @@ def _said_on_the_step_before(module: str, idx: int) -> None:
         at = v.get("at") if str(k).endswith("_undo") and isinstance(v, dict) else None
         if at and at[0] == module and at[1] != idx:
             _undo_strip(_model(), str(k).removesuffix("_undo"))
+            st.session_state["_strips_above"].add(str(k).removesuffix("_undo"))
 
 
 def _remember_rejected(key: str, r: dict[str, Any], said: str = "Rejected.") -> None:
@@ -5179,7 +5268,7 @@ def _undo_strip(m: AppModel, key: str) -> None:
     from gaia.services.review import RETIRED_TO_UNDO, TAKEN_BACK, UNDOABLE
 
     last = st.session_state.get(f"{key}_undo")
-    if not last:
+    if not last or key in st.session_state.get("_strips_above", ()):  # the page has said it above this step
         return
     if _strip_is_old(key, last):
         del st.session_state[f"{key}_undo"]
@@ -5808,6 +5897,7 @@ def _wizard(
     step = steps[idx]
     st.session_state["_step_at"] = (module, idx)
     st.session_state["_help_step"] = step.key
+    st.session_state["_strips_above"] = set()
     if key not in st.session_state:
         _said_on_the_step_before(module, idx)
     _crumb(step.title)
@@ -6839,20 +6929,24 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         definition = st.text_area("Business definition", str(k.get("business_definition") or ""), height=80)
         note = st.text_input("Note (optional)", key=f"{key}_note_{kid}", placeholder="Why this change")
         saved = st.form_submit_button(button, type="primary")
-    asks = f"{key}_words_{kid}"
+    asks, numbers = f"{key}_words_{kid}", None
     if saved:
         st.session_state.pop(asks, None)
-        old = str(k.get("business_definition") or "").strip()
-        if sql.strip() != str(k["expression_sql"]).strip() and definition.strip() == old:
-            said = m.kpi_words(str(k["source_asset"]), sql)
-            st.session_state[asks] = (sql, picked, definition, note, unit, said)
-    if held := st.session_state.get(asks):  # the formula was changed and what it means wasn't
-        sql, picked, definition, note, unit, said = held
-        st.warning(
-            "You changed the formula, and the definition still describes the one before."
-            + (f" Gaia suggests: “{said}”" if said else " Change it above, or save it as it is."),
-            icon=":material/edit_note:",
-        )
+        if sql.strip() != str(k["expression_sql"]).strip():  # another number: shown before anything is saved
+            saved = False
+            if (numbers := _guard(m.kpi_change, kid, sql, unit, _said=lambda _: "")) is not None:
+                same = definition.strip() == str(k.get("business_definition") or "").strip()
+                said = m.kpi_words(str(k["source_asset"]), sql) if same else ""
+                st.session_state[asks] = (sql, picked, definition, note, unit, same, said, numbers)
+    if held := st.session_state.get(asks):
+        sql, picked, definition, note, unit, same, said, numbers = held
+        _now_and_then(*numbers)
+        if same:  # the formula was changed and what it means wasn't
+            st.warning(
+                "You changed the formula, and the definition still describes the one before."
+                + (f" Gaia suggests: “{said}”" if said else " Change it above, or save it as it is."),
+                icon=":material/edit_note:",
+            )
         bar = button_row(f"{asks}_bar")
         if (
             st.session_state.get(f"{asks}_seen") is not held
@@ -6860,7 +6954,8 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
             st.session_state[f"{asks}_seen"] = held
             bring_into_view(f"{ROW_PREFIX}{asks}_bar")
         new = bool(said) and bar.button("Save with these words", type="primary", key=f"{asks}_new")
-        saved = new or bar.button("Save with the old words", key=f"{asks}_old")
+        old = "Save with the old words" if same else "Save this formula"
+        saved = new or bar.button(old, type="secondary" if said else "primary", key=f"{asks}_old")
         definition = said if new else definition
     if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note, unit)) is not None:
         st.session_state.pop(asks, None)
@@ -6868,12 +6963,12 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
             now = f"is now “{row['unit']}”" if row["unit"] else "is now empty"
             st.toast(f"The unit {now}, because the formula changed. You can set another one.")
         _formula_waits(row)
-        if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
-            m.start_job(PUBLISH_JOB, again=True)
+        _publish_kpi(m, row)
         _run().clear()
         if _waits(row):
             _shut()
             st.rerun()
+        _remember_kpi(row, numbers)
         _done(f"{k['name']} is saved as version {row['version']}. Gaia publishes it now.")
 
 
@@ -8016,6 +8111,7 @@ SCREEN_FNS = {
 
 def _drawn(name: str) -> Any:
     def page() -> None:
+        st.session_state["_strips_above"] = set()
         redraw.drawn(SCREEN_FNS[name])
 
     return page
@@ -8056,7 +8152,7 @@ def closed_page(m: AppModel, name: str) -> None:
 def render(name: str) -> None:
     """One screen on its own (tests use this through AppTest)."""
     _run().clear()
-    redraw.drawn(SCREEN_FNS[name])
+    _drawn(name)()
 
 
 # D-175: what everyone uses first, then one entry per module in the order the work happens, then upkeep.

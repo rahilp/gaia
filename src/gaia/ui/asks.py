@@ -134,6 +134,11 @@ def in_one(ask: Ask, r: Mapping[str, Any]) -> Ask:
     return replace(ask, approve="This approves the code too. You can run it in the test environment next.")
 
 
+def with_evidence(r: Mapping[str, Any], evidence: Any) -> dict[str, Any]:
+    """The row an item's page gets has no evidence in it (D-125), and what is asked can depend on it."""
+    return {**r, "evidence_json": r.get("evidence_json") or evidence}
+
+
 def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | None:
     """``question``: what Gaia itself asks about this draft, when it has something to ask. Its own open question
     ("What do these codes stand for?") is what the person answers. "Should this be called A or B?" has a button for

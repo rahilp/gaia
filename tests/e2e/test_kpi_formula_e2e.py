@@ -21,7 +21,9 @@ from gaia.services import items
 from gaia.services.publish import auto_publish_hook
 from gaia.services.review import PermissionDenied, ReviewService
 from gaia.services.semantics.decide import KPIChoice, certify, define_kpi, fix_kpi, withdraw_kpi
+from gaia.services.semantics.metricview import PublishStats, detect_drift, withdraw_kpis
 from gaia.services.semantics.sql import measure_value, variant_sql
+from gaia.ui import asks
 from gaia.ui.model import AppModel
 
 pytestmark = pytest.mark.spark
@@ -346,3 +348,175 @@ def test_the_kpi_pages_show_the_certified_version_and_the_waiting_change(fg, mon
         assert not item.error, [x.value for x in item.error]
     finally:
         screens._gaia.clear()
+
+
+def _retired_and_approved_again(g, name: str) -> str:
+    m = AppModel(g, ADMIN)
+    kid = str(m.define_kpi(name, TXN, "SUM(TAX_AMT)", f"{name}: tax on sales.", [])["kpi_id"])
+    m.approve("kpi", kid)
+    assert current(g, kid)["status"] == "published", current(g, kid).get("publish_error")
+    m.retire_item("kpi", kid, "not used")
+    withdraw_kpis(g, PublishStats())
+    assert name.lower().replace(" ", "_") not in measures(g)
+    m.reopen_kpi("kpi", kid)
+    m.approve("kpi", kid)
+    return kid
+
+
+def _drop_from_view(g, measure: str) -> None:
+    spec = yaml.safe_load(g.publisher.get_metric_view(VIEW))
+    spec["measures"] = [x for x in spec["measures"] if x["name"] != measure]
+    g.extras["platform"].set_metric_view(VIEW.asset_id, yaml.safe_dump(spec), actor=ANALYST)
+
+
+def test_a_kpi_gaia_took_out_itself_raises_no_alarm_when_it_comes_back(fg) -> None:
+    """Retire, reopen, approve: Gaia said someone had taken the measure out, and asked for a second approval."""
+    kid = _retired_and_approved_again(fg, "Tax taken")
+    row = current(fg, kid)
+    assert row["status"] == "published" and not row["proposed_by"].startswith("drift:"), row["evidence_json"]
+    assert "tax_taken" in measures(fg)
+    # taken out by someone else since: that is still reported, by the check and when Gaia writes the view again
+    _drop_from_view(fg, "tax_taken")
+    detect_drift(fg)
+    row = current(fg, kid)
+    assert row["proposed_by"].startswith("drift:") and "was removed" in row["evidence_json"]
+    AppModel(fg, ADMIN).approve("kpi", kid)
+    assert "tax_taken" in measures(fg)
+
+
+def test_the_page_of_a_removed_kpi_asks_what_its_card_asks(fg, monkeypatch) -> None:
+    """The row the page gets has no evidence in it, so it asked whether a change should stay when there was none."""
+    from streamlit.testing.v1 import AppTest
+
+    import conftest
+    from gaia.ui import screens
+
+    m = AppModel(fg, ADMIN)
+    kid = str(m.define_kpi("Tax kept", TXN, "SUM(TAX_AMT)", "Tax on sales.", [])["kpi_id"])
+    m.approve("kpi", kid)
+    _drop_from_view(fg, "tax_kept")
+    detect_drift(fg)
+    monkeypatch.setenv("GAIA_CONFIG", str(conftest.DEMO_CONFIG))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(fg.engine.data_dir))
+    monkeypatch.setenv("GAIA_STATE", str(fg.extras["state_file"]))
+    screens._gaia.clear()
+    try:
+        page = AppTest.from_function(_screen, args=("Review item",), default_timeout=180)
+        page.session_state["item"] = ("kpi", kid)
+        page.session_state["act_as"] = fg.admin_principal()
+        page.run()
+        assert not page.exception, page.exception
+        assert "take it out. Put it back?" in " ".join(str(x.value) for x in page.markdown)
+        assert asks.KEEP not in [b.label for b in page.button]
+    finally:
+        screens._gaia.clear()
+        AppModel(fg, ADMIN).approve("kpi", kid)
+    assert "tax_kept" in measures(fg)
+
+
+def test_a_new_name_is_saved_and_the_view_follows(fg) -> None:
+    m = AppModel(fg, ADMIN)
+    kid = str(m.define_kpi("Tax old name", TXN, "SUM(TAX_AMT)", "Tax on sales.", [])["kpi_id"])
+    m.approve("kpi", kid)
+    assert "tax_old_name" in measures(fg)
+    saved = m.change_item("kpi", kid, {"name": "Tax new name"}, "clearer")
+    assert saved["name"] == "Tax new name" and saved["status"] == "published", saved.get("evidence_json")
+    assert "tax_new_name" in measures(fg) and "tax_old_name" not in measures(fg)
+    assert detect_drift(fg) == []
+    # a name another KPI of this table has would be the same measure twice
+    with pytest.raises(ValueError, match="already"):
+        m.change_item("kpi", kid, {"name": "gross  revenue"}, None)
+    with pytest.raises(ValueError, match="already"):
+        m.define_kpi("Tax new name", TXN, "SUM(TAX_AMT)", "Tax on sales.", [])
+    # renamed, then changed outside under its old name before Gaia wrote the new one: still reported
+    edit_view(fg, "tax_new_name", "SUM(AMT)", ANALYST)
+    row = m.change_item("kpi", kid, {"name": "Tax third name"}, None)
+    assert row["proposed_by"].startswith("drift:") and row["expression_sql"] == "SUM(AMT)"
+    m.reject("kpi", kid, "tax only")
+    assert "tax_third_name" in measures(fg) and "tax_new_name" not in measures(fg)
+
+
+def test_a_changed_formula_shows_both_numbers_and_can_be_undone(fg) -> None:
+    m = AppModel(fg, ADMIN)
+    kid = str(
+        m.define_kpi("Tax total", TXN, "SUM(TAX_AMT)", "Tax on sales.", ["C_O_D"], unit="USD")["kpi_id"]
+    )
+    m.approve("kpi", kid)
+    first = current(fg, kid)
+    now, then = m.kpi_change(kid, "COUNT(*)")
+    assert "USD" in now and "USD" not in then and now != then
+    assert int(current(fg, kid)["version"]) == int(first["version"])  # looking saves nothing
+    with pytest.raises(ValueError):
+        m.kpi_change(kid, "SUM(NOPE)")
+    saved = m.change_item("kpi", kid, {"expression_sql": "COUNT(*)", "name": "Sales counted"}, None)
+    with pytest.raises(ValueError, match="changed since"):
+        m.undo_kpi_change(kid, int(saved["version"]) - 1)
+    back = m.undo_kpi_change(kid, int(saved["version"]))
+    assert back["status"] == "published", back.get("publish_error")
+    for f in ("name", "expression_sql", "unit", "dimensions_json", "business_definition"):
+        assert back[f] == first[f], f
+    assert measures(fg)["tax_total"] == "SUM(TAX_AMT)" and "sales_counted" not in measures(fg)
+
+
+def test_the_library_shows_the_new_number_before_it_saves(fg, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    import conftest
+    from gaia.ui import screens
+
+    m = AppModel(fg, ADMIN)
+    kid = str(m.define_kpi("Tax shown", TXN, "SUM(TAX_AMT)", "Tax on sales.", [])["kpi_id"])
+    m.approve("kpi", kid)
+    was = int(current(fg, kid)["version"])
+    monkeypatch.setenv("GAIA_CONFIG", str(conftest.DEMO_CONFIG))
+    monkeypatch.setenv("GAIA_DATA_DIR", str(fg.engine.data_dir))
+    monkeypatch.setenv("GAIA_STATE", str(fg.extras["state_file"]))
+    screens._gaia.clear()
+
+    def form(kid: str) -> None:
+        from gaia.ui import screens as ui
+
+        m = ui._model()
+        k = m.review.get("kpi", kid)
+        ui._kpi_form(m, k, "edit", "Save changes")
+        ui._kpi_saved(m, kid)
+
+    def press(page, label: str):
+        return next(b for b in page.button if b.label == label).click().run()
+
+    try:
+        page = AppTest.from_function(form, args=(kid,), default_timeout=180)
+        page.session_state["act_as"] = fg.admin_principal()
+        page.run()
+        page.text_input[0].set_value("COUNT(*)")
+        press(page, "Save changes")
+        said = " ".join(str(x.value) for x in page.markdown)
+        assert "With your formula it is" in said and "Nothing is saved yet" in said
+        assert not page.success, "nothing is done yet"
+        assert int(current(fg, kid)["version"]) == was
+        press(page, "Save with the old words")
+        assert not page.exception, page.exception
+        assert current(fg, kid)["expression_sql"] == "COUNT(*)"
+        assert "s data it was" in " ".join(str(x.value) for x in page.markdown)
+        press(page, "Undo")
+        assert current(fg, kid)["expression_sql"] == "SUM(TAX_AMT)"
+    finally:
+        screens._gaia.clear()
+
+
+def test_reopening_says_where_the_kpi_waits() -> None:
+    """One picked among several versions waits under Choose versions; the page said it was at its top."""
+    from gaia.ui.build import _open_again
+
+    assert "Choose versions" in _open_again("Revenue", {"candidate_id": "c"})
+    assert "top of this page" in _open_again("Revenue", {"kpi_id": "k"})
+
+
+def test_a_table_says_which_official_kpis_are_calculated_from_it(fg) -> None:
+    m = AppModel(fg, ADMIN)
+    # a change waits: the certified version is still the one in use
+    if current(fg, GROSS)["status"] == "published":  # run alone; a test above leaves one waiting
+        rv(fg).change("kpi", GROSS, FINANCE, edits={"expression_sql": "SUM(AMT + 1)"}, note="try")
+    assert current(fg, GROSS)["status"] in ("proposed", "needs_owner")
+    got = m.asset_lineage(TXN)["kpis"]
+    assert {"Gross revenue", "Net revenue"} <= set(got)
