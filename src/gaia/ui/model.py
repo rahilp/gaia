@@ -5748,7 +5748,9 @@ class AppModel:
                 "in_use": [c for c in mine if c["status"] in correct.APPROVED],
                 "origin": o["summary"] if o else "",
                 "facts": detail.get("facts") or [],
-                "owner": detail.get("owner") or "",
+                # as the table's own page names them; where the problem started, or else where it was found
+                "owner": self.owner_name(str((o or {}).get("started_at_asset") or aid))
+                or self.owner_name(aid),
                 "why_not": why_not,
                 "guess": rule.get("rule_type") == "column_comparison"
                 and why_not != correct._CANT["column_comparison"],

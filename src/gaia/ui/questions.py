@@ -797,17 +797,29 @@ def panel(
                     r.get("item_type") == "column_meaning" and r["status"] == "needs_owner" for r in rows
                 )
             )
+            guesses = sum(
+                r.get("item_type") == "column_meaning" and r["status"] != "needs_owner" and ui.a_guess(r)
+                for r in rows
+            )
+            it = "one column meaning" if guesses == 1 else f"{guesses:,} column meanings"
             lead = (
                 f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
                 else f"Gaia has no more questions, and {owed:,} column{' still waits' if owed == 1 else 's still wait'} "
                 "for a decision"
                 if owed
+                else f"Gaia has no more questions, but it isn't sure about {it}"
+                if guesses
                 else "Every question about your columns is answered"
                 if done == total
                 else "No question about a column is waiting for you"
             )
             left = " What you leave open stays a draft." if n else ""
+            if guesses:
+                left += (
+                    f" Gaia is less than {ui.GUESS:.0%} sure about {it} it doesn't ask about. Its best guess stands "
+                    "in each draft below, for you to approve or change."
+                )
             st.markdown(
                 f'<div class="panel-title">{lead}</div>'
                 '<div class="panel-sub">Gaia read your tables and needs you where the data alone doesn’t settle '

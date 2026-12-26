@@ -30,6 +30,7 @@ PLAIN = frozenset(_PLAIN.split())
 
 _QUESTION = re.compile(
     r"\?\s*$|^\W*(?:/\w+\s+)?(?:why|what|which|who|whose|how|where|when|is|are|do|does|did|has|have)\b"
+    r"|:\s+(?:what|which|who|whose|how|where|when)\b"
     r"|\b(?:find out|figure out|tell me|show me|want to know|need to know|why)\b",
     re.I,
 )
@@ -924,12 +925,15 @@ class _Planner:
         found = sum(self.f.kpi_candidates.values()) > 0 or sum(st.values()) > 0
         waiting = self.f.kpi_candidates["proposed"] + self.f.kpi_candidates["needs_owner"]
         certified = st["approved"] + st["published"]
+        n, there = sum(self.f.kpi_candidates.values()), sum(st.values())
         return [
             PlanStep(
                 "kpi_find",
                 "Find KPI definitions",
                 "done" if found else ("waiting" if self._running("gaia-kpi-discover") else "ready"),
-                f"{(n := sum(self.f.kpi_candidates.values()))} candidate{'' if n == 1 else 's'} found"
+                f"{n} candidate{'' if n == 1 else 's'} found"
+                if n
+                else f"Nothing new found. These tables have {there} KPI{'' if there == 1 else 's'} already"
                 if found
                 else "Not searched yet",
                 "Engineers",

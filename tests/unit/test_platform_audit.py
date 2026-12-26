@@ -465,7 +465,7 @@ def test_a_write_the_record_doesnt_cover_yet_waits_as_a_notice(g) -> None:
     (notice,) = res.notices
     assert (notice.kind, notice.subject) == ("platform_writer_pending", PO)
     assert f"{PO} wrote to 2 of Gaia's tables 6 times between" in notice.detail
-    assert "(gaia_audit_log, gaia_roles) and isn't one of Gaia's principals" in notice.detail
+    assert "(gaia_audit_log, gaia_roles) and isn't an account Gaia uses" in notice.detail
     assert "36 hours" in notice.detail
     # the record came in for one table and never for the other
     runner.ran = [_ran(g, at)]
@@ -634,7 +634,7 @@ def test_a_vacuum_databricks_lists_is_not_an_unknown_writer(g) -> None:
     commit = next(f for f in res.findings if f.subject == "gaia_audit_log@v5")
     assert "gaia_audit_log version 5 (VACUUM START) was written by " + PO in commit.detail
     assert (
-        "isn't one of Gaia's principals, and Databricks' record of its own table maintenance lists none on "
+        "isn't an account Gaia uses, and Databricks' record of its own table maintenance lists none on "
         "that table then. If that's expected, add them to audit.known_principals." in commit.detail
     )
 
@@ -653,9 +653,9 @@ def test_a_commit_the_record_doesnt_list_yet_waits_in_the_same_notice(g) -> None
     (notice,) = res.notices
     assert (notice.kind, notice.subject) == ("platform_writer_pending", PO)
     assert f"{PO} wrote to 2 of Gaia's tables 6 times between" in notice.detail
-    assert "(gaia_audit_log, gaia_roles) and isn't one of Gaia's principals. " in notice.detail
+    assert "(gaia_audit_log, gaia_roles) and isn't an account Gaia uses. " in notice.detail
     assert (
-        "The tables' own histories show 4 commits by them over that time (VACUUM START, VACUUM END). "
+        "The histories of these tables show 4 commits by them over that time (VACUUM START, VACUUM END). "
         in notice.detail
     )
     assert "doesn't list them yet" in notice.detail and "36 hours" in notice.detail
@@ -683,7 +683,7 @@ def test_commits_wait_even_when_the_audit_log_shows_nothing(g) -> None:
         f"{PO} left 2 commits (VACUUM START, VACUUM END) in the history of {_target(g)} between "
         f"{at:%Y-%m-%d %H:%M:%S} UTC and" in notice.detail
     )
-    assert "and isn't one of Gaia's principals. These are the kind of writes" in notice.detail
+    assert "and isn't an account Gaia uses. These are the kind of writes" in notice.detail
     # one commit reads as one, and several tables are counted and named
     _histories(
         g, {"gaia_audit_log": [{"version": 9, "userName": PO, "timestamp": at, "operation": "OPTIMIZE"}]}
@@ -700,7 +700,7 @@ def test_commits_wait_even_when_the_audit_log_shows_nothing(g) -> None:
         "left 4 commits (VACUUM START, VACUUM END) in the histories of 2 of Gaia's tables between"
         in notice.detail
     )
-    assert "(gaia_audit_log, gaia_roles) and isn't one of Gaia's principals" in notice.detail
+    assert "(gaia_audit_log, gaia_roles) and isn't an account Gaia uses" in notice.detail
     # and when system.access.audit can't be read at all, the commits are still judged with the record: losing
     # that access is the one finding (D-117), and the commits wait as they would have
     g.extras["runner"] = Runner([("system.access.audit", RuntimeError("[TABLE_OR_VIEW_NOT_FOUND] nope"))])

@@ -1572,7 +1572,7 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: S
         with st.container(key=f"small_more_{rule_id}", horizontal=True, vertical_alignment="center"):
             if c["note"]:
                 with st.popover("Message for the owner", key=f"note_{rule_id}", on_change="rerun") as box:
-                    who = f" to whoever looks after that table: {e(c['owner'])}" if c["owner"] else ""
+                    who = f" to {e(c['owner'])}, who looks after the table" if c["owner"] else ""
                     meta(f"Copy this and send it{who}. Gaia doesn't send it.")
                     # the rows in it are read, and logged, when someone opens it
                     if (

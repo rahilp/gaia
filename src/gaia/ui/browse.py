@@ -16,7 +16,7 @@ from gaia.domain import rule_words
 from gaia.services import items
 from gaia.services.meanings import NOT_READ
 from gaia.services.review import could_not_run
-from gaia.ui import desk, need, redraw
+from gaia.ui import desk, layout, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -125,8 +125,9 @@ def tables() -> None:
         lens_banner(m, 0, 0, "", "asset")
     if want:
         ss["asset_pick"] = want
-    _back_and_forth(assets)
+    first = _back_and_forth(assets)
     aid = str(ss["asset_pick"])
+    layout.name_address("asset", {"table": aid} if first else None)
     ui._crumb(ui._short(aid))
     names, scores = m.table_names(), m.table_scores()
     left, right = st.columns([1, 3.35], gap="medium")
@@ -136,9 +137,10 @@ def tables() -> None:
         _one_table(m, aid, names.get(aid, ""), scores.get(aid))
 
 
-def _back_and_forth(assets: list[str]) -> None:
+def _back_and_forth(assets: list[str]) -> bool:
     """The browser's Back goes to the table someone looked at before, not to the page before Tables (D-263). The
-    address names the table from the second one on: naming the first would add a step Back can't get past."""
+    address names the table from the second one on: naming the first here would add a step Back can't get past.
+    Returns whether this is such a first one, which the browser then names by itself."""
     ss = st.session_state
     said, now = st.query_params.get("table"), ss.get("asset_pick")
     chosen = now in assets and now != ss.get("_table_drawn")  # in the list or the search, just now
@@ -152,6 +154,7 @@ def _back_and_forth(assets: list[str]) -> None:
     if now != (said or ss["_table_first"] or now):
         st.query_params["table"] = ss["_table_url"] = now
     ss["_table_drawn"] = now
+    return not said and ss.get("_page_drawn") != "asset"
 
 
 def told_apart(assets: list[str], names: dict[str, str]) -> dict[str, str]:

@@ -161,7 +161,7 @@ def _stranger(c: Row, advice: str = _ADMIN, also: str = "") -> Finding:
         f"{t}@v{c.get('version')}",
         str(c["who"]),
         f"{t} version {c.get('version')} ({c.get('operation')}) was written by {c['who']} at "
-        f"{c.get('timestamp')}, who isn't one of Gaia's principals{also}. {advice}",
+        f"{c.get('timestamp')}, who isn't an account Gaia uses{also}. {advice}",
     )
 
 
@@ -593,7 +593,8 @@ def _waiting(who: str, by_table: dict[str, list[str]], commits: dict[str, list[t
     between = f"between {_brief(times[0])} and {_brief(times[-1])}"
     names = "" if alone else " (" + ", ".join(t.rsplit(".", 1)[-1] for t in tables) + ")"
     ops = ", ".join(dict.fromkeys(op for _, op in made))  # in the order they were made
-    name, stranger = who or "An unnamed principal", "and isn't one of Gaia's principals"
+    name = who if "@" in who else f"The account {who}" if who else "An account without a name"
+    stranger = "and isn't an account Gaia uses"
     if not c:
         when = f"at {_brief(times[0])}" if one else f"{n} times {between}"
         lead = f"{name} wrote to {where} {when}{names} {stranger}. "
@@ -605,7 +606,8 @@ def _waiting(who: str, by_table: dict[str, list[str]], commits: dict[str, list[t
             f"{between}{names} {stranger}. "
         )
     else:
-        shows = "The table's own history shows" if alone else "The tables' own histories show"
+        # no apostrophe after a plural here: the page takes what stands between two of them for a value and hides it
+        shows = "The table's own history shows" if alone else "The histories of these tables show"
         count = "once" if n == 1 else f"{n} times"
         lead = (
             f"{name} wrote to {where} {count} {between}{names} {stranger}. "
@@ -619,11 +621,11 @@ def _waiting(who: str, by_table: dict[str, list[str]], commits: dict[str, list[t
         f"{times[0]}|{times[-1]}|{n}|{','.join(tables)}" + (f"|{c}" if c else ""),
         lead
         + (
-            "This is the kind of write Databricks' own table maintenance makes, and Databricks' record of that "
+            "This is the kind of write Databricks makes itself to maintain a table, and its record of that "
             "maintenance doesn't list it yet; the record can take a day to arrive. A later check clears it, or "
             f"reports it as a problem once {hours} hours have passed since the write."
             if one
-            else "These are the kind of writes Databricks' own table maintenance makes, and Databricks' record "
+            else "These are the kind of writes Databricks makes itself to maintain a table, and its record "
             "of that maintenance doesn't list them yet; the record can take a day to arrive. A later check "
             f"clears them, or reports each as a problem once {hours} hours have passed since it was made."
         ),

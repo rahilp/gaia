@@ -1509,6 +1509,8 @@ def review_queue() -> None:
     goal = _from_goal("Review queue")
     if (said := address.opened(_URLS["Review queue"], lambda: _queue_address(m))) is not None:
         _queue_from_address(m, said)
+    if again := st.session_state.pop("_queue_again", None):  # its last draft waits again: open its list
+        st.session_state["queue_type"] = again
     _keep("queue_role", "queue_conf", "queue_mine", "queue_type")
     who = head.selectbox(
         "Waiting for",
@@ -2292,7 +2294,7 @@ def review_item() -> None:
         if "item_from" not in st.session_state and not ro:  # after a reload the list is still where it was
             st.session_state["item_from"] = "Review queue"
     current = st.session_state.get("item")
-    address.update()
+    address.update(quiet=True)
     if not current:
         _header(
             "Review item",
@@ -4501,6 +4503,24 @@ def doubt_says(op: dict[str, Any], sure: Any) -> str:
     )
 
 
+GUESS = 0.7  # below it, what Gaia drafted is its best guess, and it says so
+GUESS_SAYS = (
+    "<b>This is Gaia's best guess</b><br>Gaia recommends approving it if the name and the description fit what you "
+    "know. If they don't, change them above first. If you don't know this, ask someone who does."
+)
+
+
+def a_guess(r: dict[str, Any]) -> bool:
+    """A draft Gaia isn't sure of, where nothing else on the page says what to do with it."""
+    t = str(r["item_type"])
+    sure = r.get("confidence")
+    return (
+        sure is not None
+        and float(sure) < GUESS
+        and not (needs_answer(t, r) or asks_if_personal(t, r) or by_a_person(t, r) or _doubted(r))
+    )
+
+
 def why_title(item_type: str, r: dict[str, Any]) -> str:
     """Over the reasons for a draft: Gaia's own, or a person's."""
     if str(r.get("proposed_by") or "").startswith("drift:"):
@@ -5099,6 +5119,8 @@ def _undo_strip(m: AppModel, key: str) -> None:
                     back += (f" {len(kept):,} stayed as they are. " if len(kept) > 1 else " ") + kept[0]
                 # said where the decision was said, in place of it: a toast alone is easy to miss
                 _remember(key, " ".join(back.split()), [])
+                if key.removeprefix("queue_") in QUEUE_GROUPS:  # To review had gone on to another kind
+                    st.session_state["_queue_again"] = key.removeprefix("queue_")
                 st.rerun()
 
 
@@ -5213,7 +5235,7 @@ def _keys_dialog(m: AppModel, key: str, sure: list[dict[str, Any]], go: Callable
     keys = [r for r in sure if r["item_type"] == "table_key"]
     primary = [r for r in keys if r.get("kind") == "primary"]
     links = [r for r in keys if r.get("kind") != "primary"]
-    rest = len(sure) - len(keys)
+    rest = [r for r in sure if r["item_type"] != "table_key"]
 
     def line(r: dict[str, Any], says: str) -> str:
         cols, table = ", ".join(columns_of(r)), _short(r.get("asset_id"))
@@ -5222,7 +5244,8 @@ def _keys_dialog(m: AppModel, key: str, sure: list[dict[str, Any]], go: Callable
     st.markdown(
         "Gaia recommends approving these, because it checked each one on your data and is sure about it."
         + (
-            f" {rest:,} other draft{'s' if rest != 1 else ''} it is sure about {'go' if rest != 1 else 'goes'} with them."
+            f" {len(rest):,} other draft{'s' if len(rest) != 1 else ''} it is sure about {'go' if len(rest) != 1 else 'goes'} "
+            "with them, listed last."
             if rest
             else ""
         )
@@ -5247,6 +5270,15 @@ def _keys_dialog(m: AppModel, key: str, sure: list[dict[str, Any]], go: Callable
                 line(r, f" points to {_short(r.get('ref_asset'))}. {orphan_note(checks_of(r))}")
                 for r in links
             )
+            + "</ul>",
+            unsafe_allow_html=True,
+        )
+    if rest:
+        st.markdown(f"**The other draft{'s' if len(rest) != 1 else ''} ({len(rest):,})**")
+        titles = [_item_title(str(r["item_type"]), r, str(r.get("asset_id") or "") or None) for r in rest]
+        st.markdown(
+            '<ul class="gaia-list">'
+            + "".join(f"<li><b>{e(name)}</b>: {where}</li>" for name, where in titles)
             + "</ul>",
             unsafe_allow_html=True,
         )
@@ -7750,7 +7782,8 @@ def pipelines_screen() -> None:
         "Pipelines",
         "A pipeline loads new rows into the tables you built, on a schedule. Gaia writes it and keeps it up to date, "
         + (
-            "and nothing changes in production until you approve it."
+            "and nothing changes in production until you approve it. This page is for an engineer. If that isn't you, "
+            "start from Home."
             if m.can_run_jobs()
             else "and an engineer or admin approves it. You don't need to do anything here."
         ),

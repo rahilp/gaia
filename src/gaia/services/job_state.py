@@ -343,6 +343,16 @@ def usual(g: Gaia, job: str, jobs: list[str], params: Mapping[str, Any] | None =
 
 def _begun(s: JobState, row: Mapping[str, Any] | None) -> JobState:
     """Whether a run the platform calls running has started its work. Its first step writes GAIA's own record."""
+    if (  # the platform's list is behind the record
+        row
+        and s.state == QUEUED
+        and s.run_id
+        and not s.through
+        and str(row.get("platform_run_id") or "") == s.run_id
+        and str(row["status"]).lower() == RUNNING
+    ):
+        at = when(row.get("started_at")) or s.at
+        return replace(s, state=RUNNING, at=at, began=at)
     if s.state != RUNNING or s.through or s.at is None or not s.run_id:
         return s
     at = when(row.get("started_at")) if row else None

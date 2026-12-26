@@ -502,6 +502,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         if op["verdict"] != "agree":
             why_op += f"<br>{e(ui.doubt_says(op, r.get('confidence')))}"
         st.markdown(_note(f"<b>{words}</b>{why_op}", icon, op["verdict"] == "agree"), unsafe_allow_html=True)
+    if here and t in MEANING_TYPES and text is not None and ui.a_guess(r):
+        st.markdown(_note(ui.GUESS_SAYS, "help"), unsafe_allow_html=True)
     if said := PERSONAL.get(str(r.get("pii") or "")):
         hide = (
             " Governance can hide it from people who don't need it." if "governance" in m.installed() else ""
