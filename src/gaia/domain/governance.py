@@ -130,6 +130,11 @@ class Control(BaseModel):
     def function(self) -> str:
         return str(self.params.get("function") or "").lower()
 
+    @property
+    def function_schema(self) -> str:
+        """The schema its function is kept in, for people to read; "" for one without a function."""
+        return self.function.replace("`", "").rpartition(".")[0]
+
 
 def pipeline_subject(home: Mapping[str, str]) -> str:
     return f"{home['id']}/{home['table']}"
@@ -186,15 +191,29 @@ def strategies_for(data_type: str) -> list[str]:
     return ["null"]
 
 
+# IDs that stand for a record. What says by itself who someone is (a social security or license number) isn't one.
+RECORD_IDS = {
+    "account_number",
+    "member_id",
+    "patient_id",
+    "subscriber_id",
+    "beneficiary_id",
+    "claim_number",
+    "mrn",
+    "device_id",
+    "vehicle_id",
+}
+
+
 def default_strategy(
     category: str | None, data_type: str, styles: Mapping[str, str] | None = None, *, links: bool = False
 ) -> str:
     """How GAIA proposes to mask this kind of data. ``styles``: what the customer chose in settings.
-    ``links``: a plain ID that tables are joined on. One "[hidden]" for all of them would match every row with
-    every other, so each keeps a code of its own (D-252). An ID that says who someone is stays hidden."""
+    ``links``: an ID that tables are joined on. One "[hidden]" for all of them would match every row with every
+    other, so each keeps a code of its own (D-252). A number that says by itself who someone is stays hidden."""
     allowed = strategies_for(data_type)
     kind = str(category or "")
-    usual = "hash" if links and not kind else "redact"
+    usual = "hash" if links and (not kind or kind in RECORD_IDS) else "redact"
     want = (styles or {}).get(kind) or _BY_CATEGORY.get(kind, usual)
     return want if want in allowed else ("redact" if "redact" in allowed else "null")
 
@@ -328,7 +347,7 @@ def summary(control: Control) -> str:
             return "Access from the schema, the catalog or another group stays."
         return "Access policies that look for this tag stop covering the column."
     if control.kind == "mask":
-        return f"{_names(p.get('clear_groups'))} see real values. Everyone else sees {STRATEGIES[p['strategy']]}."
+        return f"{_names(p.get('clear_groups'))} {_see(p.get('clear_groups'))} real values. Everyone else sees {STRATEGIES[p['strategy']]}."
     if control.kind == "row_filter":
         parts = [
             f"{r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in p.get("rules") or []
@@ -345,6 +364,11 @@ def summary(control: Control) -> str:
 def _names(groups: Any) -> str:
     g = [str(x) for x in groups or []]
     return " and ".join([", ".join(g[:-1]), g[-1]] if len(g) > 1 else g)
+
+
+def _see(groups: Any) -> str:
+    g = [str(x) for x in groups or []]
+    return "sees" if len(g) == 1 and "@" in g[0] else "see"
 
 
 # -- what each side sees (D-176) ---------------------------------------------------------------------------
@@ -412,7 +436,9 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
 
     if control.kind == "mask":
         dtype = str(live.get("type") or "string")
-        if category in ("address", "street_address") and "city" in str(control.column_name or "").lower():
+        if category in ("address", "street_address") and re.search(
+            r"(^|_)(city|cty|town)(_|$)", str(control.column_name or ""), re.I
+        ):
             category = "city"
         real, how = sample_value(category, dtype), str(p.get("strategy") or "redact")
         hidden = masked_sample(how, real, dtype)
@@ -425,10 +451,12 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
                 side("Today, most people see", hidden or "(empty)", note),
                 side("After this, everyone sees", real, "The real value"),
             ]
-        clear = _who(p.get("clear_groups"))
+        named = [str(x) for x in p.get("clear_groups") or []]
+        clear = _who(named)
+        people = [x for x in named if "@" in x]
         return [
             side(
-                f"{clear} see{'s' if len(p.get('clear_groups') or []) == 1 else ''}",
+                f"{clear} {_see(named)}" if people else f"People in {clear} see",
                 real,
                 "The real value, as today",
             )
@@ -447,7 +475,7 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
         more = f" and {len(rules) - 3} more groups" if len(rules) > 3 else ""
         return [
             side(
-                f"{full or 'No group'} sees" if len(p.get("full_access_groups") or []) < 2 else f"{full} see",
+                f"People in {full} see" if full else "No group sees",
                 "Every row",
                 "As today" if full else "Nobody is set to see all rows",
             ),

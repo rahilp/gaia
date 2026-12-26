@@ -7,7 +7,7 @@ round uses the round before it once, so more rounds cost more time but not more 
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -253,7 +253,9 @@ class Matcher:
 
     def filled(self) -> str:
         cols = ", ".join(
-            f"sum(CASE WHEN size(f{j}) > 0 THEN 1 ELSE 0 END) AS f{j}" for j in range(len(self.plan.fields))
+            f"sum(CASE WHEN size(f{j}) > 0 THEN 1 ELSE 0 END) AS f{j}, "
+            f"avg(CASE WHEN size(f{j}) > 0 THEN size(f{j}) END) AS s{j}"
+            for j in range(len(self.plan.fields))
         )
         return f"WITH recs AS ({self.records()}) SELECT src, count(*) AS n, {cols} FROM recs GROUP BY src"
 
@@ -310,6 +312,40 @@ class Matcher:
             f"ON x.rule = y.rule AND x.tok = y.tok AND x.src < y.src)) WHERE k <= {sample}) "
             f"SELECT p.rule, p.ls, p.rs, p.l, p.r, array({verdicts}) AS v "
             "FROM p JOIN recs a ON a.rid = p.l JOIN recs b ON b.rid = p.r"
+        )
+
+    def contradicted(
+        self,
+        rules: Mapping[int, tuple[Sequence[int], Sequence[int], int]],
+        mute: Collection[tuple[int, int, int]],
+        most: int,
+    ) -> str:
+        """Pairs that share a number and nothing else. ``rules``: rule -> (its other fields, those of them that say
+        who it is, how many have to differ). None of the others agrees, and one of the second kind differs.
+        ``mute``: (field, table, table) that says nothing about these two tables."""
+
+        def off(j: int) -> str:
+            quiet = [f" AND NOT (ls = {a} AND rs = {b})" for f, a, b in sorted(mute) if f == j]
+            return f"(v[{j}] = 'different'{''.join(quiet)})"
+
+        def none(other: Sequence[int]) -> str:
+            return " AND ".join(f"v[{j}] IN ('missing', 'different')" for j in other)
+
+        wanted = " OR ".join(
+            f"(rule = {i} AND {none(other)} AND ({' OR '.join(off(j) for j in who)}) "
+            f"AND {' + '.join(f'CASE WHEN {off(j)} THEN 1 ELSE 0 END' for j in other)} >= {need})"
+            for i, (other, who, need) in rules.items()
+        )
+        lim = self.limits
+        verdicts = ", ".join(self._verdict(j) for j in range(len(self.plan.fields)))
+        return (
+            f"WITH recs AS ({self.records()}), s AS (SELECT * FROM ({self.shares('same')}) "
+            f"WHERE n BETWEEN 2 AND {lim.shared} AND most <= {lim.repeated}), "
+            "p AS (SELECT DISTINCT x.rule, x.src AS ls, y.src AS rs, x.rid AS l, y.rid AS r FROM s x JOIN s y "
+            "ON x.rule = y.rule AND x.tok = y.tok AND x.src < y.src) "
+            f"SELECT * FROM (SELECT p.rule, p.ls, p.rs, p.l, p.r, array({verdicts}) AS v "
+            f"FROM p JOIN recs a ON a.rid = p.l JOIN recs b ON b.rid = p.r) WHERE {wanted} "
+            f"ORDER BY rule, l, r LIMIT {most}"
         )
 
     def torn(self, rounds: int) -> str:
@@ -482,7 +518,8 @@ def counting(v: str) -> str:
     n = f"CASE WHEN length({digits}) BETWEEN 1 AND 18 THEN CAST({digits} AS BIGINT) END"
     return (
         f"count(DISTINCT {v}) AS vals, count(DISTINCT {n}) AS ints, min({n}) AS lo, max({n}) AS hi, "
-        f"avg(length({_loose(v)})) AS size"
+        f"avg(length({_loose(v)})) AS size, "
+        f"avg(CASE WHEN {_loose(v)} RLIKE '[^0-9]' THEN 1.0 ELSE 0.0 END) AS lettered"
     )
 
 

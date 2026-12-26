@@ -113,6 +113,15 @@ NOUN = {
     "audit_chain": "the audit log",
     "archive": "the archive",
     "secret": "a secret",
+    "goal_focus": "a goal",
+    "genie_space": "the Genie space",
+    "audit_table": "an audit table",
+    "history": "the history",
+    "profile_history": "column profiles",
+    "source_schema": "a source table",
+    "pipeline_full_refresh": "a full reload",
+    "asset": "a table",
+    "glossary": "the glossary",
 }
 VERB = {
     "approve": "Approved",
@@ -122,6 +131,12 @@ VERB = {
     "reject": "Rejected",
     "withdraw": "Withdrew",
     "undo": "Undid a decision on",
+    "retire": "Retired",
+    "reopen": "Opened again for a decision:",
+    "reset": "Went back to the installed version of",
+    "keep_after_reject": "Kept what was in place, after a rejected change:",
+    "restore_after_reject": "Went back to the version before, after a rejected change:",
+    "restore_after_drift": "Went back to the version before, after an outside change:",
     "back_to_review": "Sent back to review:",
     "create": "Created",
     "define": "Wrote",
@@ -156,6 +171,69 @@ VERB = {
     "note": "Added a note to",
     "run_pipeline": "Started",
     "test_run": "Tried on today's data:",
+    "add_match_thing": "Added something to match:",
+    "baseline": "Accepted the changed columns of",
+    "baseline_versions": "Noted the columns today of",
+    "cancel": "Stopped",
+    "cancel_noop": "Tried to stop, but it had already ended:",
+    "change_goal": "Changed",
+    "change_match_rules": "Changed the rules of",
+    "change_rules": "Changed the rules of",
+    "check": "Checked",
+    "check_key": "Checked",
+    "columns_added": "Found new columns in",
+    "created": "Created",
+    "decide_match": "Answered a pair in",
+    "dismiss_fix": "Dismissed Gaia's fix for",
+    "drift_proposal": "Suggested an answer to an outside change to",
+    "drop": "Deleted old rows in",
+    "drop_requested": "Asked to delete old rows in",
+    "expand_rules": "Added what the rules say to",
+    "finish_setup": "Finished setting up",
+    "fix": "Fixed",
+    "focus": "Started working towards",
+    "clear": "Stopped working towards",
+    "genie_again": "Asked for it to be written again:",
+    "genie_check": "Checked",
+    "genie_share": "Shared",
+    "history_purge": "Deleted old versions in",
+    "impact": "Checked what would change with",
+    "import": "Imported",
+    "install": "Set up",
+    "link_dq_rule": "Added a quality rule to",
+    "publish_error": "Couldn't publish",
+    "publish_fix": "Fixed how Gaia publishes",
+    "restored_outside": "Found it back in place outside Gaia:",
+    "schema_change": "Found changed columns behind",
+    "secure_failed": "Couldn't protect",
+    "secured": "Protected",
+    "save": "Changed",
+    "start_by_hand": "Started writing the rules by hand for",
+    "start_match_rules": "Started the rules of",
+    "test_message": "Sent a test message, from",
+    "turned_down": "Didn't apply",
+    "unpause": "Started again:",
+    "use": "Said where Gaia uses",
+    "waiting_for_code": "Waiting for the pipeline's code before applying",
+    "withdrawn": "Took out of the catalog:",
+    "daily_archive": "Kept a copy of the day in",
+    "daily_archive_failed": "Couldn't keep a copy of the day in",
+    "archive_verify": "Checked",
+    "quarantine_governance": "Protected the rows set aside by",
+    "release_state": "Updated the state of",
+    "validate:passed": "Checked, and it works:",
+    "validate:failed": "Checked, and it doesn't work:",
+    "refuse:prod": "Refused to put into production:",
+    "revise:join": "Changed",
+    "publish:table_comment": "Wrote to the catalog:",
+    "publish:kept_existing_comment": "Kept the text someone else had written, instead of",
+    "publish:already_loaded": "Found the rows already loaded, so did not add them again:",
+    "withdraw:table_comment": "Took out of the catalog:",
+    "use_corrected": "Switched to the corrected copy for",
+    "use_loaded": "Switched back to the data as loaded for",
+    "masking_off": "Turned masking off for a while, in",
+    "masking_on": "Turned masking on again, in",
+    "revoke_noop": "Tried to take away, but nobody had it:",
 }
 ANSWERED = {
     "blank:no_value": "the text means no value",
@@ -188,6 +266,23 @@ PLATFORM = {
     "governance_owner": "Changed who owns a table",
     "governance_policy_tag": "Tagged a column",
     "job_schedule": "Changed a job's schedule",
+    "trigger_job": "Started a job",
+    "pause_pipeline_job": "Paused a pipeline",
+    "resume_pipeline_job": "Started a paused pipeline again",
+    "set_column_tags": "Tagged columns in the catalog",
+    "restore_metric_view": "Put a KPI back in the catalog",
+    "rebuild_metric_view": "Wrote a KPI to the catalog again",
+    "drop_metric_view": "Took a KPI out of the catalog",
+    "restore_column_comment": "Put the earlier column text back in the catalog",
+    "restore_table_comment": "Put the earlier table text back in the catalog",
+    "write_corrected_view": "Wrote a corrected copy of a table",
+    "genie_update": "Wrote the Genie space",
+    "genie_share": "Shared the Genie space",
+    "open_pull_request": "Opened a pull request with the code",
+    "create_ingestion": "Set up bringing data in",
+    "secret_put": "Saved a secret",
+    "unprotect_pipeline": "Allowed a pipeline's history to be rebuilt",
+    "reprotect_pipeline": "Protected a pipeline's history again",
 }
 TAKEN_OFF = {
     "governance_mask": "Took a mask off a column",
@@ -202,6 +297,7 @@ FIRST_HALF = {
     "rule_sql": "Approved the SQL of",
     "pipeline_impact": "Accepted the impact of",
 }
+REFUSED = {"open_app": "opening Gaia, without a role"}
 OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
 
 
@@ -236,7 +332,10 @@ def said(r: Row) -> str:
             return TAKEN_OFF[tail] + end
         return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
     if head == "denied":
-        return f"Was refused: {humanize(tail).lower()}"
+        what = REFUSED.get(tail) or humanize(tail).lower()
+        if tail.endswith("_same_person"):  # the reason is in the name of the step
+            what = humanize(tail.removesuffix("_same_person")).lower() + ", because someone else has to"
+        return f"Was refused: {what}"
     if (
         head == "status"
         and tail == "proposed"
@@ -294,6 +393,12 @@ def item(r: Row) -> str:
     x = str(r.get("entity_id") or r.get("asset_id") or "")
     if x == "*":
         return "Everything in reach"
+    if r.get("entity_type") == "settings":
+        from gaia.ui.settings_page import SECTION
+
+        said_ = "Tables waiting for access" if x == "_scope_grants" else SECTION.get(x)
+        if said_:
+            return f'<span title="{e(x, quote=True)}">{e(said_)}</span>'
     return f'<span class="mono clip" title="{e(x, quote=True)}">{e(str(r.get("_name") or x))}</span>'
 
 
@@ -309,7 +414,19 @@ def text(key: str, *, words: bool = True) -> Callable[[Row], str]:
 
 def _why(r: Row) -> str:
     more = f'<div class="gaia-meta">{e(str(r["reason"]))}</div>' if r.get("reason") else ""
-    return e(humanize(r.get("sod_exception"))) + more
+    kinds = [x.strip() for x in str(r.get("sod_exception") or "").split(",") if x.strip()]
+    return e(". ".join(ui.EXCEPTION_LABEL.get(x, humanize(x)) for x in kinds)) + more
+
+
+def _why_listed(m: AppModel) -> str:
+    """Why these are listed at all, and whether that is a problem here."""
+    out = "Decisions one person made alone, or that skipped a step. They are listed so an auditor can look at them. "
+    if m.g.cfg.review.two_people:
+        return out + "This company asks for two people, so look at each one."
+    return out + (
+        "That is allowed here: an admin may do every step, and with one admin there is nobody else to ask. To need two "
+        "people from now on, an admin turns that on in Settings, Users and roles."
+    )
 
 
 def _state(r: Row) -> str:
@@ -322,7 +439,22 @@ def _state(r: Row) -> str:
 def _values(r: Row) -> str:
     if r.get("entity_type") == "audit":
         return "None"  # the log itself never shows data values
-    return "Masked" if r.get("masked") else chip("Real values", "mid")
+    cols = [c for c in r.get("columns") or [] if isinstance(c, dict)]
+    hidden = [str(c.get("column")) for c in cols if c.get("masked")]
+    if r.get("masked") or (cols and len(hidden) == len(cols)):
+        return "Hidden"
+    # one column shown is enough for the row to count as real values, so it has to say what stayed hidden
+    personal = [str(c.get("column")) for c in cols if c.get("sensitive") and not c.get("masked")]
+    out = chip("Personal data shown" if personal else "Real values", "lo" if personal else "mid")
+    if personal:
+        out += f'<div class="gaia-meta">{e(_some(personal))}</div>'
+    if hidden:
+        out += f'<div class="gaia-meta">Hidden: {e(_some(hidden))}</div>'
+    return out
+
+
+def _some(names: list[str], most: int = 4) -> str:
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
 def _tokens(r: Row) -> str:
@@ -503,27 +635,37 @@ def _filters(m: AppModel, src: str) -> Row:
     else:
         words = list(ACTIONS)
         now = actions.get(src, "")
+        # it takes only what it lists: with new names allowed, "Add: role" came before "Role given or taken away"
         got = d.selectbox(
             "Action",
-            ["Any", *words, *([now] if now and now not in words else [])],
-            index=0 if not now else words.index(now) + 1 if now in words else len(words) + 1,
+            ["Any", *words],
+            index=words.index(now) + 1 if now in words else 0,
             key=f"audit_action_{src}",
-            accept_new_options=True,
-            help="Pick one, or type an action's name from the download, such as setup or platform:*.",
+            help="To look for an action by its name in the download, open More filters.",
         )
         action = "" if got in (None, "Any") else str(got)
-    actions[src] = action.strip()
     mods = ["core", *[x for x in m.installed() if x != "core"]]
     module = _choice(g, "Module", mods, f.get("module", ""), "audit_module", lambda x: ui.MODULE_LABEL.get(x, humanize(x)))  # fmt: skip
     item_id = h.text_input("Item", f.get("item_id", ""), key="audit_item", placeholder="Name or id")
     kinds = [*ui.ITEM_TYPES, *ui.AUDIT_ENTITY_TYPES]
     more = [f.get(k) for k in ("item_type", "channel", "outcome")]
     row = st.container(horizontal=True, key="audit_more_row", vertical_alignment="center")
-    n = sum(bool(x) for x in more)
+    typed = src not in ACTION_NAME and actions.get(src, "") not in ("", *ACTIONS)
+    n = sum(bool(x) for x in (*more, typed))
     with row.popover(f"More filters ({n})" if n else "More filters", icon=":material/tune:"):
         kind = _choice(st, "Kind of item", kinds, more[0] or "", "audit_type", lambda x: ui.KIND_LABEL.get(x, humanize(x)))  # fmt: skip
         channel = _choice(st, "How", ui.AUDIT_CHANNELS, more[1] or "", "audit_channel", lambda x: CHANNEL_WORD.get(x, x))  # fmt: skip
         outcome = _choice(st, "Result", ui.AUDIT_OUTCOMES, more[2] or "", "audit_outcome", humanize)
+        if src not in ACTION_NAME:
+            exact = st.text_input(
+                "Action's name in the download",
+                "" if now in ACTIONS else now,
+                key=f"audit_exact_{src}",
+                placeholder="e.g. setup or platform:*",
+                help="Used instead of the Action filter.",
+            )
+            action = exact.strip() or action
+    actions[src] = action.strip()
     row.button("Clear", key="audit_clear", type="tertiary", on_click=_clear)
     out = {
         "since": since if isinstance(since, dt.date) else None,
@@ -555,6 +697,8 @@ def _source(m: AppModel, src: str, f: Row) -> None:
         )
         return
     total, rows = int(res["total"]), res["rows"]
+    if src == "exceptions" and rows:
+        meta(e(_why_listed(m)))
     with st.container(key="panel_rows_audit"):
         right = panel_head("audit", f"{total:,} {COUNTED[src]}{'' if total == 1 else 's'}")
         everything = right.toggle("All columns", key=f"{key}_all") if rows else False

@@ -11,6 +11,7 @@ from functools import partial
 from typing import Any
 
 from gaia.domain.enums import ActorType, Role
+from gaia.domain.pipelines import area_name
 from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
@@ -189,7 +190,7 @@ def ask_release(g: Gaia, pid: str, actor: Actor, note: str = "") -> bool:
         after={"pipeline_id": pid, **params},
     )
     row = items.get_current(g.store, "pipeline", pid) or {}
-    return release_ask(g, str(row.get("subject_area") or row.get("name") or pid), actor.name, note.strip())
+    return release_ask(g, area_name(row) or pid, actor.name, note.strip())
 
 
 def open_ask(g: Gaia, pid: str) -> dict[str, Any] | None:

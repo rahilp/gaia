@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import streamlit as st
 
 from gaia.services.search import Hit, find
+from gaia.ui.layout import run_script
 from gaia.ui.search_box import search_box
 
 if TYPE_CHECKING:
@@ -68,6 +69,35 @@ def sidebar_css(role: str, counts: dict[str, int], urls: dict[str, str]) -> str:
     return "<style>" + "".join(rules) + "</style>"
 
 
+# Streamlit draws a popover at the end of the page, so Tab went on behind it. Opened from the keyboard it now takes
+# the focus, Tab stays in it, and Escape closes it and goes back to its button.
+POPOVER_KEYS = """(() => {
+  if (window.gaiaPopoverKeys) return; window.gaiaPopoverKeys = true;
+  const body = () => [...document.querySelectorAll('[data-testid="stPopoverBody"]')].filter(x => x.checkVisibility()).pop();
+  const stops = b => [...b.querySelectorAll('a[href],button,input,textarea,[tabindex="0"]')]
+    .filter(x => !x.disabled && x.tabIndex >= 0 && x.checkVisibility());
+  let opener = null;
+  document.addEventListener('keydown', e => {
+    const b = body(), on = document.activeElement;
+    const button = on && on.closest && on.closest('[data-testid="stPopoverButton"]');
+    if (button && !b && (e.key === 'Enter' || e.key === ' ')) {
+      opener = button;
+      let tries = 0;
+      const enter = () => { const x = body(), s = x ? stops(x) : [];
+        if (s.length) s[0].focus(); else if (++tries < 20) setTimeout(enter, 100); };
+      setTimeout(enter, 150);
+    } else if (b && opener && e.key === 'Escape') {
+      const back = opener;
+      setTimeout(() => { if (!body()) { back.focus(); opener = null; } }, 300);
+    } else if (b && e.key === 'Tab' && (b.contains(on) || on === opener)) {
+      const s = stops(b); if (!s.length) return;
+      const at = s.indexOf(on), end = e.shiftKey ? at <= 0 : at === s.length - 1 || at < 0 && on === opener;
+      if (end) { e.preventDefault(); s[e.shiftKey ? s.length - 1 : 0].focus(); }
+    }
+  }, true);
+})()"""
+
+
 def top_bar(m: AppModel, path: list[str], pages: dict[str, Any], run: dict[str, Any]) -> None:
     """Where you are, search and Help. ``run["crumbs"]``: how a screen adds what it has open to the path."""
     with st.container(horizontal=True, vertical_alignment="center", gap="medium", key="topbar"):
@@ -93,6 +123,7 @@ def top_bar(m: AppModel, path: list[str], pages: dict[str, Any], run: dict[str, 
         if "Help" in pages:
             with st.container(key="topbar_help", width=38):
                 st.page_link(pages["Help"], label="Help", icon=":material/help:")
+    run_script("popover_keys", POPOVER_KEYS)
 
 
 def _index(m: AppModel) -> list[Hit]:
@@ -116,11 +147,10 @@ def _search(pages: dict[str, Any]) -> None:
 
 
 def open_hit(m: AppModel, ref: str, pages: dict[str, Any]) -> None:
-    """Open what was picked, if it is still there."""
-    hit = next((h for h in _index(m) if h.ref == ref), None)
-    if hit is None:
-        st.toast("That isn't here any more. Search again.")
-        return
+    """Open what was picked, if it is still there. An item opens by its id, also when a decision since the search
+    took it off the list."""
+    from gaia.ui.screens import _open_item
+
     ss = st.session_state
     item = {
         "column": "column_meaning",
@@ -129,6 +159,20 @@ def open_hit(m: AppModel, ref: str, pages: dict[str, Any]) -> None:
         "rule": "business_rule",
         "filter": "map_filter",
     }
+    kind, _, id_ = ref.partition(":")
+    if kind in item:
+        if "Review item" not in pages:
+            return
+        try:
+            m.review.get(item[kind], id_)
+        except KeyError:
+            st.toast("That isn't here any more. Search again.")
+            return
+        _open_item(item[kind], id_)
+    hit = next((h for h in _index(m) if h.ref == ref), None)
+    if hit is None:
+        st.toast("That isn't here any more. Search again.")
+        return
     if hit.kind == "table":
         ss["asset_open"] = ss["asset_pick"] = hit.id
         st.switch_page(pages["Asset"])
@@ -136,6 +180,3 @@ def open_hit(m: AppModel, ref: str, pages: dict[str, Any]) -> None:
         ss["glossary_find"] = hit.label
         if "Glossary" in pages:
             st.switch_page(pages["Glossary"])
-    elif "Review item" in pages:
-        ss["item"] = (item[hit.kind], hit.id)
-        st.switch_page(pages["Review item"])

@@ -161,10 +161,11 @@ def test_a_change_shows_once_with_how_it_ended() -> None:
 
     rows = [
         {"event_id": "3", "outcome": "attempt", "after_json": '{"b": 1}'},
-        {"event_id": "2", "outcome": "failed", "after_json": '{"attempt": "1"}'},
+        {"event_id": "2", "outcome": "failed", "after_json": '{"attempt": "1"}', "error": "no table"},
         {"event_id": "1", "outcome": "attempt", "after_json": '{"a": 1}'},
         {"event_id": "0", "outcome": None, "after_json": None},
     ]
     got = _once(rows, "outcome")
     assert [(r["event_id"], r["outcome"]) for r in got] == [("3", "attempt"), ("1", "failed"), ("0", None)]
     assert got[1]["after_json"] == '{"a": 1}'  # what it changed, not only that it ended
+    assert got[1]["error"] == "no table" and "error" not in got[0]

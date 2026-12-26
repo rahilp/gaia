@@ -387,6 +387,14 @@ class _Run:
         df.createOrReplaceTempView(view)
         cols = [c.name for c in self.spec.outputs.get(d.name, [])] or None
         mode = d.properties.get("gaia.write_mode", "merge")
+        if mode == "append" and self.ops.engine.table_exists(AssetRef.parse(d.target or "")):
+            # only the keys that aren't there yet, like the MERGE that runs on Databricks
+            there = self.ops.engine.table_name(AssetRef.parse(d.target or ""))
+            on = " AND ".join(f"t.`{k}` <=> s.`{k}`" for k in d.keys)
+            df = self.spark.sql(
+                f"SELECT s.* FROM {view} s LEFT ANTI JOIN {there} t ON {on}"
+            ).localCheckpoint()
+            df.createOrReplaceTempView(view)
         self.ops.engine.write_target(
             AssetRef.parse(d.target or ""), f"SELECT * FROM {view}", mode, d.keys, columns=cols
         )

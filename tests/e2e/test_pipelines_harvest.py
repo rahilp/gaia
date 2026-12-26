@@ -85,15 +85,18 @@ def hv(tmp_path_factory, demo_data):
 
 def test_runs_are_harvested_once(hv) -> None:
     g = hv
-    first = harvest(g, PID)
-    assert first.runs == 2 and not first.errors, first
     runs = g.store.select("gaia_pipeline_runs", {"pipeline_id": PID})
+    assert len(runs) == 2  # each deploy to dev recorded its own run, before any harvest
     assert {r["state"] for r in runs} == {"COMPLETED"}
     first_run = min(runs, key=lambda r: str(r["started_at"]))
     assert first_run["rows_upserted"] > 0 and first_run["duration_s"] is not None
     assert first_run["cost_estimate"] > 0 and first_run["cost_measured"] == 0
     again = harvest(g, PID)
-    assert again.runs == 0 and len(g.store.select("gaia_pipeline_runs", {"pipeline_id": PID})) == 2
+    assert (
+        again.runs == 0
+        and not again.errors
+        and len(g.store.select("gaia_pipeline_runs", {"pipeline_id": PID})) == 2
+    )
 
 
 def test_expectations_become_quality_results(hv) -> None:

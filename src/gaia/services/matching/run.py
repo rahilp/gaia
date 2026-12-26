@@ -32,6 +32,7 @@ def run(g: Gaia, *, target: str = "", force: bool = False, run_id: str | None = 
             raise KeyError(f"no such matching rules: {target}")
     else:
         draft.discover(g, gateway, stats, force=force)
+        _lined_up(g, stats)
         todo = sets.current(g)
     for row in todo:
         try:
@@ -42,6 +43,16 @@ def run(g: Gaia, *, target: str = "", force: bool = False, run_id: str | None = 
             stats.errors.append(f"{row['name']}: {scrub_error(e, 500)}")
     stats.written = stats.published
     return stats
+
+
+def _lined_up(g: Gaia, stats: MatchStats) -> None:
+    things = {str(t["set_id"]): t for t in g.store.select(sets.THINGS) if t.get("set_id")}
+    for row in sets.current(g):
+        if thing := things.get(str(row["set_id"])):
+            try:
+                stats.nothing_to_match += draft.give_way(g, row, thing)
+            except Exception:  # a table that can't be read says nothing about its IDs
+                log.exception("couldn't look at the IDs of %s", row["name"])
 
 
 def _one(g: Gaia, row: dict[str, object], stats: MatchStats, *, asked: bool) -> None:

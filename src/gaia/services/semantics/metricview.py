@@ -7,10 +7,12 @@ a measure; dimensions are the union of the KPIs' approved dimensions. The YAML t
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import re
+from collections.abc import Iterable
 from typing import Any
 
 import yaml
@@ -27,6 +29,7 @@ from gaia.services.semantics.sql import measure_value, read_from
 
 SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YAML)
 VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
+GAIA_MARK = "certified in gaia"  # in the comment of every metric view Gaia makes
 DRIFT = "gaia:drift"
 DRIFT_QUESTION = "Someone changed this KPI in the metric view outside GAIA. Keep their change or restore it?"
 GONE_QUESTION = "This KPI isn't in its metric view any more, and Gaia didn't take it out. Put it back?"
@@ -44,22 +47,115 @@ def measure_name(kpi_name: str) -> str:
 
 
 def view_ref(g: Gaia, source_asset: str) -> AssetRef:
+    return view_refs(g, [source_asset])[source_asset]
+
+
+def view_refs(g: Gaia, sources: Iterable[str]) -> dict[str, AssetRef]:
+    """The metric view of each source table. The one its KPIs were published to stays, because dashboards read it
+    there. Otherwise the usual name, unless another table of the same name has it or wants it too: then the name
+    says which schema the table is in."""
     cfg = g.cfg.semantics
     if not cfg.metric_view_schema:
         raise NotPublishable("set semantics.metric_view_schema before publishing KPIs")
-    table = AssetRef.parse(source_asset).table
-    name = cfg.view_name_template.format(table=table).lower()
-    usual = AssetRef.parse(f"{cfg.metric_view_schema}.{name}")
-    here = AssetRef.parse(f"{g.cfg.home(cfg.metric_view_schema, [source_asset])}.{name}")
-    if here == usual:
-        return usual
-    try:  # one that is in use for this table stays where dashboards read it (D-264)
-        text = g.publisher.get_metric_view(usual) or ""
-        spec = yaml.safe_load(text) or {}
-    except Exception:
-        return here
-    mine = "certified in gaia" in str(spec.get("comment") or "").lower()
-    return usual if mine and str(spec.get("source") or "").lower() == source_asset.lower() else here
+    holds, wanted = _in_use(g)
+    kept = {src: name for src, name in holds.values()}  # a table's latest view comes last
+    out: dict[str, AssetRef] = {}
+    for source in sources:
+        src = source.lower()
+        if src in kept:
+            out[source] = AssetRef.parse(kept[src])
+            continue
+        ref = AssetRef.parse(source)
+        place = g.cfg.home(cfg.metric_view_schema, [source])
+        longer = f"{ref.schema_}_{ref.table}"
+        full = f"{ref.catalog}_{longer}"
+        names = [ref.table, longer, full, f"{full}_{hashlib.sha256(src.encode()).hexdigest()[:8]}"]
+        views = [AssetRef.parse(f"{place}.{cfg.view_name_template.format(table=n).lower()}") for n in names]
+        if place != cfg.metric_view_schema:  # one that is in use for this table stays where it is (D-264)
+            usual = AssetRef.parse(f"{cfg.metric_view_schema}.{views[0].table}")
+            try:
+                there = usual.asset_id.lower() not in holds and _made_for(g, usual, source)
+            except Exception:
+                there = False
+            if there:
+                out[source] = usual
+                continue
+        twins = {
+            o for o in wanted if o != src and o.split(".")[-1] == ref.table.lower()
+            and g.cfg.home(cfg.metric_view_schema, [o]) == place
+        }  # fmt: skip
+        free = [v for v in views if v.asset_id.lower() not in holds]
+        if twins and len(free) > 1 and free[0] == views[0]:
+            free = free[1:]
+        out[source] = free[0] if free else views[-1]
+    return out
+
+
+def _in_use(g: Gaia) -> tuple[dict[str, tuple[str, str]], set[str]]:
+    """The views Gaia published to (lower case), each with the source table it was last written for and its name as
+    written, and every source table that has KPIs now."""
+    if not g.store.table_exists("gaia_kpis"):
+        return {}, set()
+    kpis = g.store.select("gaia_kpis")
+    source = {(str(k["kpi_id"]), int(k["version"] or 0)): str(k["source_asset"] or "").lower() for k in kpis}
+    holds: dict[str, tuple[str, str]] = {}
+    pubs = g.store.select("gaia_kpi_publications", {"object_type": "metric_view"})
+    for p in sorted(pubs, key=lambda r: str(r.get("published_at") or "")):
+        view = str(p["object_ref"]).split("#")[0]
+        if src := source.get((str(p["kpi_id"]), int(p["kpi_version"] or 0))):
+            holds.pop(view.lower(), None)
+            holds[view.lower()] = (src, view)
+    over = (Status.REJECTED.value, Status.RETIRED.value, Status.SUPERSEDED.value)
+    now = {
+        str(k["source_asset"]).lower()
+        for k in kpis
+        if k.get("is_current") and k.get("source_asset") and k["status"] not in over
+    }
+    return holds, now
+
+
+def _published_for(g: Gaia, view: AssetRef, source_asset: str) -> bool:
+    return _in_use(g)[0].get(view.asset_id.lower(), ("", ""))[0] == source_asset.lower()
+
+
+def _made_for(g: Gaia, view: AssetRef, source_asset: str) -> bool:
+    """Whether the view that is there now is the one Gaia made for this table."""
+    try:
+        spec = yaml.safe_load(g.publisher.get_metric_view(view) or "")
+    except yaml.YAMLError:
+        return False
+    if not isinstance(spec, dict):
+        return False
+    marked = GAIA_MARK in str(spec.get("comment") or "").lower()
+    reads = str(spec.get("source") or "").lower() in _reads(g, source_asset)
+    if _published_for(g, view, source_asset):
+        return marked or reads  # people may have changed one of the two since
+    return marked and reads
+
+
+def _reads(g: Gaia, source_asset: str) -> set[str]:
+    """What a view of this table's KPIs can be on: the table, or its corrected copy (D-218)."""
+    from gaia.services.quality.correct import corrected_row
+
+    copy = corrected_row(g, source_asset)
+    return {source_asset.lower(), *([str(copy["target_object"]).lower()] if copy else [])}
+
+
+def taken(g: Gaia, view: AssetRef, source_asset: str) -> str | None:
+    """Why Gaia can't write this view: something is there that it didn't make for this table."""
+    there = g.publisher.get_metric_view(view) is not None or (
+        g.engine is not None and g.engine.table_exists(view)
+    )
+    if not there or _made_for(g, view, source_asset):
+        return None
+    what = "Rename or remove it"
+    # A view that is in use keeps its name whatever the setting says.
+    if not _published_for(g, view, source_asset):
+        what += ", or change Metric view name in Settings, Modules, KPIs"
+    return (
+        f"{view.asset_id} already exists, and Gaia didn't make it for {source_asset}, so Gaia left it as it is. "
+        f"{what}. Gaia then publishes this KPI on its next run"
+    )
 
 
 def measure_comment(kpi: Row) -> str:
@@ -163,6 +259,8 @@ def live_measures(g: Gaia, view: AssetRef) -> dict[str, dict[str, Any]] | None:
     try:
         spec = yaml.safe_load(text) or {}
     except yaml.YAMLError:
+        return {}
+    if not isinstance(spec, dict):  # an ordinary view
         return {}
     return {str(m.get("name")): m for m in spec.get("measures") or [] if isinstance(m, dict)}
 
@@ -273,8 +371,9 @@ def detect_drift(g: Gaia) -> list[str]:
     events: list[str] = []
     rows = published_kpis(g)
     views: dict[str, dict[str, dict[str, Any]] | None] = {}
+    refs = view_refs(g, {str(r["source_asset"]) for r in rows})
     for row in rows:
-        view = view_ref(g, str(row["source_asset"]))
+        view = refs[str(row["source_asset"])]
         if view.asset_id not in views:
             views[view.asset_id] = live_measures(g, view)
         live = (views[view.asset_id] or {}).get(measure_name(str(row["name"])))
@@ -298,8 +397,13 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
     stats = stats or PublishStats()
     try:
         view = view_ref(g, str(row["source_asset"]))
+        problem = taken(g, view, str(row["source_asset"]))
     except NotPublishable as e:
         return _fail(g, row, stats, str(e))
+    except Exception as e:  # Gaia can't see what is there, so it writes nothing
+        return _fail(g, row, stats, scrub_error(e))
+    if problem:
+        return _fail(g, row, stats, f"{problem}.")
     # Rewriting the view must not overwrite anyone's unreviewed edit, to this KPI or another on the view.
     pending = [
         r
@@ -506,14 +610,16 @@ def withdraw_kpis(g: Gaia, stats: Any) -> None:
     from gaia.services.semantics.decide import clean_dimensions
 
     retired = g.store.select("gaia_kpis", {"is_current": True, "status": Status.RETIRED.value})
-    for asset in sorted({str(r["source_asset"]) for r in retired}):
-        try:
-            view = view_ref(g, asset)
-        except NotPublishable:
-            continue
+    assets = sorted({str(r["source_asset"]) for r in retired})
+    try:
+        refs = view_refs(g, assets) if assets else {}
+    except NotPublishable:
+        return
+    for asset in assets:
+        view = refs[asset]
         live = live_measures(g, view)
         gone = {measure_name(str(r["name"])) for r in retired if r["source_asset"] == asset}
-        if not live or not gone & set(live):
+        if not live or not gone & set(live) or not _made_for(g, view, asset):
             continue
         keep = view_kpis(g, asset)
         rid = next(str(r["kpi_id"]) for r in retired if r["source_asset"] == asset)

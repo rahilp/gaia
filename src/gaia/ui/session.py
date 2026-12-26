@@ -8,9 +8,12 @@ Locally (the demo) there is no sign-in, so the sidebar picks who to act as; thos
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
-from collections.abc import Mapping, MutableMapping
+import re
+import time
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any
 
 from gaia.adapters.base import StateStore
@@ -117,8 +120,31 @@ def still_signed_in(actor: Actor, token: str | None, unread: bool, kept: Mutable
     return actor
 
 
-def user_groups(host: str, token: str) -> list[str]:
-    """The signed-in user's groups, read with their own token (user authorization)."""
+_REFUSED = re.compile(r"\b40[13]\b|token|unauthenticated|unauthorized|permission|credential", re.I)
+_last: dict[str, tuple[float, list[str]]] = {}  # by a hash of the token: when, and the groups Databricks gave
+LAST_FOR = 1800.0
+
+
+def user_groups(host: str, token: str, read: Callable[[str, str], list[str]] | None = None) -> list[str]:
+    """The signed-in user's groups, read with their own token (user authorization). When Databricks doesn't answer
+    or asks to slow down, the groups it gave for the same token in the last half hour still count, so a hiccup
+    doesn't load the page again and lose what someone is typing. A refused token never falls back (D-270)."""
+    key, now = hashlib.sha256(token.encode()).hexdigest(), time.monotonic()
+    try:
+        got = (read or _read_groups)(host, token)
+    except Exception as e:
+        at, before = _last.get(key, (0.0, None))
+        if before is None or now - at > LAST_FOR or _REFUSED.search(f"{type(e).__name__} {e}"):
+            raise
+        log.warning("group lookup failed, the last answer is used: %s", scrub_error(e))
+        return before
+    for old in [k for k, (at, _) in _last.items() if now - at > LAST_FOR]:
+        del _last[old]
+    _last[key] = (now, got)
+    return got
+
+
+def _read_groups(host: str, token: str) -> list[str]:
     from databricks.sdk import WorkspaceClient
 
     me = WorkspaceClient(host=host, token=token, auth_type="pat").current_user.me()

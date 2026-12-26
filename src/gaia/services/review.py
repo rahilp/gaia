@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import fnmatch
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -21,6 +22,18 @@ from gaia.services.items import ITEM_TYPES, QUEUE_VIEW
 
 __all__ = ["NO_BULK", "BulkResult", "PermissionDenied", "ReviewService"]
 
+REPLACED_WAIT = 1.5  # seconds a job needs between ending one version and saving the next
+
+
+class ReplacedNow(KeyError):
+    """A job is saving a new version of the item at this moment, so there is none to decide on yet."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Gaia is updating this one right now, so nothing was saved. Try again in a few seconds."
+        )
+
+
 # Approving these creates or certifies something on the platform, so each needs its own decision.
 NO_BULK = {
     "map_artifact",
@@ -28,7 +41,6 @@ NO_BULK = {
     "kpi_candidate",
     "business_rule",
     "ref_table",
-    "table_key",
     "gov_control",
     "dq_correction",
     "source_system",
@@ -49,12 +61,13 @@ UNDOABLE = {
     "map_join",
     "map_branch",
     "map_filter",
+    "table_key",  # the publisher takes the key off the catalog again
 }
 TAKEN_BACK = {
     "kpi_candidate"
 }  # its choice of a version is undone as a whole (``decide.choose_again``, D-258)
 # Taking one back right after its approval retires it: the publisher removes what the catalog already has (D-265)
-RETIRED_TO_UNDO = {"table_key", "ref_table"}
+RETIRED_TO_UNDO = {"ref_table"}
 UNDO_MINUTES = 60
 # Approving one of these without changing it only sets its status, so many can go in one statement (D-227).
 TOGETHER = {"column_meaning", "table_meaning", "table_description", "dq_rule", "mapping"}
@@ -64,6 +77,7 @@ TOGETHER_AT_ONCE = 25
 AUTO_APPROVABLE = {"column_meaning"}
 # SQL a person can type while approving or changing an item. Nobody drafted or test-ran it, so it gets the
 # refusals a draft gets (services/sqlsafe): one expression, nothing that reaches outside the data.
+COPIES = ":copies"  # the row filter that leaves exact copies out (mapping/copies.py)
 SQL_EDITS: dict[str, dict[str, str]] = {
     "mapping": {"transform_expr": "the expression"},
     "map_join": {"condition_sql": "the join condition"},
@@ -106,6 +120,8 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and not asks_if_personal(item_type, row)
         and not (item_type == "dq_rule" and could_not_run(row))
         and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-254)
+        # the review queue's own rows don't carry a key's columns; approving checks them again either way
+        and not (item_type == "table_key" and row.get("columns_json") and keys.approval_problem(row))
     )
 
 
@@ -238,6 +254,8 @@ class ReviewService:
         self.two_people = two_people or (lambda: True)
         # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
         self.mapping_edit: Callable[[Row, str], Row] | None = None
+        # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
+        self.rule_check: Callable[[Row, bool], object] | None = None
 
     # -- roles ------------------------------------------------------------------------------------
     def roles_for(self, actor: Actor, asset: str | None, *, given: list[Row] | None = None) -> set[Role]:
@@ -363,6 +381,13 @@ class ReviewService:
             )
         return {**edits, **out}
 
+    def _can_run(self, row: Row, new: Row) -> None:
+        """Raise when this quality rule can't run on its table. One whose check changed, or whose last try failed,
+        is run on today's data first."""
+        if self.rule_check is not None:
+            changed = any(row.get(k) != new.get(k) for k in ("rule_type", "column_name", "params_json"))
+            self.rule_check(new, changed or could_not_run(new))
+
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
         return self._roles_ok(actor, row, item_type, action)[0]
@@ -422,6 +447,8 @@ class ReviewService:
     def get(self, item_type: str, item_id: str) -> Row:
         row = items.get_current(self.store, item_type, item_id)
         if row is None:
+            if items.history(self.store, item_type, item_id):
+                raise ReplacedNow
             raise KeyError("This item isn't in Gaia any more, or the link to it is wrong.")
         return row
 
@@ -493,10 +520,19 @@ class ReviewService:
                 approval.override_of,
                 (*approval.exceptions, *exceptions),
             )
+        if item_type == "mapping" and not {"transform_expr", "transform_type"} & set(edits or {}):
+            from gaia.services.mapping.grain import grouping_sql
+
+            if sql := grouping_sql(self.store, row):  # what the grouping counts becomes the mapping
+                edits = {**(edits or {}), "transform_expr": sql, "transform_type": "derive"}
         if edits:
             bad = set(edits) - set(ITEM_TYPES[item_type].editable)
             if bad:
                 raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
+            if item_type == "map_filter" and str(row["filter_id"]).endswith(COPIES):
+                raise ValueError(
+                    "This has no condition to change. To leave out other rows, add a row filter of its own."
+                )
             edits = self._rewritten(item_type, row, checked_edits(item_type, edits))
             if item_type == "map_join":
                 from gaia.services.mapping.joins import typed_edits
@@ -521,6 +557,8 @@ class ReviewService:
                 raise ValueError(problem)
         if item_type == "match_set" and (problem := matching.approval_problem(merged)):
             raise ValueError(problem)
+        if item_type == "dq_rule":
+            self._can_run(row, merged)
         if rewrites:
             if by.startswith("drift:"):
                 raise ValueError(
@@ -605,7 +643,7 @@ class ReviewService:
                     *(["the certified formula stays in use until this one is approved"] if certified else []),
                 ]
             ),
-            "rationale": "A person changed the formula, so someone else has to approve it.",
+            "rationale": "A person changed the formula, so it is approved before it is used.",
             "reviewer": None,
             "reviewed_at": None,
             "review_note": note,
@@ -688,12 +726,25 @@ class ReviewService:
     ) -> Row:
         """Business rules need two approvals by two people: the owner's statement, then an engineer's SQL
         (spec 10.9; D-134 amends D-078)."""
-        if edits:
-            raise ValueError("Edit a business rule before it's approved by rejecting it with what to change.")
         roles = self.roles_for(actor, row.get("asset_id"))
-        result = business_rules.approve_half(
-            self.store, row, actor, roles, note, on_behalf=on_behalf, alone=self.alone(roles)
-        )
+        if edits:
+            bad = set(edits) - set(ITEM_TYPES["business_rule"].editable)
+            if bad:
+                raise ValueError(f"These fields can't be changed: {', '.join(sorted(bad))}.")
+            result = business_rules.edit_waiting(
+                self.store,
+                row,
+                checked_edits("business_rule", edits),
+                actor,
+                roles,
+                note,
+                on_behalf=on_behalf,
+                alone=self.alone(roles),
+            )
+        else:
+            result = business_rules.approve_half(
+                self.store, row, actor, roles, note, on_behalf=on_behalf, alone=self.alone(roles)
+            )
         if result["status"] == Status.APPROVED.value:
             if int(result["version"]) > 1:
                 business_rules.apply_rule_change(self.store, result, actor.name)
@@ -812,6 +863,9 @@ class ReviewService:
         edits = self._rewritten(item_type, row, checked_edits(item_type, edits))
         if item_type == "table_key" and (problem := keys.approval_problem({**row, **edits})):
             raise ValueError(problem)
+        if item_type == "dq_rule":
+            self._can_run(row, {**row, **edits})
+            edits = {**edits, "description": rule_words.after_edit(row, {**row, **edits})}
         if item_type == "map_join":
             from gaia.services.mapping.joins import approval_problem as join_problem
             from gaia.services.mapping.joins import typed_edits
@@ -937,6 +991,8 @@ class ReviewService:
             if now != version + 1 or before is None or before["status"] not in waiting:
                 raise gone
             draft = before
+        if item_type == "table_key":  # what the publisher needs to take off again what it put there
+            draft = {**draft, **{k: row.get(k) for k in ("constraint_name", "not_null_set_json")}}
         back = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
         return items.add_version(
             self.store,
@@ -962,6 +1018,29 @@ class ReviewService:
     ) -> Row:
         if not reason or not reason.strip():
             raise ValueError("Say why it is wrong before you reject it.")
+
+        def said(r: Row | None) -> list[Any]:
+            return [(r or {}).get(k) for k in ("title", "summary", *ITEM_TYPES[item_type].editable)]
+
+        hist = items.history(self.store, item_type, item_id)
+        seen = next((r for r in hist if r.get("is_current")), hist[-1] if hist else None)
+        for left in (4, 3, 2, 1, 0):
+            try:
+                return self._reject(item_type, item_id, actor, reason=reason, on_behalf=on_behalf)
+            except (items.ChangedMeanwhile, ReplacedNow):
+                if not left:
+                    raise
+            # A job wrote the same thing again as a new version. The person's no is about the thing itself, so it goes
+            # on the newest version. When it says something else now, or a person has decided it, they are told.
+            time.sleep(REPLACED_WAIT)
+            now = items.get_current(self.store, item_type, item_id)
+            if now is not None and (now["status"] not in items.WAITING or said(now) != said(seen)):
+                raise items.ChangedMeanwhile
+        raise AssertionError("unreachable")
+
+    def _reject(
+        self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
+    ) -> Row:
         row = self.get(item_type, item_id)
         self._require(actor, row, item_type, action="reject")
         with audit_context.bind(reason=reason.strip()):
@@ -1125,6 +1204,33 @@ class ReviewService:
             after={"assigned_to": assigned_to, "assigned_role": role.value},
         )
         return self.get(item_type, item_id)
+
+    def reassign_many(self, wanted: Sequence[tuple[str, str, str]], actor: Actor) -> int:
+        """``reassign`` to other owners for many items (type, id, to whom): what each one needs is read, logged and
+        changed together, because on a SQL warehouse four statements an item take seconds each. Returns how many."""
+        if any(kind in SECURITY_ITEMS for kind, _, _ in wanted):
+            raise ValueError("Access changes stay with the security role.")
+        if items.transactional(self.store):
+            for item_type, iid, to in wanted:
+                self.reassign(item_type, iid, actor, assigned_to=to, role=Role.OWNER)
+            return len(wanted)
+        moved, given = 0, self.store.select("gaia_roles")
+        for item_type in dict.fromkeys(x[0] for x in wanted):
+            t = ITEM_TYPES[item_type]
+            to_whom = {iid: to for kind, iid, to in wanted if kind == item_type}
+            rows = items.get_current_many(self.store, item_type, list(to_whom))
+            for iid, row in rows.items():
+                if not self.roles_for(actor, row.get(t.asset_sql), given=given) & {Role.ADMIN, Role.ENGINEER}:
+                    said = f"{actor.name} can't reassign items"
+                    raise self._deny(actor, "reassign", "engineer or admin", said, item_type, iid)
+            moved += items.reassign_many(
+                self.store,
+                item_type,
+                [(row, to_whom[iid]) for iid, row in rows.items()],
+                role=Role.OWNER.value,
+                actor=actor.name,
+            )
+        return moved
 
     def asker(self, actor: Actor, row: Row, item_type: str) -> str | None:
         """Who asked this person about a waiting item, when they may answer in words: the item was sent to them, or
@@ -1347,7 +1453,11 @@ class ReviewService:
                 plain.append((row, separation.override_for("approve", roles, Role.ENGINEER, row, None, own)))
         if not plain:
             return
-        stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": "bulk approve"}
+        stamp = {
+            "reviewer": actor.name,
+            "reviewed_at": items.now(),
+            "review_note": "approved together with others",
+        }
         done = items.set_status_many(
             self.store, item_type, plain, Status.APPROVED, actor=actor.name, extra=stamp
         )
@@ -1377,7 +1487,7 @@ class ReviewService:
             return
         roles = self.roles_for(actor, row.get(ITEM_TYPES[item_type].asset_sql))
         if self._bulk_ok(item_type, iid, row, roles, actor, res, opinions):
-            self.approve(item_type, iid, actor, note="bulk approve")
+            self.approve(item_type, iid, actor, note="approved together with others")
             res.approved.append(iid)
 
     def _bulk_ok(
@@ -1392,7 +1502,7 @@ class ReviewService:
     ) -> bool:
         """Whether this item may be approved with the others; if not, ``res.skipped`` says why."""
         if not roles & {Role.ENGINEER, Role.ADMIN}:
-            res.skipped[iid] = "bulk approve is for engineers"
+            res.skipped[iid] = "approving many at once is for engineers"
             access.record(
                 self.store,
                 actor,
@@ -1419,9 +1529,18 @@ class ReviewService:
             # the Pipelines page shows the rows of every check it approves together (AppModel.bulk_approve)
             res.skipped[iid] = "it leaves rows out, so someone looks at them first"
             return False
+        if item_type == "table_key" and (problem := keys.approval_problem(row)):
+            res.skipped[iid] = problem
+            return False
         if item_type == "dq_rule" and could_not_run(row):
             res.skipped[iid] = "Gaia couldn't try this rule on the data"
             return False
+        if item_type == "dq_rule":
+            try:
+                self._can_run(row, row)
+            except ValueError as e:
+                res.skipped[iid] = str(e)
+                return False
         if item_type == "column_meaning":  # a second model looked and disagreed: a person reads it (D-187)
             from gaia.services import second_opinion as so
 

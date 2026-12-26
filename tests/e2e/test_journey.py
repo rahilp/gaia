@@ -243,7 +243,9 @@ def test_plans_end_when_there_is_nothing_to_do(gaia_local: Any) -> None:
     )
     steps = plan_of(g, GoalType.PROTECT, "x")
     assert steps["gov_find"].state == "ready"  # every change was turned down, so there is one to choose again
-    assert not can_do(steps["gov_approve"], {"admin"}) and can_do(steps["gov_approve"], {"security"})
+    # an admin alone has nobody to ask, and the page this step opens lets them approve
+    assert can_do(steps["gov_approve"], {"admin"}) and can_do(steps["gov_approve"], {"security"})
+    assert not can_do(steps["gov_approve"], {"engineer"})
     g.store.insert(
         "gaia_match_things", [{"thing_id": "t", "name": "parts", "tables_json": "[]", "outcome": "one_table"}]
     )
@@ -278,7 +280,7 @@ def test_without_access_the_list_leads_to_the_script_not_to_a_job_that_fails(
 
     cfg = fresh.cfg
     cfg.llm.models_approved = cfg.privacy.phi_store_acknowledged = True
-    cfg.scope.include = ["gaia_demo.crm.*"]
+    cfg.scope.include, cfg.scope.exclude = ["gaia_demo.crm.*"], []
     settings.set_waiting(fresh.store, ["gaia_demo.crm"], "admin")
     m = admin(fresh)
     start = m.get_started()[-1]

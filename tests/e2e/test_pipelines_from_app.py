@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from gaia.domain import Actor, load_config
+from gaia.domain.assets import AssetRef
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.jobs.mapping import job_codegen
@@ -128,6 +129,17 @@ def test_review_test_deploy_and_promote_from_the_app(app) -> None:
     assert d["artifact"]["status"] == "proposed" and d["expectations"] and d["mode"] == "gaia"
     assert any(f.endswith(".sql") for f in m.pipeline_files(PID))
     assert m._pipeline_export(PID)[:2] == b"PK"
+    # no tick while a source still waits, and the step's words count what the pipelines show
+    build = m.steps("pipelines")[0]
+    waits = [
+        r
+        for p in m.pipelines()
+        for r in m.pipeline(p["pipeline_id"])["sources"]
+        if r["status"] in items.WAITING
+    ]
+    assert waits and not build.done and build.status.startswith(f"{len(waits)} source")
+    for r in waits:
+        m.approve("pipeline_source", str(r["source_id"]))
     assert [s.done for s in m.steps("pipelines")][:2] == [True, False]
 
     assert m.start_pipeline_job("gaia-pipe-validate", PID)
@@ -173,6 +185,11 @@ def test_full_refresh_from_the_app_needs_the_owner_for_history(app) -> None:
     with pytest.raises(SystemExit, match="history"):
         job_act(g, pipeline=PID)
     assert requests.recent(g, PID)[0]["status"] == "failed"
+    (seen,) = owner.history_lost(PID, [TABLE], "dev")  # the rows themselves, before anyone accepts it
+    spec = load_spec(g, PID)
+    here = g.engine.table_name(AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=TABLE))
+    ended = g.engine.sql(f"SELECT COUNT(*) AS n FROM {here} WHERE __END_AT IS NOT NULL")[0]["n"]
+    assert seen.rows is not None and seen.total == ended and TABLE in seen.why
     owner.approve_refresh_history(PID, [TABLE], "snapshot restored")
     eng.request_pipeline_action(PID, "full_refresh", {"datasets": [TABLE], "note": "rebuild"})
     assert job_act(g, pipeline=PID).done

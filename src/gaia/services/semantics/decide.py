@@ -192,8 +192,14 @@ def _by_hand(
     dims: list[dict[str, str]],
     definition: str,
     why: str | None = None,
+    by_gaia: bool = False,
 ) -> Row:
     """A KPI row written by hand: it waits in the review queue for someone other than its author (D-135)."""
+    wrote = (
+        f"Gaia wrote the formula from what {actor.name} said it should be"
+        if by_gaia
+        else f"written by hand by {actor.name}"
+    )
     row: Row = {
         "kpi_id": kid,
         "name": name,
@@ -206,7 +212,7 @@ def _by_hand(
         "certified_at": None,
         "status": Status.PROPOSED.value,
         "confidence": 1.0,
-        "evidence_json": items.dumps([f"written by hand by {actor.name}", *([why] if why else [])]),
+        "evidence_json": items.dumps([wrote, *([why] if why else [])]),
         "rationale": None,
         "proposed_by": f"user:{actor.name}",
         "proposed_at": items.now(),
@@ -373,7 +379,7 @@ def certify(
         )
         if rv.on_approved:
             rv.on_approved("kpi", new)
-        out.append(items.get_current(g.store, "kpi", kid) or new)
+        out.append(_as_published(g, rv, new))
     return out
 
 
@@ -487,7 +493,15 @@ def fix_kpi(
     )
     if rv.on_approved:
         rv.on_approved("kpi", new)
-    return items.get_current(g.store, "kpi", kpi) or new
+    return _as_published(g, rv, new)
+
+
+def _as_published(g: Gaia, rv: ReviewService, new: Row) -> Row:
+    """The KPI after its approval, with how publishing went where that is done on the spot. In the app on
+    Databricks a job publishes it later, so there is nothing newer to read."""
+    if getattr(rv.on_approved, "aside", False):
+        return new
+    return items.get_current(g.store, "kpi", str(new["kpi_id"])) or new
 
 
 def read_corrected(g: Gaia, rv: ReviewService, asset: str, on: bool, actor: Actor) -> list[Row]:
@@ -580,6 +594,7 @@ def define_kpi(
     expression_sql: str,
     definition: str,
     dimensions: list[Any] | None = None,
+    by_gaia: bool = False,
 ) -> Row:
     """A KPI written by hand, not found by Gaia. It waits for the table's business owner; its author can't
     certify it (D-135)."""
@@ -605,5 +620,14 @@ def define_kpi(
         raise ValueError(why)
     dims = clean_dimensions(g, source_asset, list(dimensions or []))
     return _by_hand(
-        g, actor, current, kid=kid, name=name, asset=source_asset, sql=sql, dims=dims, definition=definition
+        g,
+        actor,
+        current,
+        kid=kid,
+        name=name,
+        asset=source_asset,
+        sql=sql,
+        dims=dims,
+        definition=definition,
+        by_gaia=by_gaia,
     )

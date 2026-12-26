@@ -144,11 +144,45 @@ def test_the_first_step_comes_with_a_recommendation(g) -> None:
     g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "", []
     g.cfg.privacy.data_viewer_group = ""
     ours = m.suggest_protection()
-    assert ours == {"schema": "gaia_demo.governance", "exists": False, "groups": ours["groups"]}
-    assert ours["groups"] and all("@" not in x for x in ours["groups"])  # groups only, never one person
+    assert ours == {"schema": "gaia_demo.governance", "exists": False, "groups": ours["groups"], "unseen": []}
+    assert ours["groups"] and all("@" not in x for x in ours["groups"])  # a group comes before people
     assert g.cfg.governance.policy_schema == "" and not g.cfg.governance.clear_groups
     g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "gaia_demo.crm", ["member-care"]
-    assert m.suggest_protection() == {"schema": "", "exists": True, "groups": []}
+    assert m.suggest_protection() == {"schema": "", "exists": True, "groups": [], "unseen": []}
+
+
+def test_a_group_no_mask_can_see_is_replaced_by_its_people(g, monkeypatch) -> None:
+    """D-272: Databricks' own admins group exists only in the workspace, so a mask hid values from the admin too."""
+    from types import SimpleNamespace as N
+
+    kinds = {"admins": "WorkspaceGroup", "local-team": "WorkspaceGroup", "hr": "Group"}
+    person = N(display="Ana Example", value="7", ref="Users/7")
+
+    def groups(filter: str, attributes: str) -> list[N]:
+        name = filter.split('"')[1]
+        return (
+            [N(display_name=name, meta=N(resource_type=kinds[name]), members=[person])]
+            if name in kinds
+            else []
+        )
+
+    monkeypatch.setitem(
+        g.extras,
+        "workspace",
+        N(groups=N(list=groups), users=N(get=lambda i: N(user_name="Ana@X.example"))),
+    )
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    assert m.only_in_this_workspace(["local-team", "hr", "ana@x.example"]) == ["local-team"]
+    for r in g.store.select("gaia_roles", {"role": ["security", "admin"]}):
+        g.store.delete("gaia_roles", {"principal": r["principal"], "role": r["role"]})
+    g.store.insert("gaia_roles", [{"principal": "local-team", "role": "admin", "scope_pattern": "*"}])
+    g.cfg.governance.clear_groups = ["local-team"]
+    ours = m.suggest_protection()
+    assert ours["unseen"] == ["local-team"] and ours["groups"] == ["ana@x.example"]
+    m2 = AppModel(g, Actor(name="ana@x.example", groups=["local-team"]))
+    with pytest.raises(ValueError, match="only in this workspace"):
+        g.cfg.governance.clear_groups = []
+        m2.save_settings("governance", {"clear_groups": ["local-team"]}, "try")
 
 
 def test_two_people_when_the_company_asks_for_it(g) -> None:
@@ -378,3 +412,111 @@ def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
         assert "cannot be resolved" in said and "stacktrace" not in said
     finally:
         screens._gaia.clear()
+
+
+# --- a decision while the job works, and what is worth a mask (Dec 25) -------------------------------------
+def _asked(g):
+    """A request made in the app, which the job still has to check."""
+    g.cfg.adapter = "databricks"
+    return AppModel(g, ENGINEER).propose_control(
+        "mask", CUST, {"column": "C_EML", "strategy": "redact"}, "why"
+    )
+
+
+def test_a_mask_turned_down_while_the_job_checks_it_stays_turned_down(g, monkeypatch) -> None:
+    cid = _asked(g)["control_id"]
+    placed = gov.placed
+
+    def slow(*a, **k):
+        out = placed(*a, **k)
+        AppModel(g, SEC).reject("gov_control", cid, "not needed")  # while the job reads the table
+        return out
+
+    monkeypatch.setattr(gov, "placed", slow)
+    job_apply(g)
+    r = items.get_current(g.store, "gov_control", cid)
+    assert (r["status"], r["reviewer"], r["review_note"]) == ("rejected", SEC.name, "not needed")
+    log = g.store.select("gaia_audit_log", {"entity_id": cid}, order_by="event_at")
+    assert "status:rejected" in [x["action"] for x in log]
+
+
+def test_a_click_that_reached_nothing_says_so_and_the_next_change_waits(g) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+
+        from gaia.ui import screens as ui
+        from gaia.ui.workbench import access_review
+
+        ui._run().clear()
+        access_review(st.session_state["the_model"], "k")
+
+    job_scan(g)
+    from gaia.ui import screens
+
+    m = AppModel(g, SEC)
+    at = AppTest.from_function(page, default_timeout=180)
+    at.session_state["the_model"] = m
+    at.session_state["k_pressed"] = ("gone", "Mask STATE")
+    old, screens._model = screens._model, lambda: m
+    try:
+        at.run()
+        assert not at.exception, at.exception
+        assert "Nothing was saved for Mask STATE" in at.warning[0].value
+        ok = next(b for b in at.button if b.label == "Approve and apply")
+        ok.click().run()
+        assert not at.exception, at.exception
+        # the next one isn't under the pointer
+        assert not any(b.label == "Approve and apply" for b in at.button)
+        next(b for b in at.button if b.label == "Go to the next one").click().run()
+        assert any(b.label == "Approve and apply" for b in at.button)
+        assert any(
+            "gaia_demo.policies" in x.value and "Don't delete that schema" in x.value for x in at.markdown
+        )
+    finally:
+        screens._model = old
+
+
+def test_ids_that_join_tables_get_a_code_and_names_say_when_gaia_is_unsure(g) -> None:
+    job_scan(g)
+    how = {
+        c: json.loads(_row(g, "mask", c)["params_json"])["strategy"] for c in ("MBR_ID", "CUST_NO", "FST_NM")
+    }
+    assert how == {"MBR_ID": "hash", "CUST_NO": "hash", "FST_NM": "redact"}
+    unsure = _row(g, "mask", "CUST_NM", "gaia_demo.erp.cust")
+    assert unsure["confidence"] == gov.UNSURE and "isn't sure" in unsure["evidence_json"]
+    assert "isn't sure" not in _row(g, "mask", "FST_NM")["evidence_json"]
+
+
+def _look(g, columns: dict[str, str], current=None):
+    st = gov.TableState(asset_id="shop.ops.things", columns=columns)
+    stats = gov.ScanStats()
+    current = {} if current is None else current
+    gov._scan_table(g, st, gov.Sensitivity(g, describe=False), current, {}, stats, {})
+    drafted = {
+        r["column_name"]: r
+        for r in g.store.select(
+            gov.TABLE, {"asset_id": st.asset_id, "is_current": True, "status": "proposed"}
+        )
+    }
+    return drafted, stats, current
+
+
+def test_a_place_or_a_vehicle_is_masked_only_when_it_may_be_somebodys(g) -> None:
+    place = {"site_id": "string", "city": "string", "latitude": "double", "vin": "string"}
+    drafted, stats, _ = _look(g, place)
+    assert not drafted and sum(stats.skipped.values()) == 3
+    # beside a person's own details it is somebody's
+    drafted, _, current = _look(g, {**place, "first_name": "string", "birth_date": "date"})
+    assert {"city", "latitude", "vin", "first_name", "birth_date"} <= set(drafted)
+    assert "isn't sure" not in drafted["city"]["evidence_json"]
+    # beside an email address it might be: suggested, and Gaia says why it is unsure
+    drafted, _, current = _look(g, {**place, "email": "string"}, current)
+    assert (
+        drafted["city"]["confidence"] == gov.UNSURE
+        and "This table also has email" in drafted["city"]["evidence_json"]
+    )
+    # and what nothing speaks for any more is taken back
+    drafted, _, _ = _look(g, place, current)
+    assert not drafted

@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from gaia.services.mapping.copies import is_copies
 from gaia.services.review import asks_if_personal
 
 e = html.escape
@@ -22,6 +23,11 @@ WRITTEN = (
     "table_description",
 )  # the answer goes into the draft's own text
 
+SOURCE_NO = (  # what release._refused does: only a rejected source the code still has stops a release
+    "A pipeline whose code still loads it this way can't be released until you reopen this, or change it and "
+    "draft the pipeline again. While this is only waiting, a release isn't stopped."
+)
+
 
 @dataclass(frozen=True)
 class Ask:
@@ -29,6 +35,8 @@ class Ask:
     why: str  # what it is for, or what is wrong today
     approve: str  # what happens after Approve
     reject: str  # what happens after Reject
+    yes: str = "Approve"  # what the two buttons say
+    no: str = "Reject"
 
 
 def _short(asset: Any) -> str:
@@ -73,7 +81,8 @@ def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | N
     ("What do these codes stand for?") is what the person answers. One Gaia made up from its other guess ("Should
     this be called A or B?") has no yes or no, so it explains the draft's own question instead."""
     ask = _ask(item_type, r)
-    if ask is None or not question:
+    # "Where does it come from?" was asked before the grouping filled it
+    if ask is None or not question or r.get("grouping_sql"):
         return ask
     if not str(r.get("question_for_owner") or "").strip():
         return Ask(ask.question, f"Gaia isn't sure. {question}", ask.approve, ask.reject)
@@ -153,6 +162,15 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The code Gaia writes joins the two tables this way. Nothing is built until the code is approved.",
             "Gaia doesn't use this join. If the new table needs both tables, its code waits for another join.",
         )
+    if t == "mapping" and (sql := str(r.get("grouping_sql") or "")):
+        return Ask(
+            f"Should {column} in {target} be {'this count' if sql.upper().startswith('COUNT(') else 'worked out like this'}: {sql}?",
+            "No source column holds it, so Gaia fills it when it groups the rows. If it should count something "
+            "else, use Edit and approve and change the SQL.",
+            f"{column} is filled with this SQL.",
+            f"The grouping still fills {column}, so the column isn't lost. To fill it another way, use Edit and "
+            "approve.",
+        )
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
             f"Gaia found nothing that fills {column} in {target}. Should it stay empty?",
@@ -175,6 +193,17 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             f"{target} takes its rows from this table, so everyone has to read a row the same way.",
             f"This table's rows go into {target}.",
             f"When {target} combines several systems, this system's rows are left out.",
+        )
+    if t == "map_filter" and is_copies(dict(r)):
+        n = int(r.get("rows_removed") or 0)
+        return Ask(
+            f"{_short(r.get('asset_id'))} holds {n:,} exact cop{'y' if n == 1 else 'ies'} of rows. Should {target} "
+            "leave them out?",
+            "Each copy is counted again when Gaia adds the rows up. Gaia recommends leaving them out.",
+            "The new table counts one of each row. The source table keeps them all.",
+            "The new table counts every row, the copies too, and its checks say so.",
+            "Leave the copies out",
+            "Count every row",
         )
     if t == "map_filter":
         return Ask(
@@ -258,12 +287,19 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The schedule is agreed. Nothing runs until the pipeline's code is approved and released.",
             "The pipeline can't be released until its schedule is agreed.",
         )
+    if t == "pipeline_source" and r.get("ingestion_path") == "unity_catalog":
+        return Ask(
+            f"Should the pipeline read {_short(r.get('asset_id'))} where it is?",
+            "The table is already in your catalog, so nothing has to be loaded first.",
+            "The pipeline reads it directly.",
+            SOURCE_NO,
+        )
     if t == "pipeline_source":
         return Ask(
             f"Is this the right way to load {_short(r.get('asset_id'))}?",
             "The pipeline needs a way to bring in new rows from each source.",
             "This way of loading is agreed.",
-            "The pipeline can't be released until this is settled.",
+            SOURCE_NO,
         )
     if t == "pipeline_expectation":
         return Ask(
@@ -291,7 +327,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         return Ask(
             f"Is this the right way to load {name or 'this system'} into Databricks?",
             "Its tables have to be in Databricks before Gaia can read them.",
-            "A second engineer can have Gaia create the load, unless your data team brings the system in.",
+            str(r.get("after_approve") or "Next, Gaia can create the load once the steps below are done."),
             "Nothing is created.",
         )
     if t == "gov_control":
@@ -378,6 +414,6 @@ def outcome(ask: Ask) -> str:
     """What each button does, beside the buttons."""
     return (
         '<div class="gaia-ask-then">'
-        f"<div><b>Approve</b><span>{e(ask.approve)}</span></div>"
-        f"<div><b>Reject</b><span>{e(ask.reject)}</span></div></div>"
+        f"<div><b>{e(ask.yes)}</b><span>{e(ask.approve)}</span></div>"
+        f"<div><b>{e(ask.no)}</b><span>{e(ask.reject)}</span></div></div>"
     )

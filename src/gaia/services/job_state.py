@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -39,6 +39,8 @@ PART_OF = {
     "gaia-core-profile": ("gaia-core-discover",),
     "gaia-dq-monitor": ("gaia-dq-run",),
 }
+# Jobs whose platform run goes on with another job's step: their own record ends before the run does.
+MORE_STEPS = ("gaia-core-discover", "gaia-core-profile", "gaia-dq-run")
 NARROWS = ("asset", "project", "pipeline")  # parameters that make a run cover less than everything
 NEVER_BEGAN = "It was asked for, but it never started. Start it again, or look at the job in Databricks."
 STOPPED = "The run stopped before it could say how it went."
@@ -85,6 +87,7 @@ class _Board:
         self.read_at = -1e9
         self.asked: list[_Asked] = []
         self.ids: dict[str, tuple[float, int | None]] = {}
+        self.took: dict[bool, tuple[float, list[tuple[str, bool, float]]]] = {}
 
 
 _MAKING = threading.Lock()
@@ -187,11 +190,32 @@ def forget(g: Gaia) -> None:
         b.read_at = -1e9
 
 
-def _going(g: Gaia, job: str, params: Mapping[str, Any] | None, *, fresh: bool = False) -> JobState | None:
-    """The run in the way, from the platform: one that runs before one that waits."""
+def ended_ids(rows: Iterable[Mapping[str, Any] | None]) -> set[str]:
+    """The platform's ids of runs whose last step Gaia has recorded as ended. The platform goes on listing such a
+    run as active for a while, and a page then said that a finished job was running."""
+    return {
+        str(r["platform_run_id"])
+        for r in rows
+        if r
+        and r.get("platform_run_id")
+        and str(r["job"]) not in MORE_STEPS
+        and str(r.get("status") or "").lower() in ("succeeded", "failed", "cancelled")
+    }
+
+
+def _going(
+    g: Gaia,
+    job: str,
+    params: Mapping[str, Any] | None,
+    *,
+    fresh: bool = False,
+    over: Collection[str] = (),
+) -> JobState | None:
+    """The run in the way, from the platform: one that runs before one that waits. ``over``: see ``ended_ids``."""
     found = [
         r
         for r in active(g, fresh=fresh) or []
+        if str(r["run_id"]) not in over
         if (r["job"] == job and _meets(job, r.get("params"), params)) or r["job"] in PART_OF.get(job, ())
     ]
     if not found:
@@ -273,10 +297,48 @@ def _recorded(g: Gaia, job: str, params: Mapping[str, Any] | None) -> dict[str, 
     )
 
 
+USUAL_RUNS = 5  # the last runs that worked, which say how long the next one takes
+USUAL_LOOK = 300
+USUAL_KEPT = 600.0  # seconds what past runs took is kept
+
+
+def usual(g: Gaia, job: str, jobs: list[str], params: Mapping[str, Any] | None = None) -> float | None:
+    """Seconds this job usually takes: the middle one of its last runs that worked and covered as much. None when
+    there is none to go by. ``jobs``: every job there is, as one read serves them all."""
+    b = board(g)
+    # the publish sweep runs so often that it would crowd out the others
+    sweep = job == "gaia-core-publish"
+    at, runs = b.took.get(sweep, (-1e9, []))
+    if time.monotonic() - at > USUAL_KEPT:
+        try:
+            rows = g.store.select(
+                "gaia_runs",
+                {
+                    "status": "succeeded",
+                    "job": job if sweep else [j for j in jobs if j != "gaia-core-publish"],
+                },
+                order_by="started_at DESC",
+                limit=USUAL_RUNS if sweep else USUAL_LOOK,
+            )
+        except Exception:  # how long it takes is only a help
+            rows = []
+        runs = []
+        for r in rows:
+            began, ended = when(r.get("started_at")), when(r.get("ended_at"))
+            if began and ended and ended >= began:
+                part = _params(items.loads(r.get("parameters_json"), {}))
+                runs.append((str(r["job"]), bool(part), (ended - began).total_seconds()))
+        b.took[sweep] = (time.monotonic(), runs)
+    narrow = bool(_params(params))
+    took = sorted([s for j, p, s in runs if j == job and p == narrow][:USUAL_RUNS])
+    return took[len(took) // 2] if took else None
+
+
 def states(g: Gaia, jobs: list[str]) -> dict[str, JobState]:
     """``state`` of many jobs."""
     rows = last_rows(g, jobs)
-    return {j: state(g, j, last=(rows.get(j),)) for j in jobs}
+    over = ended_ids(rows.values())
+    return {j: state(g, j, last=(rows.get(j),), over=over) for j in jobs}
 
 
 def state(
@@ -286,12 +348,16 @@ def state(
     *,
     fresh: bool = False,
     last: tuple[dict[str, Any] | None] | None = None,
+    over: Collection[str] = (),
 ) -> JobState:
     """Where the job stands now, for everything or for one project or pipeline. ``last``: GAIA's newest record
     of it, when the caller has read that already."""
-    if (going := _going(g, job, params, fresh=fresh)) is not None:
+    going = _going(g, job, params, fresh=fresh, over=over)
+    if going is not None and (last is not None or job in MORE_STEPS or going.through):
         return going
     row = last[0] if last is not None else _recorded(g, job, params)
+    if going is not None and (going := _going(g, job, params, over=ended_ids([row]))) is not None:
+        return going
     began = when(row.get("started_at")) if row else None
     if (here := _started_here(g, job, params, began)) is not None:
         return here

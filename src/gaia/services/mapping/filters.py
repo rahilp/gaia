@@ -20,6 +20,7 @@ from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
+from gaia.services.mapping import copies
 from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import ExprError, main_table, qualify_expr
@@ -85,7 +86,9 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                         "rows_matching": n,
                         "test_rows": TEST_ROWS.format(col=_q(col)),
                         "example": prompt_value(  # stored as evidence and sent to the model (D-119)
-                            None if hit["example"] is None else str(hit["example"]),
+                            None
+                            if hit["example"] is None or sens.verdict(aid, col).secret
+                            else str(hit["example"]),
                             sensitive_column=sens.verdict(aid, col).sensitive,
                             privacy=g.cfg.privacy,
                         ),
@@ -151,11 +154,12 @@ def _only_test_rows(
 
 
 def current(g: Gaia, project: Project, *, approved_only: bool = False) -> list[dict[str, Any]]:
+    """The filters that have a condition. Leaving exact copies out has none (``copies``)."""
     rows = g.store.select(
         "gaia_map_filters", {"project_id": project.project_id, "is_current": True}, order_by="filter_id"
     )
     keep = APPROVED if approved_only else APPROVED | {Status.PROPOSED.value, Status.NEEDS_OWNER.value}
-    return [r for r in rows if r["status"] in keep]
+    return [r for r in rows if r["status"] in keep and not copies.is_copies(r)]
 
 
 @ai_lineage.scoped
@@ -255,15 +259,16 @@ def propose_filters(
         if cur is not None and cur["status"] in APPROVED:
             out.append(cur)
             continue
-        items.add_version(
-            g.store,
-            "map_filter",
-            cur,
-            row,
-            actor=str(row["proposed_by"]),
-            actor_type=ActorType.AI,
-            action="propose:filter",
-        )
+        with items.decision_stands(f"row filter {row['filter_id']}"):
+            items.add_version(
+                g.store,
+                "map_filter",
+                cur,
+                row,
+                actor=str(row["proposed_by"]),
+                actor_type=ActorType.AI,
+                action="propose:filter",
+            )
         out.append(row)
     return out
 

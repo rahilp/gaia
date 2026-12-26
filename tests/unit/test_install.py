@@ -12,9 +12,10 @@ import pytest
 import yaml
 
 from conftest import ROOT
+from gaia import __version__
 from gaia.domain import load_config
 from gaia.install import MODULES
-from gaia.install.answers import AnswersError, InstallAnswers, bundle_vars, render_config, validate
+from gaia.install.answers import AnswersError, bundle_vars, render_config, validate
 from gaia.install.main import Paths, main
 from gaia.install.runner import Databricks, ForbiddenCommand, Result, SubprocessRunner, scrub
 
@@ -798,7 +799,9 @@ def test_report_contents_and_no_secrets(
     assert URL in report and AP in report and "run 101" in report
     for g in st["grant_files"]:
         assert g["path"] in report and g["sha256"] in report
-    assert "gaia: 0.1.0" in report and "databricks_cli: 1.32.0" in report and "git: abc1234" in report
+    assert (
+        f"gaia: {__version__}" in report and "databricks_cli: 1.32.0" in report and "git: abc1234" in report
+    )
     assert "| scope.include | sales.* |" in report and "| admin_group | data-platform-admins |" in report
     assert "Test connection" in report and "make upgrade" in report
     assert token not in report and "dapi" not in report and token not in out
@@ -810,10 +813,13 @@ def test_report_contents_and_no_secrets(
 
 def test_example_answers_file_is_valid() -> None:
     raw = yaml.safe_load((ROOT / "platforms/databricks/config/install.example.yaml").read_text())
-    a = InstallAnswers.model_validate(raw)
-    assert a.target == "customer" and a.modules == [] and a.secret_scope == "gaia"
+    with pytest.raises(AnswersError, match="still the example"):  # not a service principal anybody has
+        validate(raw)
+    raw["jobs"]["service_principal"] = SP
+    a = validate(raw)
+    assert a.target == "customer_sp" and a.modules == [] and a.secret_scope == "gaia"
     assert not a.models_approved  # an admin approves in the app (D-157)
-    assert a.missing() == []  # the three required lines are all an install needs
+    assert a.missing() == []  # the required and recommended lines are all an install needs
 
 
 def test_minimal_answers_leave_the_rest_to_the_app(env: dict[str, Any]) -> None:

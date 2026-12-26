@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import html
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -108,6 +108,36 @@ def sentence(m: AppModel, s: JobState) -> str:
     return out
 
 
+def lasts(seconds: float) -> str:
+    """ "less than a minute", "about 5 minutes", "about 2 hours"."""
+    if seconds < 50:
+        return "less than a minute"
+    minutes = max(1, round(seconds / 60))
+    if minutes < 90:
+        return f"about {minutes} minute{'' if minutes == 1 else 's'}"
+    return f"about {round(minutes / 60)} hours"
+
+
+def how_long(m: AppModel, s: JobState, params: Params = None, now: datetime | None = None) -> str:
+    """How long the job usually takes and, while it runs, when it is probably done. "" when nothing says so."""
+    job = s.through or s.job
+    if params is None and s.busy:  # what the run going now covers decides which runs it is like
+        params = next((r.get("params") for r in m.active_jobs() or [] if r["job"] == job), None)
+    took = m.usual_run(job, params)
+    if took is None:
+        return "No run like this has finished yet, so Gaia can't say how long it takes." if s.busy else ""
+    if not s.busy:
+        return f"Usually takes {lasts(took)}."
+    if s.state == QUEUED:
+        return f"Once it starts, it usually takes {lasts(took)}."
+    if s.at is None:
+        return f"It usually takes {lasts(took)}."
+    done, t = s.at + timedelta(seconds=took), now or datetime.now(UTC)
+    if done <= t:
+        return f"It usually takes {lasts(took)}. This run is taking longer, which happens when there is more to do."
+    return f"It usually takes {lasts(took)}, so it should be done around {done.astimezone(zone()):%H:%M}."
+
+
 def why_off(s: JobState) -> str:
     """Why the button can't be pressed."""
     if s.through:
@@ -129,12 +159,13 @@ def line(m: AppModel, job: str, where: Any = None, params: Params = None) -> Job
     return s
 
 
-def busy_note(s: JobState) -> None:
-    """Under the button while the job is queued or running: why it is off, and that the page may be left."""
+def busy_note(s: JobState, params: Params = None) -> None:
+    """Under the button while the job is queued or running: why it is off, how long it takes, and that the page may
+    be left."""
     if s.busy:
         st.markdown(
-            f'<div class="gaia-meta"><span class="cc-spin"></span> {e(why_off(s))} You can leave this page. Gaia '
-            "keeps going.</div>",
+            f'<div class="gaia-meta"><span class="cc-spin"></span> {e(why_off(s))} {e(how_long(ui._model(), s, params))} '
+            "You can leave this page. Gaia keeps going.</div>",
             unsafe_allow_html=True,
         )
 

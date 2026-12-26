@@ -14,7 +14,7 @@ from gaia.services.mapping.checkwords import NAMES as CHECK_NAMES
 from gaia.services.mapping.checkwords import why as why_failed
 from gaia.services.semantics.brief import version_name, without_ids
 from gaia.services.semantics.words import version_words
-from gaia.ui import asks, desk, job_status, need, redraw
+from gaia.ui import asks, desk, job_status, leaving, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
@@ -628,6 +628,7 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         return
     w = m.mapping_workbench(pid)
     waiting = [r for r in [*w["mappings"], *w["joins"]] if r["status"] in WAITING]
+    held = len(waiting) + m.mapping_choices_waiting(pid)
     fixes = m.code_fixes(pid)
     if fixes:
         n = len(fixes)
@@ -638,7 +639,7 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         )
         ids = {str(r["mapping_id"]) for r in fixes}
         ui._review_list(m, ["mapping"], "wiz_codefix", keep=lambda r: str(r["item_id"]) in ids)
-    elif n := len(waiting) + m.mapping_choices_waiting(pid):
+    elif n := held:
         what = "mapping" if len(waiting) == n else "choice about this table"
         many = "mappings" if len(waiting) == n else "choices about this table"
         bar = strip(
@@ -671,8 +672,9 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
     with right, st.container(key="panel_side"):
         title("Checks of the code before your change" if old else "Checks before anyone builds it")
         lines((label, _checked(checks.get(k))) for k, label in CHECKS if k in (checks if art else ALWAYS))
+        going = job_status.state(m, "gaia-map-codegen", {"project": pid}).busy
         failed = [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]
-        if failed:
+        if failed and not going:  # a new try is on its way: the last one's reason would read as its result
             st.markdown(
                 '<div class="gaia-why-failed"><b>Why it failed</b><br>'
                 + "<br>".join(e(x) for x in failed if x)
@@ -693,6 +695,8 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
                     params=params,
                     type="primary",
                     width="stretch",
+                    disabled=held > 0,
+                    help="Decide what waits first." if held else None,
                 )
                 and (run := ui._guard(m.generate_code, pid)) is not None
             ):
@@ -702,8 +706,15 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
             job_status.went_wrong(m, now)
             job_status.watch(m, {job: params})
             why = (m.last_stats("gaia-map-codegen").get("waiting") or {}).get(str(m.project(pid)["name"]))
-            if why and not art and not waiting:
-                for x in why:
+            if why and not now.busy and (old or not art) and not waiting:
+                fix = m.grouping_fix(pid) if any("aggregation:" in str(x) for x in why) else None
+                if fix is not None:
+                    leaving.regroup_words(fix)
+                    if st.button(
+                        "Change the grouping", key="map_regroup", type="primary", width="stretch"
+                    ) and (ui._guard(m.fix_grouping, pid) is not None):
+                        ui._done("The grouping is changed. Gaia writes the code again.")
+                for x in why if fix is None else []:
                     meta(e(str(x)))
         meta("Checks only read your data. No table is created.")
 
@@ -752,14 +763,24 @@ def _code(m: AppModel, art: dict[str, Any], pid: str, where: Any = None) -> None
     st.code(code, language="python", height=460)
 
 
-def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
-    """The source's numbers beside the new table's. ``reconciliation`` adds up each amount by month."""
+def _compared(checks: dict[str, Any], grouped: bool = False) -> list[tuple[str, str, str, str]]:
+    """The source's numbers beside the new table's. ``reconciliation`` adds up each amount by month. ``grouped``:
+    several source rows become one, so the row counts are of the groups."""
     out = []
     rows = checks.get("row_count") or {}
     if rows.get("driving_rows") is not None:
         a, b = int(rows["driving_rows"]), int(rows.get("target_rows") or 0)
         word = "Same" if a == b else f"{abs(a - b):,} {'fewer' if b < a else 'more'}"
-        out.append(("Rows", f"{a:,}", f"{b:,}", chip(word, "hi" if rows.get("ok") else "lo")))
+        if rows.get("source_rows") is not None:
+            out.append(("Rows before grouping", f"{int(rows['source_rows']):,}", "", ""))
+        out.append(
+            (
+                "Rows after grouping" if grouped or rows.get("source_rows") is not None else "Rows",
+                f"{a:,}",
+                f"{b:,}",
+                chip(word, "hi" if rows.get("ok") else "lo"),
+            )
+        )
         if left_out := int(rows.get("left_out_by_joins") or 0):
             # an inner join someone approved leaves out the rows without a match: meant, so not a difference
             by = " and ".join(str(x) for x in rows.get("left_out_by") or []) or "an approved join"
@@ -771,6 +792,7 @@ def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
                     chip("As approved", "hi"),
                 )
             )
+    out += _copies_compared(checks)
     rec = checks.get("reconciliation") or {}
     if k := rec.get("distinct_keys"):
         a, b = int(k["source"]), int(k["target"])
@@ -789,10 +811,91 @@ def _compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
     return out
 
 
+def _copies_compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+    """Exact copies in the source: whether the new table counts them, and each total without them."""
+    out = []
+    for t in (checks.get("copies") or {}).get("tables") or []:
+        name, n, gone = str(t["asset"]).split(".")[-1], int(t["copies"]), bool(t["left_out"])
+        said = chip("Left out, as decided", "hi") if gone else chip("Counted, as decided", "mid")
+        out.append((f"Exact copies of rows in {e(name)}", f"{n:,} of {int(t['rows']):,}", "", said))
+        for a in t.get("amounts") or []:
+            more = float(a["with_copies"]) - float(a["without_copies"])
+            if round(more, 2):
+                now = "" if gone else f"{a['with_copies']:,.2f}"
+                word = f"The copies {'would add' if gone else 'add'} {more:,.2f}"
+                out.append(
+                    (
+                        f"{_total_name(str(a['column']))} without the copies",
+                        f"{a['without_copies']:,.2f}",
+                        now,
+                        chip(word, "hi" if gone else "mid"),
+                    )
+                )
+    return out
+
+
 def _total_name(col: str) -> str:
     """ "Total discount amount" for ``discount_amount``, and for ``total_discount_amount``."""
     words = col.replace("_", " ")
-    return words.capitalize() if words.lower().startswith("total ") else f"Total {words}"
+    said = words.lower().startswith("total ") or words.lower().endswith(" total")
+    return words.capitalize() if said else f"Total {words}"
+
+
+MANY_BLANKS = 0.2  # of a column's rows: worth a look before anyone builds the table
+
+
+def _blanks(rep: dict[str, Any], least: float = 0.0) -> list[tuple[str, float]]:
+    """The columns of the new table with rows that have no value, and the share of them; most first."""
+    rates = rep.get("column_null_rates") or {}
+    got = [(str(c), float(x)) for c, x in rates.items() if float(x) > 0 and float(x) >= least]
+    return sorted(got, key=lambda x: -x[1])
+
+
+def blanks_first(rep: dict[str, Any]) -> str:
+    """Said before anyone approves: "total_refund_amount is blank in 44% of rows". A blank total often means none,
+    and the table would leave each reader to guess."""
+    many = _blanks(rep, MANY_BLANKS)
+    if not many:
+        return ""
+    said = [f"<b>{e(c)}</b> {'in every row' if x >= 1 else f'in {x:.0%} of rows'}" for c, x in many[:4]]
+    more = f", and {len(many) - 4} more" if len(many) > 4 else ""
+    return (
+        f"The new table has blanks: {', '.join(said)}{more}. Gaia recommends checking that a blank is right "
+        "there. If it should be 0 or another value, change the mapping first, for example with COALESCE."
+    )
+
+
+def code_report(rep: dict[str, Any], entity: str = "") -> None:
+    """What Gaia found when it tried the code, for reading: the checks, the numbers, blanks and rows left out."""
+    checks = rep.get("checks") or {}
+    ui._part("Checks")
+    lines((label, _checked(checks[k])) for k, label in CHECKS if k in checks)
+    for said in [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]:
+        if said:
+            meta(e(said))
+    if rows := _compared(checks):
+        ui._part("The source beside the new table")
+        st.markdown(
+            table(["What is compared", "Source", "New table", "Result"], rows, right=(1, 2)),
+            unsafe_allow_html=True,
+        )
+        if said := _sampled(checks):
+            meta(e(said))
+    if out := [x for x in rep.get("left_out") or [] if x.get("rows")]:
+        ui._part("Rows left out")
+        lines((str(x["why"]), f"{int(x['rows']):,} rows" if x["rows"] != 1 else "1 row") for x in out)
+    if rep.get("column_null_rates") is not None:
+        ui._part("Blanks")
+        lines((c, "Blank in every row" if x >= 1 else f"{x:.1%} of rows") for c, x in _blanks(rep))
+        if not _blanks(rep):
+            meta("Every column has a value in every row.")
+    if rep.get("warnings"):
+        ui._part("Good to know")
+        for x in rep["warnings"]:
+            meta(e(str(x)))
+    if rep.get("select_sql"):
+        with st.expander("The SQL Gaia tried"):
+            st.code(str(rep["select_sql"]), language="sql", wrap_lines=True)
 
 
 def _sampled(checks: dict[str, Any]) -> str:
@@ -809,7 +912,8 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
     if not pid:
         none_yet("build", "No project yet", "Describe the table you need first.")
         return
-    art = next(iter(m.mapping_workbench(pid)["artifacts"]), None)
+    w = m.mapping_workbench(pid)
+    art = next(iter(w["artifacts"]), None)
     if not art:
         with st.container(key="panel_nobuild"):
             title("Nothing to build yet")
@@ -825,11 +929,13 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
         _old_code(m, pid)
     if ask := (rep.get("repair") or {}).get("question"):
         strip("build_ask", f"Gaia couldn't fix the failed check by itself. {e(str(ask))}")
+    if not old and str(art["status"]) in WAITING and (blank := blanks_first(rep)):
+        strip("build_blanks", blank)
     left, right = st.columns([2, 1], gap="medium")
     with left:
         with st.container(key="panel_rows_compare"):
-            panel_head("compare", "Old numbers against new")
-            rows = _compared(checks)
+            panel_head("compare", "The source beside the new table")
+            rows = _compared(checks, bool(w.get("grouping")))
             if rows:
                 st.markdown(
                     table(["What is compared", "Source", "New table", "Result"], rows, right=(1, 2)),
@@ -853,7 +959,8 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
             st.error(ui._err(str(err)))
         amounts = (checks.get("reconciliation") or {}).get("amounts")
         if amounts:
-            with st.expander("Totals by month"):
+            monthly = any(str(r.get("period")) != "all" for r in amounts)
+            with st.expander("Totals by month" if monthly else "Totals side by side"):
                 ui._reconciliation(rep)
         with st.expander("Read the code"):
             _code(m, art, pid)
@@ -957,11 +1064,11 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
             "What Gaia has found",
             [
                 ("Queries read by the last run", did.get("statements")),
-                ("KPIs found", len(found)),
+                ("KPIs found in them", len(found)),
                 ("With more than one version", sum(len(loads(c["variants_json"], [])) > 1 for c in found)),
                 ("Waiting for a choice", len(lib["candidates"])),
                 (
-                    "Certified",
+                    "Certified, with the ones added by hand",
                     sum(k["status"] in ("approved", "published", "drifted") for k in lib["kpis"])
                     + len(lib.get("in_use") or []),
                 ),
@@ -980,6 +1087,9 @@ def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
             "Nothing is waiting for you here",
             "New KPIs Gaia finds show here with the ways people calculate them.",
         )
+        if m.kpi_tables() and not m.read_only() and st.button("Add a KPI by hand", key="kpi_to_hand"):
+            ss["wizard_semantics"] = 2  # the library step
+            st.rerun()
     else:
         ids = [str(c["candidate_id"]) for c in todo]
         if ss.get("kpi_at") not in ids:
@@ -1265,20 +1375,25 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
         ],
         key=lambda k: str(k["name"]).lower(),
     )
+    gone = [k for k in lib["kpis"] if k["status"] in ("retired", "rejected")]
     left, right = st.columns([2, 1], gap="medium")
     with left:
         if any(k["status"] in WAITING for k in lib["kpis"]):
             ui._review_list(m, ["kpi"], "wiz_kpi")
+        else:  # the last one was just decided: its message and its Undo still belong here
+            ui._undo_strip(m, "wiz_kpi")
         with st.container(key="panel_rows_kpis"):
             head = panel_head("kpis", f"{len(live)} certified KPI{'' if len(live) == 1 else 's'}")
             find = _filter(head, "kpi_find") if len(live) > 1 else ""
             shown = [k for k in live if find in f"{k['name']} {k.get('business_definition') or ''}".lower()]
             if not live:
                 nothing(
-                    "kpis", "No certified KPIs yet. Pick a version in the step before, or add one by hand."
+                    "kpis", "No certified KPIs yet. Pick a version in the step before, or add one yourself."
                 )
             elif not shown:
-                nothing("kpis", "No KPI matches.")
+                old = sum(find in str(k["name"]).lower() for k in gone)
+                more = f" {old} under Retired or removed {'does' if old == 1 else 'do'}." if old else ""
+                nothing("kpis", f"No certified KPI matches.{more}")
             limit = int(ss.get("kpis_shown", 20))
             for k in shown[:limit]:
                 _kpi_row(m, k, lib["publishing"]["views"].get(str(k["source_asset"]), ""))
@@ -1287,7 +1402,6 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
                     if st.button(f"Show {len(shown) - limit} more", key="kpis_more", type="tertiary"):
                         ss["kpis_shown"] = limit + 20
                         st.rerun()
-        gone = [k for k in lib["kpis"] if k["status"] in ("retired", "rejected")]
         if gone:
             with st.expander(f"Retired or removed ({len(gone)})"):
                 for k in gone:
@@ -1344,8 +1458,13 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
         elif not m.read_only() and m.review.may(m.actor, k, "kpi", "approve"):
             with bar.popover("Edit"):
                 meta(
-                    "Saving makes a new version and publishes it again. If you change the calculation, "
-                    "someone else approves it first, and this one stays in use until then."
+                    "Saving makes a new version and publishes it again."
+                    + (
+                        ""
+                        if m.alone()
+                        else " If you change the calculation, someone else approves it first, and this one stays in "
+                        "use until then."
+                    )
                 )
                 ui._kpi_form(m, k, "edit", "Save changes")
             with bar.popover("Retire"):
@@ -1356,7 +1475,8 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
                     and ui._guard(m.retire_item, "kpi", kid, why) is not None
                 ):
                     ui._forget_undo()
-                    refresh()
+                    ui._run().clear()
+                    ui._done(f"{k['name']} is retired. You can reopen it under Retired or removed.")
         if agreed := _agreed(k):
             meta(agreed)
         st.code(str(k["expression_sql"]), language="sql", wrap_lines=True)
@@ -1364,7 +1484,7 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
         cols = m.kpi_columns(str(k["source_asset"])) if dims else {}
         split = ", ".join(cols.get(d, d).rsplit(" (", 1)[0] for d in dims)
         facts = [
-            f"Split by {e(split)}" if split else "",
+            f"Broken down by {e(split)}" if split else "",
             f"Owner {e(str(k['owner']))}" if k.get("owner") else "",
             f"Version {k['version']}",
             mono(view or ui._short(k["source_asset"])),
@@ -1385,7 +1505,7 @@ def _by_hand(m: AppModel) -> None:
         if k not in ss:
             ss[k] = v
     _new_kpi(m)
-    ss["nkpi_kept"] = {k: ss[k] for k in NEW_KPI if ss.get(k)}
+    ss["nkpi_kept"] = {} if ss.pop("nkpi_added", False) else {k: ss[k] for k in NEW_KPI if ss.get(k)}
 
 
 def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[str, Any]]:
@@ -1394,7 +1514,7 @@ def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[s
 
 def _new_kpi(m: AppModel) -> None:
     ss = st.session_state
-    title("Add a KPI by hand")
+    title("Add a KPI yourself")
     tables = m.kpi_tables()
     if not tables or m.read_only():
         text("An engineer or the table's owner adds one Gaia didn't find.")
@@ -1405,10 +1525,15 @@ def _new_kpi(m: AppModel) -> None:
         ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = named, table_, words_
         ss["nkpi_sql"], ss["nkpi_def"] = draft["expression_sql"], draft["definition"]
         ss["nkpi_dims"], ss["nkpi_open"] = draft["dimensions"], table_
+        ss["nkpi_guess"] = None
         ss["nkpi_value"] = (draft["expression_sql"], draft.get("value"))
 
     desk.take(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
+    described = " ".join(str(ss.get(k) or "") for k in ("nkpi_name", "nkpi_words")).strip()
+    fit: dict[str, Any] = {"tables": [], "missing": []}
+    fresh = False  # Gaia chose the table just now, so nobody has seen it yet
     if not any(ss.get(k) for k in ("nkpi_name", "nkpi_words", "nkpi_asset")):
+        ss.pop("nkpi_guess", None)
         ideas = m.suggest_kpis()
         if ideas:
             meta(
@@ -1417,42 +1542,69 @@ def _new_kpi(m: AppModel) -> None:
         for n, x in enumerate(ideas):
             if st.button(f"{x['name']} · {ui._short(x['asset'])}", key=f"nkpi_idea_{n}", type="tertiary"):
                 ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = x["name"], x["asset"], x["words"]
+                ss["nkpi_asked"] = (x["name"], x["asset"], x["words"])
                 desk.start(
                     m, "draft_kpi", "Writing the formula and trying it on the table…", partial(_idea, m, x)
                 )
                 st.rerun()
-    elif not ss.get("nkpi_asset") and ss.get("nkpi_words"):
-        guess = m.kpi_table_for(f"{ss.get('nkpi_name') or ''} {ss['nkpi_words']}")
-        if guess in tables:
-            ss["nkpi_asset"] = guess
+    elif ss.get("nkpi_words"):
+        fit = m.kpi_fit(described, ss.get("nkpi_asset"))
+        best = next((x["asset"] for x in fit["tables"] if x["asset"] in tables), None)
+        mine = ss.get("nkpi_asset") and ss["nkpi_asset"] != ss.get("nkpi_guess")
+        if best and not mine and ss.get("nkpi_asset") != best and not ss.get("nkpi_open"):
+            ss["nkpi_asset"] = ss["nkpi_guess"] = best
+            fit, fresh = m.kpi_fit(described, best), True
     name = st.text_input("Name", key="nkpi_name", placeholder="Average order value")
-    asset = st.selectbox(
-        "Table",
-        tables,
-        index=None,
-        format_func=ui._short,
-        key="nkpi_asset",
-        placeholder="The table it is calculated from",
-    )
     words = st.text_area(
         "How it is calculated",
         key="nkpi_words",
         height=90,
         placeholder="Total amount divided by number of orders",
     )
+    called = m.table_names()
+
+    def table_name(a: str) -> str:
+        return f"{called[a]} ({ui._short(a)})" if called.get(a) else ui._short(a)
+
+    asset = st.selectbox(
+        "Table",
+        tables,
+        index=None,
+        format_func=table_name,
+        key="nkpi_asset",
+        placeholder="Gaia recommends one when you say how it is calculated",
+    )
+    fits = _table_fits(m, asset, fit, table_name)
     opened = bool(asset) and ss.get("nkpi_open") == asset
     row = st.container(horizontal=True)
-    if need.button(
-        "Draft it",
-        key="nkpi_draft",
-        disabled=desk.going(m, "draft_kpi"),
-        needs=bool(name.strip() and asset and words.strip()),
-        say="Give it a name, pick its table and say how it is calculated.",
-        on=row,
+    asked = (name, asset, words)
+    if (
+        need.button(
+            "Draft it",
+            key="nkpi_draft",
+            disabled=desk.going(m, "draft_kpi"),
+            needs=bool(name.strip() and asset and words.strip()),
+            say=_still_needs(("a name", name), ("how it is calculated", words), ("its table", asset)),
+            on=row,
+        )
+        and fits
     ):
-        says = "Writing the formula and trying it on the table…"
-        desk.start(m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words)))
-    desk.show(m, "draft_kpi", taken=True)
+        if fresh:
+            st.info(
+                "Check the table Gaia recommends, then press Draft it again.", icon=":material/table_view:"
+            )
+        else:
+            says = "Writing the formula and trying it on the table…"
+            ss["nkpi_asked"] = asked
+            desk.start(
+                m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words))
+            )
+    going = desk.get(m, "draft_kpi")
+    # why the last draft failed says nothing about what is in the fields now
+    if going is None or going.going or going.error is None or ss.get("nkpi_asked", asked) == asked:
+        desk.show(m, "draft_kpi", taken=True)
+    if any((name, words, asset)):
+        row.button("Start over", key="nkpi_over", type="tertiary", on_click=_forget_new_kpi)
     if not opened:
         if need.button(
             "Write the formula",
@@ -1469,14 +1621,21 @@ def _new_kpi(m: AppModel) -> None:
     sql = st.text_area("Formula", key="nkpi_sql", height=80, placeholder="SUM(net_amount) / COUNT(*)")
     of, value = ss.get("nkpi_value") or ("", None)
     if value is not None and of == sql:
-        meta(
-            f"Today this comes to <b>{value:,.4g}</b>."
-            if abs(value) < 1
-            else f"Today this comes to <b>{value:,.2f}</b>."
-        )
+        meta(f"Today this comes to <b>{_number(value, name)}</b>.")
+    elif (
+        sql.strip()
+        and m.can_view_values(str(asset))
+        and st.button("See what it comes to today", key="nkpi_try", type="tertiary")
+        and (got := ui._guard(lambda: (m.kpi_value(str(asset), sql),))) is not None
+    ):
+        if got[0] is None:
+            st.info("This formula gives nothing on today's data. Check the columns it uses.")
+        else:
+            ss["nkpi_value"] = (sql, got[0])
+            st.rerun()
     cols = m.kpi_columns(str(asset))
     dims = st.multiselect(
-        "Split it by (optional)",
+        "Break it down by (optional)",
         list(cols),
         format_func=lambda x: cols.get(x, x),
         key="nkpi_dims",
@@ -1490,18 +1649,86 @@ def _new_kpi(m: AppModel) -> None:
         key="nkpi_go",
         width="stretch",
         needs=ready,
-        say="It needs a name, a formula and what it means.",
+        say=_still_needs(("a name", name), ("a formula", sql), ("what it means", definition)),
     )
-    if go and (row := ui._guard(m.define_kpi, name, asset, sql, definition, dims)) is not None:
-        redraw.forget(("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
-        for k in ("nkpi_open", "nkpi_kept", "nkpi_value"):
+    if (
+        go
+        and (
+            row := ui._guard(
+                m.define_kpi, name, asset, sql, definition, dims, by_gaia=bool(sql.strip()) and of == sql
+            )
+        )
+        is not None
+    ):
+        redraw.forget(("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
+        for k in ("nkpi_open", "nkpi_kept", "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked"):
             ss.pop(k, None)
+        ss["nkpi_added"] = True  # or the copy that brings the fields back would keep the old table
         ui._run().clear()
         ui._done(
             "Added. Approve it in the list on this page."
             if m.review.may(m.actor, row, "kpi", "approve")
             else "Added. It waits for the table's owner."
         )
+
+
+def _forget_new_kpi() -> None:
+    """A new KPI starts empty, the table too: a table left from the one before gave the next one a wrong number."""
+    ss = st.session_state
+    for k in ("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_def"):
+        ss[k] = ""
+    ss["nkpi_asset"], ss["nkpi_dims"] = None, []
+    for k in ("nkpi_open", "nkpi_kept", "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked"):
+        ss.pop(k, None)
+
+
+def _still_needs(*parts: tuple[str, Any]) -> str:
+    left = [what for what, x in parts if not (x.strip() if isinstance(x, str) else x)]
+    return f"It still needs {' and '.join([', '.join(left[:-1]), left[-1]] if len(left) > 1 else left)}."
+
+
+def _number(value: float, name: str) -> str:
+    """A share is read as a percentage; other small numbers keep their digits."""
+    if 0 <= value <= 1 and {"rate", "share", "percent", "percentage"} & set(name.lower().split()):
+        return f"{value:.1%}"
+    return f"{value:,.4g}" if abs(value) < 1 else f"{value:,.2f}"
+
+
+def _table_fits(m: AppModel, asset: str | None, fit: dict[str, Any], called: Any) -> bool:
+    """Says which table Gaia recommends and which others could fit. False while the chosen one has nothing about
+    what this KPI measures, until the person takes Gaia's or says theirs is right."""
+    ss = st.session_state
+    first = next(iter(fit["tables"]), None)
+    if not asset or first is None:
+        return True
+    others = [called(x["asset"]) for x in fit["tables"][1:]]
+    more = f" {e(', '.join(others))} could fit too." if others else ""
+    missing = tuple(fit["missing"])
+    if not missing:
+        if asset == first["asset"]:
+            meta(f"Gaia recommends this table: it has {e(', '.join(first['has']))}.{more}")
+        return True
+    if ss.get("nkpi_keep") == (asset, missing):
+        return True
+    best = str(first["asset"])
+
+    def use() -> None:
+        ss["nkpi_asset"] = ss["nkpi_guess"] = best
+        for k in ("nkpi_open", "nkpi_value"):
+            ss.pop(k, None)
+
+    def keep() -> None:
+        ss["nkpi_keep"] = (asset, missing)
+
+    strip(
+        "kpi_table",
+        f"Gaia finds nothing about {e(' or '.join(missing))} in {e(called(asset))}, so this KPI would measure something "
+        f"else. Gaia recommends <b>{e(called(best))}</b>, which has {e(', '.join(first['has']))}.{more}",
+    )
+    bar = st.container(horizontal=True, key="nkpi_which")
+    bar.button(f"Use {called(best)}", key="nkpi_use", type="primary", on_click=use)
+    bar.button("Keep this table", key="nkpi_keep_it", on_click=keep)
+    return False
 
 
 def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:

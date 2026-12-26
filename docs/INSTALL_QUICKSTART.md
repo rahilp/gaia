@@ -6,7 +6,7 @@ to know Databricks well. If a step asks you to type something, copy it exactly.
 It's for two people:
 
 - **You, the installer.** You run a few commands from your own computer.
-- **The customer's Databricks admin.** They give you three pieces of information before you start, run one
+- **The customer's Databricks admin.** They give you four pieces of information before you start, run one
   file for you halfway through, and click through four steps in the GAIA app at the end.
 
 Allow about an hour, plus however long the admin takes to run their file. You do this once per customer.
@@ -17,10 +17,10 @@ The full technical guide, with every option and every error, is [INSTALL_DATABRI
 
 ## The whole install at a glance
 
-1. Get what you need from the customer (three facts, and an admin who's free).
+1. Get what you need from the customer (four facts, and an admin who's free).
 2. Set up your computer (one time only).
 3. Get the GAIA code and sign in to the customer's Databricks.
-4. Write a three-line answers file.
+4. Write a short answers file.
 5. Download the finished GAIA app.
 6. Do a practice run that changes nothing.
 7. Run the real install.
@@ -38,6 +38,7 @@ Send the customer's Databricks admin this list a few days before the install.
 | **Workspace URL** | `https://abc-1234567890.cloud.databricks.com` | The web address in the browser when they have Databricks open. Keep only the part up to `.com` or `.net`. |
 | **SQL warehouse id** | `1a2b3c4d5e6f7a8b` | In Databricks, **SQL Warehouses** in the left menu, click the warehouse GAIA should use, and copy the **ID** on its **Overview** tab. |
 | **A catalog for GAIA** | `acme_gaia` | The admin creates a new catalog for GAIA to keep its own tables in (**Catalog** in the left menu, then **Create catalog**). It must exist before you start. GAIA makes its own `gaia` schema inside it. |
+| **A service principal for GAIA** | `1b2c3d4e-...` | The account GAIA's jobs run as, so they don't depend on a person. The admin makes one under **Settings**, **Identity and access**, **Service principals**, sends you its **application id**, and gives you the **Service Principal User** role on it. |
 | **An admin who's free during the install** | | Someone who is both a **metastore admin** and a **workspace admin**. Halfway through, they run one file for you (Step 8). It takes them about ten minutes. |
 
 Also ask them to check that these are switched on in the workspace (most are by default): Unity Catalog,
@@ -101,7 +102,7 @@ example and name it after the customer. Keep it in your home folder, not inside 
 cp platforms/databricks/config/install.example.yaml ~/acme-gaia.yaml
 ```
 
-Open `~/acme-gaia.yaml` in any text editor. At the top you'll see three lines under **Required**. Replace
+Open `~/acme-gaia.yaml` in any text editor. At the top you'll see the lines under **Required** and **Recommended**. Replace
 the example values with the customer's, so it looks like this:
 
 ```yaml
@@ -112,10 +113,17 @@ workspace:
   host: https://abc-1234567890.cloud.databricks.com
 warehouse_id: 1a2b3c4d5e6f7a8b
 state: { catalog: acme_gaia, schema: gaia }
+
+# -- Recommended --
+jobs:
+  run_as: service_principal
+  service_principal: 1b2c3d4e-0000-1111-2222-333344445555
 ```
 
 - `host` is the workspace URL.
 - `warehouse_id` is the SQL warehouse id.
+- `service_principal` is the application id of GAIA's service principal. Only trying GAIA out? Write
+  `run_as: installer` instead and delete the `service_principal` line. The jobs then run as you.
 - `catalog` is the catalog the admin made for GAIA. Leave `schema: gaia` as it is.
 
 Leave everything else in the file alone. Every other choice (which tables GAIA reads, which AI models it
@@ -127,18 +135,20 @@ it; the installer refuses them.
 Customers get a compiled version of GAIA, with no readable source code. Download it:
 
 ```bash
-make fetch-release VERSION=v0.1.0
+make fetch-release
 ```
+
+This gets the version that belongs to the code you have. The installer checks that the two match.
 
 When it finishes, it prints the name of a file ending in `.whl` in the `releases` folder, something like:
 
 ```
-releases/gaia-0.1.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+releases/gaia-<version>-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
 ```
 
 That long name is the file you'll pass to the installer. Copy the whole line it printed. In the commands
 below, replace `<the .whl file>` with it (paste it right after `WHEEL=`, with no spaces), for example
-`WHEEL=releases/gaia-0.1.0-cp311-...whl` with the full name in place of the dots.
+`WHEEL=releases/gaia-<version>-cp311-...whl` with the full name in place of the dots.
 
 ## Step 6. Do a practice run that changes nothing
 
@@ -173,7 +183,8 @@ What you'll see:
 GAIA never gives itself access to the customer's data. The admin does that, by running files the installer
 has just written for them. The **ADMIN STEP** box lists them, with their full paths. Usually:
 
-- `grants-1.sql`: the admin opens a **SQL editor** in Databricks, pastes it in and runs it.
+- `grants-1.sql`: the admin opens a **SQL editor** in Databricks, pastes it in and runs it. If you chose only part of
+  a schema or catalog, it has a query that returns more lines. They run those lines too.
 - `grants-1-permissions.sh`: the admin runs it from their own Terminal with the Databricks CLI.
 - Sometimes a line asking them to add GAIA to a group in the **Account console**, so GAIA can learn from
   past queries. This is optional.
@@ -229,7 +240,9 @@ When GAIA has read the first tables, the list makes way for **Waiting for you**.
 
 **What happens next:** GAIA looks at the chosen tables every night at 02:30 UTC, or straight away from
 **Jobs → Find and describe tables**. Its drafts then show up in **To review** for people to approve.
-Add the customer's engineers and table owners in **Settings → Users and roles**. The
+Add the customer's engineers and table owners in **Settings → Users and roles**.
+Give a role only to people who may see the data: in GAIA they can see values from every table in scope, even from
+tables they can't open in Databricks. The
 [user guide](USER_GUIDE.md), also on the app's **Help** page, covers day-to-day use.
 
 ---
@@ -258,7 +271,7 @@ first time:
 ```bash
 git checkout -- platforms/databricks/config/gaia.yaml
 git pull
-make fetch-release VERSION=v0.2.0
+make fetch-release
 make upgrade WHEEL=<the new .whl file it printed>
 ```
 

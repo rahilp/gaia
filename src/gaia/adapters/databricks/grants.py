@@ -10,8 +10,18 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from gaia.adapters.databricks.grant_scope import ScopePlan, also_opened, finder_query, scope_plan, writes_into
 from gaia.adapters.databricks.sql import quote_name
 from gaia.domain.config import GaiaConfig
+
+# The only tables of Databricks' own that Gaia reads (a test holds this to the SQL in the code).
+JOB_SYSTEM_TABLES = (
+    "system.access.table_lineage",
+    "system.access.column_lineage",
+    "system.access.audit",
+    "system.query.history",
+)
+APP_SYSTEM_TABLES = ("system.access.table_lineage", "system.access.column_lineage")
 
 # Privileges that let someone change comments or tags on a table in a schema.
 WRITE_PRIVILEGES = ("MODIFY", "ALL PRIVILEGES", "MANAGE")
@@ -35,7 +45,7 @@ def _principal(p: str) -> str:
 
 
 def scope_targets(cfg: GaiaConfig) -> tuple[list[str], list[tuple[str, str]]]:
-    """Catalogs read whole (``cat.*``) and schemas (``cat.schema.*``) the scope includes."""
+    """The catalogs and schemas the scope's patterns are in. Not what is granted: see ``scope_plan``."""
     catalogs: list[str] = []
     schemas: list[tuple[str, str]] = []
     for pattern in cfg.scope.include:
@@ -59,25 +69,28 @@ def grant_script(
     quarantine: Iterable[Any] | None = None,
     state_grants: Iterable[tuple[str, str]] | None = None,
     include_volume: bool = True,
+    tables: Iterable[str] = (),
 ) -> str:
-    """``quarantine``: ``QuarantineTable``s (section 8). ``state_grants``: ``SHOW GRANTS ON SCHEMA`` of GAIA's
+    """``tables``: the tables Gaia knows (``catalog.schema.table``), for the parts of the scope that are granted table
+    by table. ``quarantine``: ``QuarantineTable``s (section 8). ``state_grants``: ``SHOW GRANTS ON SCHEMA`` of GAIA's
     schema as (principal, privilege), for section 1c's revokes (``gaia grants --inspect``).
     ``include_volume=False`` leaves out the grants on the archive volume, which only work once
     gaia-core-setup has created it (the installer runs them after setup: ``archive_volume_grants``)."""
     sp = _principal(principal)
     state_cat, state_schema = cfg.state.catalog, cfg.state.schema_
-    catalogs, schemas = scope_targets(cfg)
+    tables = list(tables)
+    plan = scope_plan(cfg, tables)
     lines = [
-        f"-- GAIA grants for service principal {principal}. Review, then run as a metastore or catalog admin.",
+        f"-- GAIA grants for {principal}, who its jobs run as. Review, then run as a metastore or catalog admin.",
         "-- GAIA does not run these itself (spec 13.1).",
         "",
-        "-- 0. Jobs as a service principal (bundle target customer_sp, D-113)",
+        "-- 0. Jobs as a service principal (bundle target customer_sp)",
         "--    Run this script with --principal <the service principal's application id>, then deploy every",
         "--    bundle with -t customer_sp --var job_principal=<the same id>. The deploying user needs the Service",
         "--    Principal User role on it. Give it CAN QUERY on the serving endpoints and CAN USE on the warehouse",
         "--    (section 6). On an existing install, hand GAIA's tables to it (ALTER TABLE ... OWNER TO, or GRANT",
         "--    MANAGE) because setup runs ALTER TABLE. Section 3's system.access grant also lets the nightly",
-        "--    check cross-check runs and writes with system.access.audit (D-117). Moving an existing install:",
+        "--    check cross-check runs and writes with system.access.audit. Moving an existing install:",
         "--    retire the customer deployment first (RUNBOOK), or every job runs twice. Deploy core with",
         "--    --var app_principal=<the app's application id> so the check knows the app's writes are GAIA's.",
         "",
@@ -100,6 +113,7 @@ def grant_script(
         "",
         "-- 2. In-scope data: read for profiling and validation; MODIFY to set column comments and, for",
         "--    approved table descriptions, the table comment (COMMENT ON TABLE needs MODIFY or ownership)",
+        *_said_partly(cfg, plan),
     ]
     if cfg.keys.write_to_catalog:
         lines += [
@@ -107,55 +121,50 @@ def grant_script(
             "--    the table or have MANAGE on it. MANAGE also lets them grant access and drop the table, so it is",
             "--    left commented out. Uncomment it, or run Gaia's jobs as the tables' owner; without either, an",
             "--    approved key stays in Gaia with the reason. Turn this off in Settings, Review and publishing.",
-            *[f"-- GRANT MANAGE ON CATALOG {quote_name(cat)} TO {sp};" for cat in catalogs],
-            *[f"-- GRANT MANAGE ON SCHEMA {quote_name(cat, sch)} TO {sp};" for cat, sch in schemas],
+            *[f"-- GRANT MANAGE ON {place} TO {sp};" for place in _places(plan)],
         ]
     tag = ", APPLY TAG" if cfg.publish.write_tags else ""
-    for cat in catalogs:
-        lines += [
-            f"GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG {quote_name(cat)} TO {sp};",
-            f"GRANT MODIFY{tag} ON CATALOG {quote_name(cat)} TO {sp};",
-        ]
-    for cat, sch in schemas:
-        lines += [
-            f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
-            f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
-            f"GRANT MODIFY{tag} ON SCHEMA {quote_name(cat, sch)} TO {sp};",
-        ]
+    lines += _scope_grants(plan, sp, f"MODIFY{tag}")
     if app_principal:
         ap = _principal(app_principal)
         lines.append("-- the review app reads in-scope data (read only) for masked samples and dry runs")
-        for cat in catalogs:
-            lines.append(f"GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG {quote_name(cat)} TO {ap};")
-        for cat, sch in schemas:
-            lines += [
-                f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {ap};",
-                f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {ap};",
-            ]
+        lines += _scope_grants(plan, ap, "")
+    if plan.partly:
+        reads = [sp, *([_principal(app_principal)] if app_principal else [])]
+        writes = [(f"MODIFY{tag}", sp)]
+        if "governance" in cfg.modules:
+            writes.append((_manage(cfg), sp))
+        lines += [
+            "-- Now run this query. It changes nothing: it writes the GRANTs for the tables of your scope that aren't",
+            "-- granted with their schema above. Copy the lines it returns into the editor and run them too. Until then",
+            "-- Gaia can't read a table that isn't named above, or write a description on any of them. Tables made later",
+            "-- need it again.",
+            finder_query(cfg, plan, reads, writes),
+        ]
     lines += [
         "-- Views: comments on a view need its ownership; transfer it only if you want GAIA to comment views.",
         "",
         "-- 3. System tables (lineage, query history, audit; system.access.audit for the platform cross-check).",
         "--    System schemas must be enabled.",
         f"GRANT USE CATALOG ON CATALOG system TO {sp};",
-        f"GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO {sp};",
-        f"GRANT USE SCHEMA, SELECT ON SCHEMA system.query TO {sp};",
+        *_system_grants(JOB_SYSTEM_TABLES, sp),
         "-- Optional, and left for you to run: Databricks' own table maintenance (predictive optimization) writes",
         "-- to GAIA's tables as a service principal of its own. The nightly audit check tells those writes from",
         "-- an unknown writer by Databricks' record of them, and reports them as problems while it can't read",
-        "-- that record (DECISIONS D-200). Run this line if the system.storage schema is enabled:",
-        f"-- GRANT USE SCHEMA, SELECT ON SCHEMA system.storage TO {sp};",
+        "-- that record. Run this line if the system.storage schema is enabled:",
+        f"-- GRANT USE SCHEMA ON SCHEMA system.storage TO {sp};",
+        f"-- GRANT SELECT ON TABLE system.storage.predictive_optimization_operations_history TO {sp};",
     ]
     if app_principal:
         lines += [
             "-- the review app shows lineage on the asset page",
             f"GRANT USE CATALOG ON CATALOG system TO {_principal(app_principal)};",
-            f"GRANT USE SCHEMA, SELECT ON SCHEMA system.access TO {_principal(app_principal)};",
+            *_system_grants(APP_SYSTEM_TABLES, _principal(app_principal)),
         ]
     lines += [
         "-- system.query.history shows statement text as <REDACTED> unless the reader is an account admin or",
         "-- in the account group databricks_pii_access. Add the service principal to that group in the account",
-        "-- console if GAIA should learn from query history (DECISIONS D-041).",
+        "-- console if GAIA should learn from query history.",
     ]
     for place in cfg.homes(cfg.mapping.target_schema):
         cat, sch = place.split(".")
@@ -166,7 +175,7 @@ def grant_script(
             f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
             f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {sp};",
             f"GRANT USE SCHEMA, APPLY TAG, CREATE TABLE, MODIFY, SELECT ON SCHEMA {quote_name(cat, sch)} TO {sp};",
-            "-- APPLY TAG: GAIA tags quarantine tables (PHI copies) after each pipeline update (D-126)",
+            "-- APPLY TAG: GAIA tags quarantine tables (copies of failing rows) after each pipeline update",
         ]
     lines += pipeline_schema_grants(cfg, principal)
     for place in cfg.homes(cfg.semantics.metric_view_schema):
@@ -182,7 +191,7 @@ def grant_script(
         cat, sch = place.split(".")
         lines += [
             "",
-            "-- 5b. Corrected tables: a view beside each table people approved corrections for (D-209).",
+            "-- 5b. Corrected tables: a view beside each table people approved corrections for.",
             "--     GAIA owns these views, so whoever may read this schema reads the corrected data even without",
             "--     access to the table itself. Row filters and column masks on the table still apply to them.",
             f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
@@ -192,7 +201,7 @@ def grant_script(
         if app_principal:
             ap = _principal(app_principal)
             lines += [
-                "-- the review app reads them to show each KPI before and after a switch to corrected data (D-218)",
+                "-- the review app reads them to show each KPI before and after a switch to corrected data",
                 f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {ap};",
                 f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {ap};",
             ]
@@ -207,8 +216,114 @@ def grant_script(
     if cfg.publish.governed_mode:
         lines += ["", *governed_mode_revokes(cfg, principal, current_grants)]
     lines += ["", *quarantine_section(cfg, quarantine)]
-    lines += governance_section(cfg, principal)
+    lines += governance_section(cfg, principal, plan)
+    lines += _take_back(cfg, plan, principal, app_principal, tables)
     return plain("\n".join(lines) + "\n")
+
+
+def _places(plan: ScopePlan) -> list[str]:
+    """What the scope is granted on, narrowest first where it can't be whole."""
+    return [
+        *(f"CATALOG {quote_name(c)}" for c in plan.catalogs),
+        *(f"SCHEMA {quote_name(*s)}" for s in plan.schemas),
+        *(f"TABLE {quote_name(*t)}" for t in plan.tables),
+    ]
+
+
+def _scope_grants(plan: ScopePlan, who: str, change: str) -> list[str]:
+    """Reading for ``who``, and ``change`` ("MODIFY, APPLY TAG"; "" for the app) on the same places."""
+    out = []
+    for cat in plan.catalogs:
+        out.append(f"GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG {quote_name(cat)} TO {who};")
+        if change:
+            out.append(f"GRANT {change} ON CATALOG {quote_name(cat)} TO {who};")
+    out += [f"GRANT USE CATALOG ON CATALOG {quote_name(cat)} TO {who};" for cat in plan.used_catalogs]
+    for cat, sch in plan.schemas:
+        out.append(f"GRANT USE SCHEMA, SELECT ON SCHEMA {quote_name(cat, sch)} TO {who};")
+        if change:
+            out.append(f"GRANT {change} ON SCHEMA {quote_name(cat, sch)} TO {who};")
+    out += [f"GRANT USE SCHEMA ON SCHEMA {quote_name(*s)} TO {who};" for s in plan.table_schemas]
+    for t in plan.tables:
+        out.append(f"GRANT SELECT ON TABLE {quote_name(*t)} TO {who};")
+    return out
+
+
+def _said_partly(cfg: GaiaConfig, plan: ScopePlan) -> list[str]:
+    if not plan.partly:
+        return []
+    out = [f"--    Your scope takes in only part of: {', '.join(plan.partly)}."]
+    if cfg.scope.exclude:
+        out.append(f"--    It leaves out: {', '.join(cfg.scope.exclude)}.")
+    return [
+        *out,
+        "--    A grant on a schema or catalog opens every table in it, so those parts are granted table by table.",
+    ]
+
+
+def _system_grants(names: Iterable[str], who: str) -> list[str]:
+    schemas = dict.fromkeys(n.rsplit(".", 1)[0] for n in names)
+    return [
+        *(f"GRANT USE SCHEMA ON SCHEMA {s} TO {who};" for s in schemas),
+        *(f"GRANT SELECT ON TABLE {n} TO {who};" for n in names),
+    ]
+
+
+def _take_back(
+    cfg: GaiaConfig, plan: ScopePlan, principal: str, app_principal: str | None, tables: list[str]
+) -> list[str]:
+    """Section 10: what scripts of earlier versions granted and the scope doesn't need. A REVOKE of something that was
+    never granted succeeds, so this is safe to run every time. Schemas Gaia writes to keep their grants."""
+    keep = {s.lower() for s in writes_into(cfg)}
+    old_catalogs, old_schemas = scope_targets(cfg)
+    wide = [f"CATALOG {quote_name(c)}" for c in old_catalogs if c.lower() not in plan.catalogs]
+    wide += [
+        f"SCHEMA {quote_name(c, s)}"
+        for c, s in old_schemas
+        if c.lower() not in plan.catalogs
+        and (c.lower(), s.lower()) not in plan.schemas
+        and f"{c}.{s}".lower() not in keep
+    ]
+    out = [
+        "",
+        "-- 10. Take back what earlier versions of this script granted and Gaia doesn't need. Run it last. Taking back",
+        "--     something that was never granted does nothing, so it is safe to run again.",
+    ]
+    if plan.partly:
+        out.append("--     Run the lines that the query in section 2 returns before these.")
+    person = "@" in principal
+    if person:
+        out += [
+            f"--     Gaia's jobs run as {principal}, a person, who may have these for their own work. So the lines for",
+            "--     them are left commented out. A service principal of Gaia's own avoids this (section 0).",
+        ]
+    own = ["SELECT", "MODIFY"]
+    if cfg.publish.write_tags or ("governance" in cfg.modules and "TAG" in _manage(cfg)):
+        own.append("APPLY TAG")
+    if "governance" in cfg.modules:
+        own.append("MANAGE")
+    jobs = [f"REVOKE {', '.join(own)} ON {w} FROM {_principal(principal)};" for w in wide]
+    jobs += [
+        f"REVOKE SELECT ON SCHEMA {s} FROM {_principal(principal)};"
+        for s in ("system.access", "system.query")
+    ]
+    out += [f"-- {x}" if person else x for x in jobs]
+    if app_principal:
+        out += [
+            f"REVOKE SELECT ON {w} FROM {_principal(app_principal)};" for w in [*wide, "SCHEMA system.access"]
+        ]
+    if extra := also_opened(cfg, tables):
+        out += [
+            "",
+            "-- 11. ALSO OPEN TO GAIA, although your scope leaves them out. Gaia makes tables in these schemas, and",
+            "--     Databricks can only grant that for the whole schema. To keep these closed, move them to another schema",
+            "--     or let Gaia write somewhere else (Settings, Modules):",
+            *(f"--       {x}" for x in extra),
+        ]
+    return out
+
+
+def _manage(cfg: GaiaConfig) -> str:
+    return "MANAGE, APPLY TAG" if cfg.governance.protect_with == "policy_tags" else "MANAGE"
 
 
 def _viewer_group(cfg: GaiaConfig) -> str:
@@ -222,17 +337,19 @@ def phi_store_section(
     app_principal: str | None,
     state_grants: Iterable[tuple[str, str]] | None = None,
 ) -> list[str]:
-    """Section 1c (D-126): GAIA's schema holds PHI (masked profiles, failing-row samples, code lists, access
+    """Section 1c: GAIA's schema holds PHI (masked profiles, failing-row samples, code lists, access
     and export logs), so only GAIA's principals, the audit admins and the data viewer group read it."""
     state = quote_name(cfg.state.catalog, cfg.state.schema_)
     # the auditor group is never kept: it reads nothing in GAIA's schema directly (section 1d)
     keep = {p for p in (principal, app_principal, cfg.audit.admin_group, cfg.privacy.data_viewer_group) if p}
     out = [
-        "-- 1c. GAIA's schema is a PHI store (D-126): masked profiles, failing-row samples, code lists, the access",
+        "-- 1c. GAIA's schema can hold sensitive data: masked profiles, failing-row samples, code lists, the access",
         "--     and export logs. Only GAIA's principals, the audit admin group and the data viewer group read it.",
     ]
     if not cfg.privacy.data_viewer_group:
-        out.append("--     Set privacy.data_viewer_group to name the group that may read GAIA's PHI copies.")
+        out.append(
+            "--     Set privacy.data_viewer_group to name the group that may read GAIA's copies of sensitive data."
+        )
     else:
         out.append(f"GRANT USE CATALOG ON CATALOG {quote_name(cfg.state.catalog)} TO {_viewer_group(cfg)};")
         out.append(f"GRANT USE SCHEMA, SELECT ON SCHEMA {state} TO {_viewer_group(cfg)};")
@@ -253,13 +370,13 @@ def phi_store_section(
 
 
 def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[str]:
-    """Section 8 (D-126): quarantine tables copy whole failing rows; tag them and limit who reads them."""
+    """Section 8: quarantine tables copy whole failing rows; tag them and limit who reads them."""
     tables = list(tables or [])
     out = [
-        "-- 8. Quarantine tables (PHI copies of failing rows). Unity Catalog grants only add access: anyone with",
+        "-- 8. Quarantine tables (copies of failing rows, which can be sensitive). Unity Catalog grants only add access: anyone with",
         "--    SELECT on the pipeline's schema or catalog still reads these tables; no table-level grant can stop",
         "--    that. The GRANTs below give the data viewer group access; limiting everyone else means keeping the",
-        "--    pipeline schema's readers to people cleared for PHI (D-126).",
+        "--    pipeline schema's readers to people cleared for sensitive data.",
     ]
     if not cfg.privacy.data_viewer_group:
         out.append("--    WARNING: privacy.data_viewer_group is not set; replace <data viewer group> below.")
@@ -309,8 +426,8 @@ def pipeline_schema_grants(cfg: GaiaConfig, principal: str) -> list[str]:
     return out
 
 
-def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
-    """Section 9 (D-170): only when the Governance module is on. MANAGE lets GAIA's jobs change who may see
+def governance_section(cfg: GaiaConfig, principal: str, plan: ScopePlan | None = None) -> list[str]:
+    """Section 9: only when the Governance module is on. MANAGE lets GAIA's jobs change who may see
     the in-scope tables; Core only suggests it, commented out, for declaring keys (D-166)."""
     if "governance" not in cfg.modules:
         return []
@@ -336,9 +453,7 @@ def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
         ]
         out += _pipeline_mask_grants(cfg, principal, (cat, sch))
     tags = cfg.governance.protect_with == "policy_tags"
-    catalogs, schemas = scope_targets(cfg)
-    targets = [f"CATALOG {quote_name(c)}" for c in catalogs] + [f"SCHEMA {quote_name(*s)}" for s in schemas]
-    out += [f"GRANT MANAGE{', APPLY TAG' if tags else ''} ON {t} TO {sp};" for t in targets]
+    out += [f"GRANT {_manage(cfg)} ON {t} TO {sp};" for t in _places(plan or scope_plan(cfg))]
     if tags:
         out.append(
             f"-- If {cfg.governance.policy_tag_key or 'your policy tag'} is a governed tag, also give {principal} "
@@ -348,7 +463,7 @@ def governance_section(cfg: GaiaConfig, principal: str) -> list[str]:
 
 
 def _pipeline_mask_grants(cfg: GaiaConfig, principal: str, home: tuple[str, str]) -> list[str]:
-    """Masks on the tables Gaia's pipelines build (D-230): the jobs change those tables, and whoever runs the
+    """Masks on the tables Gaia's pipelines build: the jobs change those tables, and whoever runs the
     pipelines uses the mask functions in their code."""
     p = cfg.pipelines
     if not ("pipelines" in cfg.modules or p.prod_schema):
@@ -371,25 +486,23 @@ def _pipeline_mask_grants(cfg: GaiaConfig, principal: str, home: tuple[str, str]
 
 
 def archive_volume_grants(cfg: GaiaConfig, principal: str, app_principal: str | None = None) -> list[str]:
-    """The archive volume grants alone (D-151): they need the volume, which gaia-core-setup creates."""
+    """The archive volume grants alone: they need the volume, which gaia-core-setup creates."""
     return [ln for ln in _archive_volume(cfg, principal, app_principal=app_principal) if " ON VOLUME " in ln]
 
 
 def _archive_volume(
     cfg: GaiaConfig, principal: str, include_volume: bool = True, *, app_principal: str | None = None
 ) -> list[str]:
-    """The daily archive's volume (D-151): the job principal writes it, the audit admins read it, and the app
+    """The daily archive's volume: the job principal writes it, the audit admins read it, and the app
     reads it to check archive files (Audit → Integrity, D-155)."""
     a = cfg.audit
     if a.archive_path.strip():
-        return [
-            f"-- Daily archive (D-151): written to {a.archive_path}; give {principal} write access there."
-        ]
+        return [f"-- Daily archive: written to {a.archive_path}; give {principal} write access there."]
     cat, sch = a.audit_schema.split(".") if a.audit_schema else (cfg.state.catalog, cfg.state.schema_)
     vol = quote_name(cat, sch, "gaia_archive")
     sp = _principal(principal)
     out = [
-        f"-- Daily archive (D-151): gaia-core-setup creates the volume {cat}.{sch}.gaia_archive; the archive job",
+        f"-- Daily archive: gaia-core-setup creates the volume {cat}.{sch}.gaia_archive; the archive job",
         "-- writes JSONL files and manifests there. Run the two volume grants after setup has created it.",
         f"GRANT CREATE VOLUME ON SCHEMA {quote_name(cat, sch)} TO {sp};",
         f"GRANT READ VOLUME, WRITE VOLUME ON VOLUME {vol} TO {sp};",
@@ -405,12 +518,12 @@ def _archive_volume(
 
 
 def auditor_section(cfg: GaiaConfig) -> list[str]:
-    """Section 1d (D-144): auditors get no direct table access. Raw evidence rows carry values (before/after
+    """Section 1d: auditors get no direct table access. Raw evidence rows carry values (before/after
     of rules and code lists, drift values), which the app and the evidence pack redact; and an auditor's own
     login couldn't write the export log the CLI requires. Auditors use the app, whose principal reads and logs."""
     a = cfg.audit
     out = [
-        "-- 1d. Auditors (D-144) work in the app (Audit screen, downloads, evidence packs): the app's principal",
+        "-- 1d. Auditors work in the app (Audit screen, downloads, evidence packs): the app's principal",
         "--     reads the evidence tables, withholds values and writes the access and export log rows. They get no",
         "--     SELECT here: raw evidence rows hold values. `gaia audit export` / `gaia audit pack` against a",
         "--     workspace are run by an audit admin (or the job principal), not under an auditor's login.",
@@ -429,19 +542,19 @@ def auditor_section(cfg: GaiaConfig) -> list[str]:
 def audit_schema_grants(
     cfg: GaiaConfig, principal: str, app_principal: str | None, *, include_volume: bool = True
 ) -> list[str]:
-    """Section 1b (D-105): GAIA adds and reads audit rows but can't change, delete or unprotect them."""
+    """Section 1b: GAIA adds and reads audit rows but can't change, delete or unprotect them."""
     a = cfg.audit
     if not a.audit_schema:
         return [
             "-- 1b. Audit tables are in GAIA's schema. For segregation of duties set audit.audit_schema and",
-            "--     audit.admin_group (D-105).",
+            "--     audit.admin_group.",
             *_archive_volume(cfg, principal, include_volume, app_principal=app_principal),
         ]
     cat, sch = a.audit_schema.split(".")
     owner = _principal(a.admin_group)
     sp = _principal(principal)
     lines = [
-        f"-- 1b. Audit evidence (D-105). Owned by {a.admin_group}; GAIA adds rows and reads them, never changes",
+        f"-- 1b. Audit evidence. Owned by {a.admin_group}; GAIA adds rows and reads them, never changes",
         "--     or deletes them.",
         f"CREATE SCHEMA IF NOT EXISTS {quote_name(cat, sch)};",
         f"ALTER SCHEMA {quote_name(cat, sch)} OWNER TO {owner};",
@@ -468,11 +581,16 @@ def audit_schema_grants(
 
 
 def scope_grant_script(
-    cfg: GaiaConfig, principal: str, patterns: list[str], *, app_principal: str | None = None
+    cfg: GaiaConfig,
+    principal: str,
+    patterns: list[str],
+    *,
+    app_principal: str | None = None,
+    tables: Iterable[str] = (),
 ) -> str:
     """Only the in-scope data grants for ``patterns`` (e.g. a catalog or schema just added to scope)."""
     part = cfg.model_copy(update={"scope": cfg.scope.model_copy(update={"include": patterns})})
-    lines = grant_script(part, principal, app_principal=app_principal).splitlines()
+    lines = grant_script(part, principal, app_principal=app_principal, tables=tables).splitlines()
     start = next(i for i, ln in enumerate(lines) if ln.startswith("-- 2."))
     end = next(i for i, ln in enumerate(lines) if ln.startswith("-- Views:"))
     head = [f"-- Grants for the new scope ({', '.join(patterns)}). Review, then run as a catalog admin."]

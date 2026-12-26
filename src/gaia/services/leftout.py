@@ -49,6 +49,27 @@ class Seen:
     rows: list[Row] | None
     query: str = ""  # gives every one of them, to run with one's own access
     masked: bool = True  # False while masking is off
+    common: str = ""  # what the shown rows have in common, in words
+
+
+def in_common(rows: list[Row], columns: list[str], total: int) -> str:
+    """What these rows share in the columns that decide it: "All of them have PU in stop_type." Only columns with a
+    few different values say anything; ``columns`` are ones whose values this person may read."""
+    said = []
+    for c in columns:
+        values = list(dict.fromkeys(str(r.get(c) if r.get(c) is not None else "").strip() for r in rows))
+        if len(values) > 3 or (len(values) > 1 and len(values) == len(rows)):
+            continue
+        words = [v if v else "no value" for v in values]
+        said.append(f"{' or '.join([', '.join(words[:-1]), words[-1]] if len(words) > 1 else words)} in {c}")
+    if not said:
+        return ""
+    who = (
+        ("This row has" if total == 1 else "All of them have")
+        if len(rows) >= total
+        else f"The first {len(rows):,} all have"
+    )
+    return f"{who} {' and '.join(said[:2])}."
 
 
 class LookFirst(ValueError):
@@ -172,9 +193,15 @@ def _project_of(g: Gaia, row: Row) -> Any:
 
 
 def _filter(g: Gaia, row: Row) -> list[Part]:
+    from gaia.services.mapping import copies
     from gaia.services.mapping.filters import applied
+    from gaia.services.mapping.sqlbuild import read_from
 
     asset = str(row["asset_id"])
+    if copies.is_copies(row):
+        table = g.engine.table_name(read_from(g, _project_of(g, row), asset))
+        why = f"Extra copies of rows in {AssetRef.parse(asset).table}. One of each stays"
+        return [Part(why, copies.extra_sql(g, asset, table), asset)]
     cond, table, alias = applied(g, _project_of(g, row), asset, str(row["filter_sql"]))
     return [
         Part(

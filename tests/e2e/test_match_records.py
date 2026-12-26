@@ -91,8 +91,14 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Path:
     put(LAGER, "SELECT concat('s-', id) AS ort, concat('halle ', id * 3) AS name FROM range(1, 40)")
     put(A, "SELECT id, concat('pump ', id * 7) AS label FROM range(1, 60)")
     put(B, "SELECT id, concat('valve number ', id * 13) AS label FROM range(1, 60)")
-    put(TRAILERS, "SELECT concat('TRL', id) AS trailer_id, 'Dry Van' AS kind FROM range(1, 60)")
-    put(TRIPS, "SELECT id AS trip_id, concat('TRL', 1 + id % 59) AS trailer_id FROM range(300)")
+    put(
+        TRAILERS,
+        "SELECT concat('TRL', id) AS trailer_id, 'Dry Van' AS kind, concat('Town ', id) AS home FROM range(1, 60)",
+    )
+    put(
+        TRIPS,
+        "SELECT id AS trip_id, concat('TRL', 1 + id % 59) AS trailer_id, concat('Port ', id) AS left_from FROM range(300)",
+    )
     put(READINGS, "SELECT id AS n, id * 1.5D AS bar FROM range(30)")
     return out
 
@@ -422,10 +428,11 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
     assert "The issue" in _says(page) and "What you decide" in _says(page)
 
     next(b for b in page.button if b.label == "Approve the rules").click().run()
-    # Then the pair. Neither answer is suggested, and saying whether a hidden column is personal is optional.
+    # Then the pair. Gaia says its guess, neither button stands out, and saying whether a hidden column is personal is optional.
     assert _main(page) == [] and "Look both records up in your systems" in _says(page)
     assert {"Same", "Different", "Say if Description in Werk is personal"} <= {b.label for b in page.button}
     assert "<b>Description</b> is the same, but <b>Contact email</b> is different" in _says(page)
+    assert "Gaia’s best guess: <b>" in _says(page)
     assert ">Hidden<" in _says(page) and "Aaaa" not in _says(page)
 
     m = AppModel(g, ADMIN)
@@ -437,8 +444,10 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
     assert _main(page) == [] and "Schraube M8 verzinkt" in _says(page)
 
     # With nothing left to answer it moves on to the table, and says so while it isn't there
+    seen = len(g.store.select("gaia_access_log"))
     next(b for b in page.button if b.label == "Same").click().run()
-    assert "Gaia is writing the matches" in _says(page)
+    assert len(g.store.select("gaia_access_log")) == seen  # the answered pair isn't read once more
+    assert m.match_pairs(sid, "same") and "Gaia is writing the matches" in _says(page)
     assert "are in one table only" not in _says(page)
     job_match(g, target=sid)
     page.run()
@@ -531,6 +540,7 @@ def test_one_answer_settles_what_gaia_asks_about_a_rule(g, page):
     (ask,) = page.radio
     assert "Part number is the same" in ask.label and len(ask.options) == 3 and ask.value is None
     assert _main(page) == ["Save my answer"] and "nothing else in your tables confirms" in _says(page)
+    assert "Gaia recommends: <b>" in _says(page)  # said, and nothing is picked
 
     # "Not sure" changes nothing, so the usual approval is there. "Yes" makes the rule match by itself
     ask.set_value("unsure").run()
@@ -631,10 +641,20 @@ def test_other_details_and_close_numbers_help_to_judge_a_pair(g):
     plan["fields"] = [f for f in plan["fields"] if f["name"] != "Contact email"]
     m.save_match_plan(sid, plan)
     job_match(g, target=sid)
-    (p,) = m.match_pairs(sid, "open")
+    # without the email, two pairs share a part number and nothing else, so those are asked about too, and first
+    *number, p = m.match_pairs(sid, "open")
+    assert [x["reason"] for x in number] == ["Part number"] * 2 and p["reason"] == "similar Description"
     # A column the rules don't use is shown to recognize the record by, unless it is or could be personal
     shown = m.match_pair_values(sid, p["pair_id"])
     assert "wuerth" not in str(shown) and all(c != "kontakt_email" for x in shown["more"] for c, _ in x)
+    # and the access log says the same of each column as the page: a value the page covers was not shown (Dec 25)
+    logged = [
+        c
+        for r in g.store.select("gaia_access_log")
+        for c in items.loads(r.get("columns_json"), []) or []
+        if c.get("masked")
+    ]
+    assert {c["column"] for c in logged} >= set().union(*shown.get("covered", {}).values())
 
 
 def test_while_the_rules_are_checked_there_is_nothing_to_press(g, page, monkeypatch):
@@ -714,6 +734,88 @@ def test_a_table_that_only_points_at_a_list_uses_its_ids(g):
     }  # fmt: skip
     g.store.insert(tk.TABLE, [link])
     assert len(draft.drop_lined_up(g, plan)[0].sources) == 1  # a person said they are linked
+
+
+def test_what_differs_each_time_says_nothing_about_the_thing(g, monkeypatch):
+    """Trips start in another city each time. That a trailer is kept in one city and left from another doesn't
+    make it another trailer, and an old draft that asks about it goes away by itself (D-271)."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services.matching import draft, run, sets
+
+    monkeypatch.setattr(draft, "discover", lambda *a, **k: None)
+    both = (TRAILERS, TRIPS)
+    plan = MatchPlan(
+        sources=[MatchSource(asset=a, system=a.split(".")[1], key=["trailer_id"]) for a in both],
+        fields=[
+            MatchField(name="Trailer", kind="id", columns={a: ["trailer_id"] for a in both}),
+            MatchField(name="City", kind="text", columns={TRAILERS: ["home"], TRIPS: ["left_from"]}),
+        ],
+        rules=[MatchRule(parts=[RulePart(field="Trailer")], outcome="ask")],
+    )
+    assert len(draft.drop_lined_up(g, plan)[0].sources) == 2
+    assert len(draft.drop_lined_up(g, plan, frozenset({TRIPS}))[0].sources) == 1
+
+    def drafted(name: str, by: str) -> str:
+        sid = f"set-{name}"
+        thing = {
+            "thing_id": f"thing-{name}", "name": name, "description": "", "outcome": draft.DRAFTED, "reason": "",
+            "tables_json": json.dumps([{"table": a, "system": "", "by": ["trailer_id"], "list": a == TRAILERS} for a in both]),
+            "set_id": sid, "inputs_hash": "x", "added_by": None, "tries": 0, "updated_at": items.now(),
+        }  # fmt: skip
+        g.store.insert(sets.THINGS, [thing])
+        row = {
+            "set_id": sid, "thing_id": thing["thing_id"], "asset_id": TRAILERS, "name": name, "description": "",
+            "plan_json": plan.model_dump_json(), "target_object": f"gaia_demo.curated.{name}", "status": "proposed",
+            "confidence": 0.5, "proposed_by": by, "proposed_at": items.now(),
+        }  # fmt: skip
+        items.add_version(g.store, sets.ITEM, None, row, actor=by, actor_type="ai", action="propose:ai")
+        return sid
+
+    old, mine = drafted("trailers", "ai:fake:match_plan"), drafted("wagons", "user:Priya")
+    stats = run.run(g)
+    assert not stats.errors
+    assert items.get_current(g.store, sets.ITEM, old)["status"] == "retired" and not sets.pairs(g, old)
+    assert items.get_current(g.store, sets.ITEM, mine)["status"] == "proposed"  # a person wrote these rules
+    seen = AppModel(g, ADMIN).matches()
+    assert [s["row"]["name"] for s in seen["sets"]] == ["wagons"]
+    assert [(t["name"], t["reason"]) for t in seen["things"]] == [("trailers", draft.LINED_UP_SAYS)]
+    again = AppModel(g, ADMIN).start_match_by_hand("thing-trailers")  # a person may still know better
+    assert again != old and again in {str(s["row"]["set_id"]) for s in AppModel(g, ADMIN).matches()["sets"]}
+
+
+def test_a_draft_that_compares_sales_goes_away(g, monkeypatch):
+    """Two systems' sales of the same products aren't two lists of products: their products have the same IDs."""
+    from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
+    from gaia.services.matching import draft, fromdata, run, sets
+
+    monkeypatch.setattr(draft, "discover", lambda *a, **k: None)
+    monkeypatch.setattr(fromdata.Tables, "ratio", lambda self, aid, c: 0.1 if c == "trailer_id" else 1.0)
+    both = {TRIPS: "trip_id", TRAILERS: "home"}
+    plan = MatchPlan(
+        sources=[
+            MatchSource(asset=a, system=a.split(".")[1], key=[k, "trailer_id"]) for a, k in both.items()
+        ],
+        fields=[MatchField(name="Trailer", kind="id", columns={a: ["trailer_id"] for a in both})],
+        rules=[MatchRule(parts=[RulePart(field="Trailer")], outcome="ask")],
+    )
+    monkeypatch.setattr(draft, "running", lambda r, share=1: False)  # numbers that aren't counted from 1
+    by: dict = {"system": "", "by": ["trailer_id"], "list": False}
+    thing = {
+        "thing_id": "t-sales", "name": "goods", "description": "", "outcome": draft.DRAFTED, "reason": "",
+        "tables_json": json.dumps([{"table": a, **by} for a in both]), "set_id": "s-sales", "inputs_hash": "x",
+        "added_by": None, "tries": 0, "updated_at": items.now(),
+    }  # fmt: skip
+    g.store.insert(sets.THINGS, [thing])
+    row = {
+        "set_id": "s-sales", "thing_id": "t-sales", "asset_id": TRIPS, "name": "goods", "description": "",
+        "plan_json": plan.model_dump_json(), "target_object": "gaia_demo.curated.goods", "status": "needs_owner",
+        "confidence": 0.5, "proposed_by": "ai:fake:match_plan", "proposed_at": items.now(),
+    }  # fmt: skip
+    items.add_version(
+        g.store, sets.ITEM, None, row, actor="ai:fake:match_plan", actor_type="ai", action="propose:ai"
+    )
+    assert not run.run(g).errors
+    assert items.get_current(g.store, sets.ITEM, "s-sales")["status"] == "retired"
 
 
 def test_one_table_is_built_from_the_lists_not_from_what_refers_to_them(g):

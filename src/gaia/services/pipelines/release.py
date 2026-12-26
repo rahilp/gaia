@@ -377,6 +377,7 @@ def deploy_dev(
         {"validation_report_json": items.dumps(report)},
         {"artifact_id": art["artifact_id"], "is_current": True},
     )
+    _collect(g, pid)
     return out
 
 
@@ -856,9 +857,18 @@ def _owner_approvals(g: Gaia, pid: str, locked: list[str]) -> list[dict[str, Any
     return sorted(out, key=lambda a: str(a.get("event_at")), reverse=True)
 
 
+def _collect(g: Gaia, pid: str) -> None:
+    """Every run someone asked for shows in the list of runs straight away; the scheduled harvest also picks it up."""
+    from gaia.services.pipelines.harvest import harvest
+
+    try:
+        harvest(g, pid)
+    except Exception as e:
+        log.info("couldn't collect the run of %s: %s", pid, scrub_error(e, 200))
+
+
 def run_now(g: Gaia, pid: str, actor: Actor, *, env: str = "prod", timeout_s: float = 3600) -> ReleaseResult:
     """One normal load now, besides the schedule: the approved code that is already there, no rebuild (D-180)."""
-    from gaia.services.pipelines.harvest import harvest
     from gaia.services.pipelines.precheck import precheck
 
     if not ReviewService(g.store).roles_for(actor, None) & PROMOTERS:
@@ -881,10 +891,7 @@ def run_now(g: Gaia, pid: str, actor: Actor, *, env: str = "prod", timeout_s: fl
         )
     spec = for_env(g, load_spec(g, pid), env)
     uid, state, err = _run_update(g, pid, spec, ref, env, actor=actor.name, timeout_s=timeout_s)
-    try:
-        harvest(g, pid)  # its rows and checks show straight away; the scheduled harvest also picks it up
-    except Exception as e:
-        log.info("couldn't collect the run of %s: %s", pid, scrub_error(e, 200))
+    _collect(g, pid)
     return ReleaseResult(
         pid,
         env,
@@ -946,8 +953,13 @@ def full_refresh(
         if not others:
             raise ReleaseError(
                 f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today and loses "
-                "older history. The business owner has to approve that first (a second person); each approval "
-                "is used once."
+                "older history. "
+                + (
+                    "Accept that first"
+                    if both
+                    else "The business owner has to approve that first (a second person)"
+                )
+                + "; each approval is used once."
             )
         approval_ref = str(others[0]["event_id"])
         if str(others[0].get("actor")).lower() == actor.name.lower():
@@ -1020,6 +1032,7 @@ def full_refresh(
     finally:
         if locked:
             _reprotect(g, pid, spec, files, env, art, actor=who, approval_ref=approval_ref)
+    _collect(g, pid)
     return ReleaseResult(
         pid,
         env,

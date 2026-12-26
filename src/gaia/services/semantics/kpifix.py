@@ -42,7 +42,9 @@ ALONE_OK = (
     "This calculation publishes on its own, so another KPI on the same metric view is stopping it. "
     "Fix that one first."
 )
-_NOT_THE_FORMULA = re.compile(r"PERMISSION|PRIVILEGE|^waiting for the owner|^set semantics\.", re.I)
+_NOT_THE_FORMULA = re.compile(
+    r"PERMISSION|PRIVILEGE|^waiting for the owner|^set semantics\.|Gaia didn't make it", re.I
+)
 
 
 def _error_key(error: str) -> str | None:

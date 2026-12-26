@@ -26,6 +26,7 @@ from gaia.domain.pipelines import (
 )
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.mapping import copies
 from gaia.services.mapping.codegen import Plan, artifact_id, behind, build_plan, inputs_hash
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.target import BATCH, write_mode
@@ -127,6 +128,12 @@ def shape_for(g: Gaia, t: Target) -> Shape | list[str]:
     if t.mode == "append":
         if corrected_use.used(g, corrected_use.PROJECT, t.project.project_id):
             return [f"{t.project.name}: {corrected_use.ONLY_NEW}"]
+        if copies.left_out(g, t.project, t.plan.driving):
+            table = AssetRef.parse(t.plan.driving).table
+            return [
+                f"{t.project.name}: it only adds new rows, so it can't tell which rows of {table} are copies of "
+                "older ones. Let it load with merge, or take back the choice to leave exact copies out"
+            ]
         if union:
             return [f"{t.project.name}: an append load into a union target isn't drafted; load it with merge"]
         names = {n.lower() for n, _, _ in t.plan.columns}
@@ -460,6 +467,13 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
         if t.mode not in ("merge", "append"):
             extra["problems"].append(f"{t.project.name}: write mode {t.mode} isn't supported by SQL jobs")
             continue
+        if not t.plan.business_keys:  # every run reads the sources whole, so it would add every row again
+            extra["problems"].append(
+                f"{t.project.name}: {t.plan.target_object} has no business key, so a run can't tell which rows "
+                "are there already and would add all of them again. Choose the columns that tell its rows apart "
+                "in the mapping, then draft the pipeline again"
+            )
+            continue
         exps, ds_rules, _ = expectations(g, t)
         blocking = [e.model_copy(update={"action": "fail"}) for e in exps if e.action != "warn"]
         extra["expectations"] += len(blocking)
@@ -470,7 +484,7 @@ def build_job_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineS
                 name=t.project.model.target,
                 layer="silver",
                 kind="merge_task",
-                sql=t.plan.code_sql,
+                sql=t.plan.code_sql.replace(f"'{BATCH}'", BATCH_SQL),
                 keys=t.plan.business_keys,
                 expectations=blocking,
                 target=t.plan.target_object,

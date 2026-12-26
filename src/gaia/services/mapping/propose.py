@@ -14,7 +14,7 @@ from gaia.domain.contracts import MappingDecisionV2 as MappingDecision
 from gaia.domain.contracts import MappingsResponseV2 as MappingsResponse
 from gaia.domain.contracts import TransformType
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.mapping import TargetColumn
+from gaia.domain.mapping import TargetColumn, sql_type
 from gaia.domain.nested import parts_of, table_and_column
 from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
@@ -23,7 +23,7 @@ from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import REGISTRY, render
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
-from gaia.services.mapping import blanks
+from gaia.services.mapping import blanks, copies
 from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
 from gaia.services.mapping.grain import REPEAT_SHARE, adds_up
 from gaia.services.mapping.joinfix import fix_edges
@@ -441,6 +441,7 @@ def validate_sample(
     read = read_refs(qexpr, project)
     rows, nulls = int(row["n"] or 0), int(row["nulls"] or 0)
     rtype = str(row["t"] or "void")
+    type_ok = rtype == "void" or type_fit(target.type, rtype) == 1.0 or family(target.type) == family(rtype)
     return {
         "compiled": True,
         "expr": kept,
@@ -448,11 +449,35 @@ def validate_sample(
         "sample_rows": rows,
         "null_rate": round(nulls / rows, 4) if rows else 0.0,
         "result_type": rtype,
-        "type_ok": rtype == "void"
-        or type_fit(target.type, rtype) == 1.0
-        or family(target.type) == family(rtype),
+        "type_ok": type_ok,
+        **({} if type_ok else {"cast_fails": _not_converted(g, qexpr, frm, target.type, rows - nulls)}),
         "joins_used": [str(j["right_asset"]) for j in path],
     }
+
+
+def _not_converted(g: Gaia, sql: str, frm: str, typ: str, filled: int) -> int:
+    """How many of the sampled values the code's own cast to the new column's type can't turn into it."""
+    try:
+        r = g.engine.sql(
+            f"SELECT SUM(CASE WHEN v IS NOT NULL AND try_cast(v AS {sql_type(typ)}) IS NULL THEN 1 ELSE 0 END) AS n "
+            f"FROM (SELECT {sql} AS v {frm}) x"
+        )[0]
+    except Exception:  # one type never becomes the other
+        return filled
+    return int(r["n"] or 0)
+
+
+def counts_rows(name: str, table: str, keys: list[str]) -> bool:
+    """Whether a count's name says nothing but what one row of the table is. late_order_count also says which orders,
+    and customer_count on customer_orders names the customers and not the orders: both are asked about."""
+
+    def words(text: str, *off: str) -> list[str]:
+        return [w.rstrip("s") for w in re.split(r"[_\W]+", text.lower()) if w and w not in off]
+
+    # the last word is the thing itself. A key of several columns has none that stands for the row
+    named = [words(table), *([words(keys[0], "id", "key", "no")] if len(keys) == 1 else [])]
+    said = set(words(name, "count", "cnt", "num"))
+    return said <= {w for ws in named for w in ws} and any(ws and ws[-1] in said for ws in named)
 
 
 def counted(
@@ -478,12 +503,7 @@ def counted(
     alias, table = project.aliases()[driving], AssetRef.parse(driving).table
     one = colref(alias, keys[0])
 
-    def words(name: str) -> set[str]:
-        return {w.rstrip("s") for w in re.split(r"[_\W]+", name.lower()) if w}
-
-    same = bool(
-        (words(t.name) - {"count", "cnt", "num"}) & (words(table) | words(keys[0]) - {"id", "key", "no"})
-    )
+    same = counts_rows(t.name, table, keys)
     return d.model_copy(
         update={
             "source_refs": [f"{driving}.{keys[0]}"],
@@ -662,9 +682,10 @@ def write_mapping(
         "published_hash": None,
         "publish_error": None,
     }
-    items.add_version(
-        g.store, "mapping", cur, row, actor=proposed_by, actor_type=ActorType.AI, action="propose:ai"
-    )
+    with items.decision_stands(f"mapping {mid}"):
+        items.add_version(
+            g.store, "mapping", cur, row, actor=proposed_by, actor_type=ActorType.AI, action="propose:ai"
+        )
     stats.mappings_proposed += 1
 
 
@@ -729,15 +750,16 @@ def _mark_all(g: Gaia, project: Project, status: Status, reason: str, stats: Map
             "published_hash": None,
             "publish_error": None,
         }
-        items.add_version(
-            g.store,
-            "mapping",
-            cur,
-            row,
-            actor="gaia:map-propose",
-            actor_type=ActorType.SERVICE,
-            action=f"mark:{status.value}",
-        )
+        with items.decision_stands(f"mapping {mid}"):
+            items.add_version(
+                g.store,
+                "mapping",
+                cur,
+                row,
+                actor="gaia:map-propose",
+                actor_type=ActorType.SERVICE,
+                action=f"mark:{status.value}",
+            )
         if status == Status.PENDING_AI:
             stats.pending_ai += 1
         else:
@@ -904,7 +926,7 @@ def shape_rows(
     """Row filters, then grain and aggregation (spec 10.8 #2, #4, #7). A model failure here leaves the
     mappings in place and is reported."""
     from gaia.services.mapping.filters import propose_filters
-    from gaia.services.mapping.grain import propose_grain
+    from gaia.services.mapping.grain import LIVE, aggregation_id, propose_grain
 
     try:
         stats.filters_proposed += len(propose_filters(g, gateway, project, owner, stats))
@@ -912,6 +934,9 @@ def shape_rows(
             stats.grain_mismatches.append(project.name)
     except (BudgetExceeded, AIFailed) as e:
         stats.errors.append(f"{project.name}: grain and filters not proposed: {e}")
+    grouped = items.get_current(g.store, "map_aggregation", aggregation_id(project))
+    if copies.counts_twice(project, grouped is not None and grouped["status"] in LIVE):
+        stats.filters_proposed += copies.ask(g, project, driving) is not None
 
 
 def propose(g: Gaia, projects: list[str] | None = None, *, run_id: str | None = None) -> MapStats:

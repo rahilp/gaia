@@ -133,6 +133,11 @@ class DatabricksContextCollector:
             log.debug("tags unavailable for %s: %s", asset, e)
         return table_tags, col_tags
 
+    def columns(self, asset: AssetRef) -> dict[str, str]:
+        """Column name -> data type, in one statement: ``describe`` takes two more for the tags."""
+        cols, _ = describe_extended(self.runner, asset)
+        return {str(c["col_name"]): str(c.get("data_type") or "string") for c in cols}
+
     def describe(self, asset: AssetRef) -> TableSchema:
         cols, detail = describe_extended(self.runner, asset)
         table_tags, col_tags = self._tags(asset)
@@ -180,6 +185,18 @@ class DatabricksContextCollector:
             log.warning("lineage unavailable for %s: %s", asset, e)
             return Lineage(unread=True)
         return Lineage(upstream_tables=sorted(up), downstream_tables=sorted(down), column_edges=edges)
+
+    def tables_beside(self, asset: AssetRef) -> Lineage:
+        """``lineage`` without the columns, for a page: the tables one step away, in one statement. The column log
+        is far bigger, and reading it takes most of the time."""
+        aid = asset.asset_id.lower()
+        try:
+            rows = self._table_edges({aid}, self._since())
+        except Exception as e:
+            log.warning("lineage unavailable for %s: %s", asset, e)
+            return Lineage(unread=True)
+        up, down = {s for s, t in rows if t == aid} - {aid}, {t for s, t in rows if s == aid} - {aid}
+        return Lineage(upstream_tables=sorted(up), downstream_tables=sorted(down))
 
     def _table_edges(self, ids: set[str], since: str) -> list[tuple[str, str]]:
         if not ids:

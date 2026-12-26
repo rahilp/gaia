@@ -49,8 +49,12 @@ def _function(r: dict[str, Any], what: str) -> str:
 
 
 def _sees(groups: Any, exempt: Any) -> str:
-    """True for a member of ``groups`` or one of GAIA's own principals; no group at all sees nothing."""
-    parts = [f"is_account_group_member({string_literal(str(g))})" for g in groups or []]
+    """True for a member of ``groups``, a person named in them by email (D-272), or one of GAIA's own principals;
+    no group at all sees nothing."""
+    named = [str(g) for g in groups or []]
+    parts = [f"is_account_group_member({string_literal(g)})" for g in named if "@" not in g]
+    if people := [string_literal(g.lower()) for g in named if "@" in g]:
+        parts.append(f"lower(session_user()) IN ({', '.join(people)})")
     who = [string_literal(str(p)) for p in exempt or []]
     if who:
         parts.append(f"session_user() IN ({', '.join(who)})")

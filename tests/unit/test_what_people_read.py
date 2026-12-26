@@ -128,7 +128,7 @@ def test_columns_left_without_a_mask_are_counted_only_when_a_choice_is_missing()
 def test_a_person_is_no_group_and_the_error_says_so_without_the_field_name() -> None:
     assert is_group("retail-analysts") and not is_group("ana@x.example") and not is_group("")
     with pytest.raises(ValidationError) as x:
-        GovernanceConfig(clear_groups=["ana@x.example"])
+        GovernanceConfig(broad_groups=["ana@x.example"])
     (said,) = plain_errors(x.value, "governance").values()
     assert said == "Choose groups only. Gaia doesn't give access to one person or a service principal."
 

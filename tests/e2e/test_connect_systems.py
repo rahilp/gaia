@@ -19,6 +19,7 @@ from gaia.ui.model import AppModel
 ANA = Actor(name="ana@example.com", groups=[])
 BEN = Actor(name="ben@example.com", groups=[])
 VIEWER = Actor(name="vic@example.com", groups=[])
+ROOT = Actor(name="root@example.com", groups=[])
 LANDS = "raw_zone.claims"
 
 
@@ -70,7 +71,7 @@ def g(cfg, store):
                 "created_by": "t",
                 "created_at": now,
             }
-            for a, r in ((ANA, "engineer"), (BEN, "engineer"), (VIEWER, "viewer"))
+            for a, r in ((ANA, "engineer"), (BEN, "engineer"), (VIEWER, "viewer"), (ROOT, "admin"))
         ],
     )
     cfg.pipelines.promotion_second_person = True
@@ -383,6 +384,85 @@ def test_with_cicd_it_opens_a_pull_request_and_creates_nothing(g) -> None:
     assert sent == [("gaia/connect_claims/v1", ["connect/claims/README.md", "connect/claims/databricks.yml"])]
     assert not g.pipeline_ops.made
     assert AppModel(g, ANA).systems()[0]["state"][0] == "Sent to Git"
+
+
+def _grants(p) -> str:
+    return "\n".join(s["sql"] for s in p.steps)
+
+
+def test_an_admin_drafts_approves_and_creates_alone_and_it_is_marked(g) -> None:
+    g.cfg.review.two_people = False
+    sid = connect.draft(g, ask(), ROOT)["system_id"]
+    m = AppModel(g, ROOT)
+    row = m.item("source_system", sid)["row"]
+    assert m.review.may(ROOT, row, "source_system", "approve")
+    assert "you have Gaia create the load yourself" in m.after_system(row)
+    assert "second engineer" not in m.after_system(row)
+    assert "second engineer" in AppModel(g, ANA).after_system(row)
+    ReviewService(g.store).approve("source_system", sid, ROOT)
+    requests.request(g, sid, "connect", ROOT)
+    requests.carry_out(g, sid)
+    assert len(g.pipeline_ops.made) == 1
+    (made,) = g.store.select("gaia_audit_log", {"entity_id": sid, "action": "created"})
+    assert made["sod_exception"] == "self_promotion"
+
+    g.cfg.review.two_people = True  # a company that wants two people still gets them
+    assert "second engineer" in m.after_system(row)
+    with pytest.raises(PermissionError):
+        connect.create(g, sid, ROOT)
+
+
+def test_the_grants_name_who_the_jobs_run_as_when_gaia_knows(g, monkeypatch) -> None:
+    monkeypatch.delenv("GAIA_JOB_PRINCIPAL", raising=False)
+    assert "<service principal that runs Gaia's jobs>" in _grants(connect.plan(g, ask()))
+    g.runtime = SimpleNamespace(job_run_as=lambda job: "gaia-jobs")
+    said = _grants(connect.plan(g, ask()))
+    assert "ON SCHEMA `raw_zone`.`claims` TO `gaia-jobs`;" in said and "<service principal" not in said
+
+
+def test_a_schema_that_isnt_there_is_a_step_and_one_that_is_isnt(g) -> None:
+    assert "CREATE SCHEMA" not in _grants(connect.plan(g, ask()))
+
+    class Missing(NoTables):
+        def __init__(self, error: str) -> None:
+            super().__init__()
+            self.error = error
+
+        def sql(self, q: str):
+            raise RuntimeError(self.error)
+
+    g.engine = Missing("[SCHEMA_NOT_FOUND] The schema `raw_zone`.`claims` cannot be found.")
+    p = connect.plan(g, ask())
+    said = _grants(p)
+    assert said.index("CREATE SCHEMA IF NOT EXISTS `raw_zone`.`claims`;") < said.index("GRANT USE SCHEMA")
+    assert "CREATE CATALOG" not in said
+    assert "Create the schema the tables land in" in p.files["README.md"]
+    g.engine = Missing("[INSUFFICIENT_PERMISSIONS] no USE SCHEMA")  # Gaia can't tell, so it doesn't claim it
+    assert "CREATE SCHEMA" not in _grants(connect.plan(g, ask()))
+
+
+def test_a_whole_schema_is_called_every_table_in_it(g) -> None:
+    p = connect.plan(
+        g,
+        ask(
+            "PostgreSQL",
+            tables=[
+                {"database": "dispatch", "schema": "public"},
+                {"database": "dispatch", "schema": "hr", "table": "people"},
+            ],
+        ),
+    )
+    said = p.files["README.md"] + "\n".join(p.warnings)
+    assert "Copies 1 table and every table in dispatch.public from PostgreSQL" in said
+    assert "Every table in dispatch.public is copied" in said and "(every table)" not in said
+    assert "List at least one table" in problems(g, ask(tables=[]))
+    assert connect.WHOLE_SCHEMA in problems(g, ask(tables=[]))
+
+
+def test_the_form_suggests_where_a_system_lands(g) -> None:
+    got = AppModel(g, ANA).suggest_landing("Dispatch system")
+    assert got["connection"] == "dispatch_system" and got["lands_in"].endswith(".dispatch_system_raw")
+    assert AppModel(g, ANA).suggest_landing("") == {"lands_in": "", "connection": ""}
 
 
 # -- Databricks -------------------------------------------------------------------------------------------------

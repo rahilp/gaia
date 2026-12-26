@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import difflib
 from datetime import date
 from typing import Any
 
 from sqlglot import exp
 
 from gaia.domain.assets import AssetRef
-from gaia.services import sqlsafe
+from gaia.services import snapshot, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
 
@@ -25,8 +26,20 @@ def variant_sql(expression: str, filters: list[str]) -> str:
     return f"{expression} FILTER (WHERE {cond})"
 
 
+def _column_types(g: Gaia, asset: str) -> dict[str, str]:
+    """The table's columns and their types now, asked once for one page or one decision."""
+
+    def ask() -> dict[str, str]:
+        ref = AssetRef.parse(asset)
+        if callable(only := getattr(g.collector, "columns", None)):
+            return dict(only(ref))
+        return {c.name: c.data_type for c in g.collector.describe(ref).columns}
+
+    return snapshot.once(("columns", asset), ask)
+
+
 def measure_columns(g: Gaia, asset: str) -> set[str]:
-    return {c.name for c in g.collector.describe(AssetRef.parse(asset)).columns}
+    return set(_column_types(g, asset))
 
 
 embeddable = sqlsafe.embeddable
@@ -50,11 +63,12 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
     except sqlsafe.UnsafeSQL as e:
         raise SQLCheckError(str(e)) from e
     if not sqlsafe.has_aggregate(tree):
-        raise SQLCheckError("a KPI must be an aggregate (SUM, COUNT, AVG ...)")
+        raise SQLCheckError(_one_number(tree))
     try:
-        qualified, _ = qualify_expr(sql, {"source": measure_columns(g, asset)})
+        have = measure_columns(g, asset)
+        qualified, _ = qualify_expr(sql, {"source": have})
     except ExprError as e:
-        raise SQLCheckError(str(e)) from e
+        raise SQLCheckError(_no_column(tree, have) or str(e)) from e
     try:
         g.engine.sql(f"SELECT {qualified} AS v FROM {g.engine.table_name(AssetRef.parse(asset))} AS source")
     except Exception as e:
@@ -63,6 +77,27 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
         return sqlsafe.checked_expression(sql)
     except sqlsafe.UnsafeSQL as e:
         raise SQLCheckError(str(e)) from e
+
+
+def _one_number(tree: exp.Expr) -> str:
+    col = tree.find(exp.Column)
+    name = col.name if col is not None else "column"
+    return (
+        "A KPI is one number for the whole table, so its formula has to add up, average or count something. For "
+        f"example SUM({name}) or AVG({name})."
+    )
+
+
+def _no_column(tree: exp.Expr, have: set[str]) -> str:
+    """Which word of the formula isn't a column of the table, and the column it was probably meant to be."""
+    known = {c.lower(): c for c in have}
+    for col in tree.find_all(exp.Column):
+        if len(col.parts) == 1 and col.name.lower() not in known:
+            near = difflib.get_close_matches(col.name.lower(), list(known), 1, 0.6)
+            return f"This table has no column called {col.name}." + (
+                f" Did you mean {known[near[0]]}?" if near else ""
+            )
+    return ""
 
 
 def read_from(g: Gaia, asset: str) -> AssetRef:
@@ -83,7 +118,7 @@ def not_a_number(g: Gaia, asset: str, sql: str) -> str:
         return "This formula gives text or a date. A KPI has to be a number."
     if value is not None:
         return ""
-    kinds = {c.name.lower(): c.data_type.lower() for c in g.collector.describe(AssetRef.parse(asset)).columns}
+    kinds = {name.lower(): kind.lower() for name, kind in _column_types(g, asset).items()}
     for node in sqlsafe.parse_one(sql).find_all(exp.Sum, exp.Avg):
         if isinstance(node.this, exp.Column) and kinds.get(node.this.name.lower(), "").startswith(TEXT):
             what = "added up" if isinstance(node, exp.Sum) else "averaged"

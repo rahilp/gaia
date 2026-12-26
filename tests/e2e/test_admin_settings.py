@@ -110,8 +110,12 @@ def test_scope_preview_grants_and_waiting(g, admin, monkeypatch) -> None:
     p = admin.scope_preview([*before, "newcat.sales.*"], ["gaia_demo.crm.*"])
     assert p["needs_grants"] == ["newcat.sales"] and p["new_patterns"] == ["newcat.sales.*"]
     assert p["dropped"] and all(a.startswith("gaia_demo.crm.") for a in p["dropped"])
-    script = admin.grant_script(p["new_patterns"])
+    script = admin.grant_script(p["new_patterns"], exclude=["gaia_demo.crm.*"])
     assert "`newcat`.`sales`" in script and "gaia_demo" not in script
+    # what is left out counts before it is saved: that schema isn't opened whole
+    part = admin.grant_script(p["new_patterns"], exclude=["newcat.sales.pay*"])
+    assert "ON SCHEMA `newcat`.`sales`" not in part and "pay" in part
+    assert admin.grant_reach(p["new_patterns"], ["newcat.sales.pay*"])["partly"] == ["newcat.sales"]
     admin.save_scope([*before, "newcat.sales.*"], ["gaia_demo.crm.*"], note="add sales")
     assert admin.settings()["waiting_grants"] == ["newcat.sales"]
     assert admin.check_scope_grants() == ["newcat.sales"]  # still nothing discovered there
@@ -598,3 +602,80 @@ def test_users_and_roles_changes_a_person_in_a_window(app_env) -> None:
     assert not at.exception, at.exception
     held = {r["role"] for r in app_env.store.select("gaia_roles") if r["principal"] == group}
     assert held == {"engineer", "data_viewer"}
+
+
+def test_an_area_starts_from_a_schema_without_an_owner(app_env, monkeypatch) -> None:
+    """Nobody types a pattern for tables Gaia already knows have no owner: one button fills the form."""
+    from gaia.ui.model import AppModel
+
+    monkeypatch.setattr(AppModel, "assets", lambda self: ["main.fleet_ops.trucks"])
+    at = _settings_app(app_env, "owners")
+    start = next(b for b in at.button if str(b.key).startswith("own_start_"))
+    schema = str(start.key).removeprefix("own_start_")
+    start.click().run()
+    assert not at.exception, at.exception
+    tables = next(x for x in at.text_input if x.label == "Tables")
+    assert tables.value == f"{schema}.*"
+    next(x for x in at.text_input if x.label == "Owner").set_value("Dana Lee, VP Finance").run()
+    at.button(key="own_save").click().run()
+    assert not at.exception, at.exception
+    assert not at.error, [e.value for e in at.error]
+    assert [f"{schema}.*"] in [d.tables for d in _live().cfg.ownership.domains]
+
+
+def test_the_versions_to_go_back_to_leave_out_the_one_in_force(app_env) -> None:
+    at = _settings_app(app_env, "privacy")
+    at.toggle(key="pv_send").set_value(False).run()
+    _save(at, "privacy")
+    at.session_state["set_page"] = "history"
+    at.run()
+    assert not at.exception, at.exception
+    pick = next(x for x in at.selectbox if x.label == "Version")
+    assert "as Gaia was installed" in pick.options[0]
+    assert not any("version 1" in o and o.startswith("Privacy") for o in pick.options)
+
+
+def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
+    at = _settings_app(app_env, "roles")
+    group = ENGINEER.groups[0]
+    before = app_env.store.select("gaia_roles")
+    at.button(key=f"person_{group}").click().run()
+    save = at.button(key=f"per_{group}_save")
+    assert not save.disabled
+    save.click().run()
+    assert any("Nothing has changed yet" in w.value for w in at.warning)
+    at = _settings_app(app_env, "roles")
+    at.button(key="people_add").click().run()
+    at.button(key="per_new_save").click().run()
+    assert any("Pick a person or group first" in w.value for w in at.warning)
+    assert app_env.store.select("gaia_roles") == before
+
+
+def test_help_opens_at_the_page_someone_came_from(app_env) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_screen, args=("Help",), default_timeout=300)
+    at.session_state["act_as"] = app_env.admin_principal()
+    at.session_state["_came_from"] = "Governance"
+    at.run()
+    assert not at.exception, at.exception
+    first = at.expander[0]
+    assert first.label == "**Governance**: about the page you came from" and first.proto.expanded
+
+
+def _main() -> None:
+    from gaia.ui.screens import main
+
+    main()
+
+
+def test_the_user_menu_leads_an_admin_to_users_and_roles(app_env) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_main, default_timeout=300)
+    at.session_state["act_as"] = app_env.admin_principal()
+    at.run()
+    assert not at.exception, at.exception
+    at.button(key="who_roles").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["set_page"] == "roles"

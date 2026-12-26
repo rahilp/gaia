@@ -93,7 +93,7 @@ def _probe(
     return int(r["n"] or 0), int(r["hit"] or 0)
 
 
-NOT_ONE_COLUMN = "This kind of rule isn't about one column's values, so Gaia can't follow it back."
+NOT_ONE_COLUMN = "This kind of rule isn't about one column's values, so there is no single place it went wrong. See the rows that fail it, and fix them where they come from."
 
 
 def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict[str, Any]:
@@ -276,8 +276,10 @@ def save(
     sens: Sensitivity,
     why: str,
     leftover: list[dict[str, Any]],
+    left: int | None = None,
 ) -> None:
-    """The origin of one failing rule, replacing the last one."""
+    """The origin of one failing rule, replacing the last one. ``left``: rows that still fail in the corrected
+    copy, when the table has corrections."""
     try:
         t = trace(g, asset, schema, res.spec)
     except Exception as e:
@@ -305,6 +307,7 @@ def save(
         "source_system": _source_system(g, at),
         "leftover": leftover,
         "asked": False,
+        **({"left": left} if left is not None else {}),
     }
     g.store.delete(TABLE, {"rule_id": res.rule_id})
     g.store.insert(

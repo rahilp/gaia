@@ -207,8 +207,8 @@ short set of numbered steps. The steps across the top show what's done (✓) and
 step that still needs you. Each step says what it's for and has one main button. Click any step
 across the top to jump straight to it, forward or back, or use **Next** and **Back**.
 
-You approve and reject right on the step. The list on the left has everything waiting, with how sure Gaia is: **Sure**,
-**Fairly sure** or **Not sure**. Click a row to see the draft and why Gaia thinks so on the right, then **Approve**,
+You approve and reject right on the step. The list on the left has everything waiting, with how sure Gaia is as a
+percentage, such as **95% confident**. Click a row to see the draft and why Gaia thinks so on the right, then **Approve**,
 change it, or reject it. The next one opens on its own. Engineers also get one button that approves every item Gaia is
 at least 90% sure of (you can change that number in **Settings → Review and publishing**). Generated code and KPI
 versions open on their own page, because you need to read the code or compare the versions first.
@@ -249,7 +249,10 @@ status A or F count as active". Each rule has:
   column that carries it.
 
 A rule needs **two approvals**: the business owner (or a helper) approves the statement, then an engineer
-approves the SQL. Until both are in, nothing can use it.
+approves the SQL. Until both are in, nothing can use it. An admin can give both, one after the other on the same page.
+If only the SQL is edited, the approval of the statement stays.
+
+Rejected and retired rules are under **Rejected or retired** on the same page, with a button to put them back in review.
 
 Mappings, row filters, KPIs and quality checks use a rule by name: write `RULE('active-member')` in their
 SQL. Each rule card lists everything that uses it. A **validation** rule (what the data must satisfy) also
@@ -384,7 +387,10 @@ KPI owners, engineers and admins can edit it; changes are audited.
 1. **Draft rules**: Gaia proposes rules for each table, such as "Order Date is never in the future", and
    test-runs each on today's data.
 2. **Review rules**: each card says how many rows the rule would fail today. A rule that fails more than 20% is
-   flagged: either the data has a problem or the rule is wrong. Only approved rules run.
+   flagged: either the data has a problem or the rule is wrong. Only approved rules run. A rule that can't run,
+   for example because it names a column that isn't there, can't be approved: Gaia says what is wrong with it.
+   **Rules already decided**, below the list, has every approved, rejected and retired rule. Open one there to
+   change it, retire it, or bring it back.
 3. **Run checks**: approved rules run every day with no AI calls. **Run approved rules** runs them now.
 4. **Fix what fails**: scores, failing rules and incidents. Gaia opens an incident when something jumps, for
    example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner. Assign an incident
@@ -409,7 +415,8 @@ fail. Nothing changes until someone approves.
   personal, and Gaia drafts a correction once it has read the table again.
 - **Correct it yourself** is for when you know the answer: say what each value should be, write the values
   differently, fill blanks from another column, or leave bad values blank. Gaia tests it on the table, and it
-  is approved like any other.
+  is approved like any other. A value that can't be right, such as a word in a number column or a code that isn't
+  in the table it points to, is refused with the reason.
 - **Where it started** names the first table that already has the problem, as far back as Databricks has a record.
   **Message for the owner** has a text to copy, so it can be corrected at the source. Gaia doesn't send it.
 
@@ -809,7 +816,7 @@ Good to know:
 The **Jobs** page shows everything Gaia does in one place. **Queued and running now** is at the top. Under it, each
 job says whether it runs by itself and when it's next, how its last run went, and what waits for you. You rarely
 need to start one. While a job is queued or running its button is off, here and on every other page, and the page says why,
-so nobody starts it twice.
+so nobody starts it twice. **Details** on a recent run says what it did, or what went wrong.
 
 You can leave a page after pressing a button. Gaia keeps going, and the page shows how it went when you come back.
 That's also true for drafting inside a page and for approving many at once. If the app restarts in the middle of
@@ -852,7 +859,7 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 
 | Section | What it controls |
 |---|---|
-| **Tables** | Which tables Gaia looks at. Before you save, it shows which tables come in and which drop out. A new catalog or schema shows the grants to run, and waits for them until Gaia can read it. |
+| **Tables** | Which tables Gaia looks at. Before you save, it lists by name which tables come in and which drop out. Tables Gaia built are included until you leave them out. The dev, production, quarantine and check tables its pipelines write are left out unless you name one in full. A new catalog or schema shows the grants to run, and waits for them until Gaia can read it. |
 | **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping: turn both on together and Pipelines starts by itself when Mapping is ready. Mapping, KPIs, Pipelines and Governance need their schema set first. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
 | **Schedules** | When each Gaia job runs, its time zone, its next run in your own time, and turning one off. It also lists what starts without a schedule. Changes survive Gaia updates. Saving starts a small job that applies it. |
 | **Alerts** | The Teams or Slack webhooks for the daily summary and for problems, with **Send a test**, and who gets an email when a Gaia job fails. Gaia puts a webhook address straight into Databricks secrets (scope `gaia`) and never shows it again. |

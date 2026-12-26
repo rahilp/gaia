@@ -659,15 +659,16 @@ def write_joins(
 @ai_lineage.scoped
 def _write(g: Gaia, cur: dict[str, Any] | None, row: dict[str, Any], by: str, call: Any) -> None:
     ai_lineage.adopt(call)
-    items.add_version(
-        g.store,
-        "map_join",
-        cur,
-        row,
-        actor=by,
-        actor_type=ActorType.AI if by.startswith("ai:") else ActorType.SERVICE,
-        action="propose:join",
-    )
+    with items.decision_stands(f"join {row['join_id']}"):
+        items.add_version(
+            g.store,
+            "map_join",
+            cur,
+            row,
+            actor=by,
+            actor_type=ActorType.AI if by.startswith("ai:") else ActorType.SERVICE,
+            action="propose:join",
+        )
 
 
 def current_joins(g: Gaia, project: Project) -> list[dict[str, Any]]:

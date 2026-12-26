@@ -383,3 +383,36 @@ A count has no source column, so a model often left it "unmapped", and the only 
 
 ### D-270 A page whose sign-in ran out loads itself again (2026-12-25)
 Databricks sends the user's token when a page opens and doesn't renew it there. After about an hour Gaia couldn't read the person's groups, and an admin whose role comes from a group read "You don't have access yet". Gaia now remembers, per browser session, only that the groups could be read before; when that stops working it reloads the page, which signs in again. It doesn't keep using the old groups, so leaving a group still takes effect.
+
+### D-271 Match records leaves out what only uses another table's IDs, also in old drafts (2026-12-25)
+On a trucking company's tables Gaia asked whether the same `truck_id` is the same truck, 500 times, because trips, incidents and monthly numbers mention trucks. D-253 settled that for new drafts, and drafts made before it stayed. Now every daily run looks at its own drafts that nobody approved, changed or answered, and takes back those whose tables share their IDs; the reason is under "Nothing to match", where a person can still write rules. A field that has another value each time in such a table, like the city where a driver bought fuel, says nothing about the thing and no longer counts against it.
+
+### D-272 Gaia recommends, with why, and never applies it by itself (2026-12-25)
+Every question comes with Gaia's best answer and the reason, and nothing is preselected. Gaia takes back questions that its own evidence answers. Sure table keys and links can be approved together once all of them are shown (reverses "no bulk approval" in D-166). Match records shows a best guess per rule and pair (relaxes D-219 point 4). An unclear goal on Home gets a plan with the likeliest kind and tables filled in; only text with nothing to go on is asked about. The goal planner sees the names of all columns, not only approved ones, and never values (changes D-094). An admin may do every step of a goal, the security team's too (reverses that part of D-171). Real values can be opened to one person by email, besides groups. Records that share only a number while everything else differs stay apart until a person decides, and event tables are compared by the thing's distinct IDs.
+
+### D-273 Gaia writes only to what it made (2026-12-25)
+Gaia writes over a table or view only when its own records show it made it for that source or project. A KPI view keeps its published name, and a second table with the same name gets its schema in the view's name. A load carries a batch id that is checked before a retry, so a repeated load adds its rows once. A failed rebuild restores the version before it. An interrupted migration adds only the columns that are missing. Gaia grants only what its scope needs, table by table where a schema is partly in scope, and lists what stays open. Secrets are never sampled. Jobs run as a service principal by default. A Gaia role shows what the app can read, whatever the person's own access in Databricks is, and the install guide says so.
+
+### D-274 Rows are shown before they are lost, in three more places (2026-12-25)
+**Exact copies:** Gaia finds them when it drafts a mapping, shows them and recommends keeping one of each; no code is written until someone answers, and the build comparison gives totals both ways. **Releases:** the rows that the mapping's filters and joins leave out are shown before a pipeline goes to production. **Rebuilds:** the rows that a rebuild can't bring back are shown before anyone accepts losing them. Where Gaia can't tell which rows those are, it says so. A mapping edit that no longer fits the grouping is stopped on save, with a grouping that fits.
+
+### D-275 A decision stands, and what can't run isn't approved (2026-12-25)
+A job never replaces a version that a person decided since the job read it. A quality rule that can't run is never approved: a rule whose check changed, or whose last try failed, runs on today's data first, and any other has its columns looked up. Values typed in a correction are checked against the column and the rule. Counts of failing rows leave out what approved corrections put right. Changing only the SQL of a waiting business rule keeps the approval of its statement; changing anything else starts both again. IDs that join tables are masked with a code, also account and member numbers (changes D-252). Undoing a key's approval returns it to waiting and takes it out of the catalog. A new KPI starts without a table: Gaia recommends the likeliest and warns before calculating when the table doesn't fit.
+
+### D-276 Tables Gaia builds stay in scope (2026-12-25)
+A table built from an approved mapping or matching plan stays in scope without a pattern, until someone leaves it out. Copies that pipelines write (dev, production, set-aside rows, key checks) come in only when named in full. Leaving a table out always wins.
+
+### D-277 A save asks the warehouse each thing once (2026-12-25)
+A decision, role change or settings save keeps what it read itself for at most five seconds, and forgets a table when it writes to it; the write still names the version and status it read. The audit row that says a change is done is written beside the page, and whoever reads the log through the app waits for it; the row that says it was attempted still comes first. Lineage on Tables is read last and kept ten minutes. `tests/e2e/test_saving_statements.py` limits how many statements a save may take.
+
+### D-278 Narrow pages, touch and keyboard (2026-12-25)
+Narrow pages stack table rows by the page's own width. What shows on hover always shows on a touch screen. A popover opened by keyboard takes the focus and gives it back. A pipeline check is shown as the condition a row passes, in words; the SQL that runs is unchanged.
+
+### D-279 A SQL job adds a row once (2026-12-25)
+Tables that existed before Gaia, and every table when the pipeline style is `sql_job`, load through SQL jobs. Each run reads the sources whole, and append mode was a plain `INSERT`, so every run added all rows again. An append is now a `MERGE` that only inserts keys the table doesn't have. Without a business key Gaia can't tell which rows are there, so it doesn't draft the job and says to choose one. Jobs drafted before get new code to approve at the next draft.
+
+### D-280 Building says each thing once (2026-12-25)
+Mapping, Pipelines and KPIs say each thing once, in words and not scores, and a step gets a tick only when it is really done. Before a release Gaia shows full table names, cost, how to undo and today's failing rows. A grouped count can't be lost by approving or rejecting it. Sources that are in the catalog already, with nothing unclear, are confirmed together in one click, never by themselves. A waiting source doesn't stop a release; a rejected one that the code still loads does.
+
+### D-281 How sure Gaia is shows as a percentage (2026-12-25)
+A draft shows "95% confident" instead of "Sure", "Fairly sure" or "Not sure", everywhere. The color still says whether it can be approved together with others. The number is never rounded up, so nothing reads as 90% that approve-all leaves out. A draft that asks a question, or that a person wrote, still shows no percentage.

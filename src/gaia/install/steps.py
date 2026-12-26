@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from gaia.adapters.databricks.grant_scope import FINDER_COLUMN
 from gaia.adapters.databricks.grants import archive_volume_grants, grant_script
 from gaia.install import APP_NAME, MODULES
 from gaia.install.answers import InstallAnswers, bundle_vars
@@ -199,7 +200,7 @@ def manual_todos(ctx: Ctx) -> list[str]:
     if a.query_history.pii_access:
         out.append(
             f"Account console: add {ctx.job_principal} to the account group databricks_pii_access, so GAIA can read "
-            "query text in system.query.history (D-041)."
+            "query text in system.query.history."
         )
     if a.target == "customer_sp":
         out.append(
@@ -238,19 +239,27 @@ def write_grant_files(ctx: Ctx, stem: str, sql_text: str, *, with_permissions: b
 
 
 def _run_grant_files(ctx: Ctx, sql_text: str, *, with_permissions: bool) -> None:
-    for i, s in enumerate(statements(sql_text), 1):
-        try:
-            ctx.db.sql(s, ctx.a.warehouse_id)
-        except SqlFailed as e:
-            if s.upper().startswith("GRANT INSERT ON SCHEMA"):  # optional (see the script's comment)
-                ctx.out(f"  note: {e}")
-                continue
-            raise StepFailed(f"grant statement {i} failed: {e}\nFix it, then rerun with --resume.") from None
+    _run_statements(ctx, statements(sql_text))
     if with_permissions:
         for note, argv in permission_commands(ctx):
             r = ctx.db.r.run(argv)
             if not r.ok:
                 ctx.out(f"  note: {note} ({_tail(r.text(), 1)})")
+
+
+def _run_statements(ctx: Ctx, stmts: list[str]) -> None:
+    for i, s in enumerate(stmts, 1):
+        try:
+            rows = ctx.db.sql(s, ctx.a.warehouse_id)
+            if FINDER_COLUMN in s:  # it returns the grants for single tables: they are run like the others
+                more = [str(r[0]).strip().rstrip(";") for r in rows if r and str(r[0]).startswith("GRANT ")]
+                ctx.db.allowed_sql.update(more)
+                _run_statements(ctx, more)
+        except SqlFailed as e:
+            if s.upper().startswith("GRANT INSERT ON SCHEMA"):  # optional (see the script's comment)
+                ctx.out(f"  note: {e}")
+                continue
+            raise StepFailed(f"grant statement {i} failed: {e}\nFix it, then rerun with --resume.") from None
 
 
 def _admin_box(ctx: Ctx, files: list[Path], extra: list[str]) -> None:
@@ -390,7 +399,13 @@ def s_app_principal(ctx: Ctx, step: Step) -> Outcome:
 
 
 def s_grants(ctx: Ctx, step: Step) -> Outcome:
-    sql_text = grant_script(ctx.cfg, ctx.job_principal, app_principal=ctx.app_principal, include_volume=False)
+    sql_text = grant_script(
+        ctx.cfg,
+        ctx.job_principal,
+        app_principal=ctx.app_principal,
+        include_volume=False,
+        tables=ctx.facts.get("tables", ()),
+    )
     files = write_grant_files(ctx, "grants-1", sql_text)
     out = _gate(
         ctx,
@@ -430,7 +445,9 @@ def s_grants_after_setup(ctx: Ctx, step: Step) -> Outcome:
 
 
 def s_grants_refresh(ctx: Ctx, step: Step) -> Outcome:
-    full = grant_script(ctx.cfg, ctx.job_principal, app_principal=ctx.app_principal)
+    full = grant_script(
+        ctx.cfg, ctx.job_principal, app_principal=ctx.app_principal, tables=ctx.facts.get("tables", ())
+    )
     stamp = utc_stamp(ctx.st.started_at or ctx.now())
     ctx.sdir.mkdir(parents=True, exist_ok=True)
     (ctx.sdir / f"grants-full-{stamp}.sql").write_text(full)
@@ -445,7 +462,17 @@ def s_grants_refresh(ctx: Ctx, step: Step) -> Outcome:
         ctx.out(f"  reminder: {', '.join(todo)} is still an admin to-do in the install record")
     if not new and not perms_changed:
         return Outcome(detail="grant script unchanged")
-    sql_text = "-- New since the last install or upgrade:\n" + "".join(f"{s};\n" for s in new)
+    said = "-- New since the last install or upgrade:\n"
+    if any(FINDER_COLUMN in s for s in new):
+        said += (
+            "-- The SELECT changes nothing. It returns the GRANTs for single tables of your scope: run those lines too, "
+            "before any REVOKE below.\n"
+        )
+    if any(s.startswith("REVOKE") for s in new):
+        said += (
+            "-- The REVOKEs take back wider access that earlier versions asked for and Gaia doesn't need.\n"
+        )
+    sql_text = said + "".join(f"{s};\n" for s in new)
     files = write_grant_files(ctx, f"grants-upgrade-{stamp}", sql_text, with_permissions=perms_changed)
     out = _gate(
         ctx,
@@ -530,7 +557,7 @@ def s_secrets_scope(ctx: Ctx, step: Step) -> Outcome:
     sh = ctx.sdir / "secrets-scope.sh"
     lines = [
         "#!/usr/bin/env bash",
-        "# GAIA's secret scope (D-155). Run as a workspace admin with the Databricks CLI signed in to",
+        "# GAIA's secret scope. Run as a workspace admin with the Databricks CLI signed in to",
         f"# {ctx.a.workspace.host}. It creates the scope and its ACLs only; it never writes a secret value.",
         "set -u",
         *[shlex.join(argv) for argv in secret_scope_commands(ctx)],

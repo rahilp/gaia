@@ -106,6 +106,26 @@ def font_css() -> str:
     return "<style>" + "".join(rules) + "</style>"
 
 
+# code: Streamlit's own colors are too light to read on the pale background
+CODE_COLORS = {
+    "function": "#0B5CAD",
+    "class-name": "#0B5CAD",
+    "variable": "#0B5CAD",
+    "property": "#0B5CAD",
+    "keyword": "#0B5CAD",
+    "boolean": "#A13C00",
+    "number": "#A13C00",
+    "constant": "#A13C00",
+    "string": "#0A6B33",
+    "comment": MUTED,
+    "operator": BODY,
+    "punctuation": BODY,
+}
+CODE_CSS = "\n".join(
+    f'  [data-testid="stCode"] .token.{kind} {{ color: {color} !important; }}'
+    for kind, color in CODE_COLORS.items()
+)
+
 CSS = f"""
 <style>
   /* page frame: white panels on a quiet canvas */
@@ -146,7 +166,7 @@ CSS = f"""
   [data-testid="stSidebarCollapseButton"] button::after {{ inset: -10px -8px -10px -12px; }}
   .gaia-crumbs {{ display: flex; align-items: center; gap: 9px; font-size: 13px; color: {MUTED}; white-space: nowrap; }}
   .gaia-crumbs b {{ color: {INK}; font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }}
-  .gaia-crumbs i {{ font-style: normal; color: #A3A1AE; }}
+  .gaia-crumbs i {{ font-style: normal; color: {MUTED}; }}
   .st-key-topbar [data-testid="stMarkdownContainer"] {{ margin: 0; }}
   [data-testid="stLayoutWrapper"]:has(> .st-key-topbar_find) {{ margin-left: auto; flex-shrink: 1; min-width: 150px; }}
   .st-key-topbar_help a {{ width: 38px; height: 38px; justify-content: center; border: 1px solid {BORDER};
@@ -214,6 +234,7 @@ CSS = f"""
   .st-key-foot_failing {{ padding: 0 20px 14px; }}
   [class*="st-key-panelhead_"] {{ padding: 14px 20px; min-height: 65px; }}
   [class*="st-key-prow_"] {{ padding: 14px 20px; border-top: 1px solid {BORDER}; }}
+  [class*="st-key-note_job_"] {{ padding: 0 20px 14px; }}
   .panel-title {{ font-size: 16px; font-weight: 600; color: {INK}; line-height: 1.4; }}
   .panel-sub {{ font-size: 13px; color: {MUTED}; margin-top: 2px; line-height: 1.5; }}
   [data-testid="stPopoverBody"] {{ border-radius: 12px; box-shadow: {E2}; border: 1px solid {BORDER}; }}
@@ -289,8 +310,9 @@ CSS = f"""
   .st-key-who [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"]::after {{ display: block; color: #A7A3BF;
     font-size: 12px; line-height: 1.4; }}
   /* it opens from the dark menu and took its dark background, with dark words on it */
-  /* a window opened from a popover lies over it */
-  body:has([data-testid="stDialog"]) [data-testid="stPopoverBody"] {{ visibility: hidden; }}
+  /* a window opened from a popover lies over it, but a popover opened inside the window stays in sight */
+  body:has([data-testid="stDialog"]):not(:has([data-testid="stDialog"] [data-testid="stPopoverButton"][aria-expanded="true"]))
+    [data-testid="stPopoverBody"] {{ visibility: hidden; }}
   [data-testid="stPopoverBody"]:has(.gaia-user) {{ background: #FFFFFF; color: {INK}; }}
   .gaia-user {{ font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }}
   .gaia-pill {{ display: inline-block; background: {SURFACE}; color: {BODY}; border-radius: 6px; padding: 1px 8px;
@@ -343,8 +365,7 @@ CSS = f"""
       border: 1px solid {BORDER}; border-radius: 12px; overflow: hidden; font-family: inherit; }}
   .gaia-facts > div {{ padding: 14px 20px; box-shadow: 1px 0 0 {BORDER}, 0 1px 0 {BORDER}; min-width: 0; }}
   .gaia-facts span {{ display: block; font-size: 13px; color: {MUTED}; margin-bottom: 4px; }}
-  .gaia-facts b {{ display: block; font-size: 15px; font-weight: 600; line-height: 1.4; white-space: nowrap;
-      overflow: hidden; text-overflow: ellipsis; }}
+  .gaia-facts b {{ display: block; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }}
   .gaia-facts small {{ display: block; margin-top: 2px; color: {MUTED}; font-size: 12px; overflow-wrap: anywhere; }}
   .gaia-ro {{ display: inline-flex; align-items: center; border-radius: 6px; padding: 2px 10px; font-size: 12px;
       font-weight: 500; color: {MUTED}; background: {SURFACE}; }}
@@ -573,6 +594,8 @@ def busy_css() -> str:
   {run} .stButton button, {run} .stFormSubmitButton button {{
     opacity: 0.72; transition: opacity 0.15s ease 0.25s;
   }}
+  /* the unseen button over a step or a row stays unseen: its "Go to step 3" lay over the step while Gaia worked */
+  {run} [class*="st-key-wizgo_"] .stButton button, {run} [class*="st-key-pick_"] .stButton button {{ opacity: 0; }}
   {run} {{ cursor: progress; }}
 </style>
 """
@@ -686,7 +709,7 @@ def command_css() -> str:
   [class*="st-key-qline_head_"] {{ border-top: 0; padding: 0 252px 0 0; }}
   [class*="st-key-qline_"] > [data-testid="stElementContainer"]:first-child {{ flex: 1 1 0% !important; min-width: 0; }}
   [class*="st-key-qline_"] .qrow {{ border-top: 0; padding: 0; }}
-  [class*="st-key-qacts_"] {{ flex: 0 0 auto; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }}
+  [class*="st-key-qacts_"] {{ flex: 0 0 auto; gap: 6px; justify-content: flex-end; flex-wrap: wrap !important; }}
   [class*="st-key-qacts_"] button {{ min-height: 36px; padding: 0 12px; font-size: 13px; white-space: nowrap; }}
   [class*="st-key-qacts_"] button p {{ font-size: 13px; }}
   [class*="st-key-qform_"] {{ background: {CANVAS}; border-radius: 10px; padding: 14px 16px 16px; margin-bottom: 12px; }}
@@ -838,6 +861,8 @@ def review_css() -> str:
   [class*="st-key-more_"] {{ padding: 8px 12px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-pad_small_"] {{ padding: 12px; }}
   .st-key-scroll_tables {{ max-height: 640px; overflow-y: auto; }}
+  /* above the open table instead of beside it: a short list, so the table it opens is in sight */
+  @container page (max-width: 900px) {{ .st-key-scroll_tables {{ max-height: 236px; }} }}
   .score {{ font-size: 13px; color: {MUTED}; font-variant-numeric: tabular-nums; flex: none; }}
   .score.bad {{ color: {BAD}; font-weight: 600; }}
   /* the audit log */
@@ -933,5 +958,61 @@ def review_css() -> str:
     [class*="st-key-prow_role_"] {{ flex-wrap: wrap !important; }}
     [class*="st-key-prow_role_"] > * {{ flex: 1 1 100% !important; max-width: 100% !important; }} .join-pic {{ grid-template-columns: 1fr; }}
     .row3 {{ grid-template-columns: 1fr; gap: 4px; }} }}
+  /* a phone: rows of a table become one under the other, and their heads go */
+  @container page (max-width: 620px) {{
+    .rowk, .rowl {{ grid-template-columns: minmax(0, 1fr); gap: 4px; }}
+    .rowk > *, .rowl > * {{ overflow-wrap: anywhere; }}
+    [class*="st-key-thead_"]:has(.rowk, .rowl) {{ display: none; }}
+    .st-key-cols_table .rowc:not(.head) > div:last-child::before {{ content: "Personal data: "; color: {MUTED}; }}
+    [class*="st-key-kpihead_"], [class*="st-key-qacts_"] {{ flex-wrap: wrap !important; }}
+    [class*="st-key-qacts_"] {{ width: 100% !important; max-width: 100%; }}
+    .sumrows b {{ min-width: 0; overflow-wrap: anywhere; }}
+  }}
+  @container page (max-width: 700px) {{
+    .failhead {{ display: none; }}
+    .failrow {{ grid-template-columns: minmax(0, 1fr); gap: 4px; }}
+    .failrow span:last-child {{ text-align: left; }}
+    .failrow .counted::after {{ content: " rows failing"; }}
+    .gt .chips {{ min-width: 220px; }}
+    [class*="st-key-prow_exp_"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {{ flex-wrap: wrap; }}
+    [class*="st-key-prow_exp_"] [data-testid="stColumn"] {{ flex: 1 1 calc(50% - 16px) !important; min-width: 210px !important; }}
+    [class*="st-key-prow_exp_"] [data-testid="stColumn"]:first-child {{ flex-basis: 100% !important; }}
+    [class*="st-key-psrc_other_"] button {{ white-space: normal; height: auto; text-align: left; }}
+    .st-key-panel_proposal [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(4)) {{ flex-wrap: wrap; }}
+    .st-key-panel_proposal [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(4)) > [data-testid="stColumn"] {{
+      flex: 1 1 calc(50% - 16px) !important; min-width: calc(50% - 16px) !important; }}
+  }}
+  /* the words under a wait get a line of their own */
+  .st-key-prow_job_pexp_all:has([data-testid="stSpinner"]) {{ flex-wrap: wrap !important; }}
+  .st-key-prow_job_pexp_all > :has([data-testid="stSpinner"]) {{ flex: 1 1 100% !important; }}
+  /* a tablet: the last column of these tables holds a button, which was cut */
+  @media (min-width: 641px) {{ @container page (max-width: 900px) {{
+    [class*="st-key-schrow_person_"] [data-testid="stColumn"]:last-child, [class*="st-key-schrow_area_"] [data-testid="stColumn"]:last-child,
+    .st-key-thead_people [data-testid="stColumn"]:last-child, .st-key-thead_areas [data-testid="stColumn"]:last-child {{
+      flex: 0 0 104px !important; width: 104px !important; min-width: 104px !important; }}
+    :is([class*="st-key-schrow_person_"], [class*="st-key-schrow_area_"], .st-key-thead_people, .st-key-thead_areas)
+      [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {{ flex-wrap: nowrap; }}
+    :is([class*="st-key-schrow_person_"], [class*="st-key-schrow_area_"], .st-key-thead_people, .st-key-thead_areas)
+      [data-testid="stColumn"]:not(:last-child) {{ min-width: 0 !important; flex-shrink: 1 !important; }}
+    :is([class*="st-key-schrow_area_"], .st-key-thead_areas) [data-testid="stColumn"]:first-child {{ min-width: 86px !important; }}
+    :is([class*="st-key-schrow_area_"], .st-key-thead_areas) [data-testid="stColumn"]:last-child {{ flex-basis: 68px !important; min-width: 68px !important; }}
+    [class*="st-key-prow_style_"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {{ flex-wrap: nowrap; }}
+    [class*="st-key-prow_style_"] [data-testid="stColumn"] {{ min-width: 0 !important; flex-shrink: 1 !important; }}
+    [class*="st-key-prow_style_"] [data-testid="stColumn"]:nth-child(2) {{ min-width: 236px !important; }} }} }}
+  @media (max-width: 640px) {{ .st-key-thead_people, .st-key-thead_areas {{ display: none; }} }}
+  @media (max-width: 768px) {{ [data-testid="stPopoverBody"] [data-testid="InputInstructions"] {{ display: none; }} }}
+  /* a finger can't hover: what shows on hover shows always, and small buttons take a wider touch */
+  @media (hover: none), (max-width: 768px) {{ [data-testid="stSidebarCollapseButton"] {{ visibility: visible !important; }} }}
+  @media (hover: none) {{
+    [data-testid="stDataFrame"]:has([data-testid="stElementToolbar"]) {{ padding-top: 38px; }}
+    [data-testid="stMultiSelect"] [data-tag] button, [data-testid="stDateInputCalendarButton"],
+    [data-testid="stTooltipIcon"] button {{ position: relative; }}
+    [data-testid="stMultiSelect"] [data-tag] button::after, [data-testid="stDateInputCalendarButton"]::after,
+    [data-testid="stTooltipIcon"] button::after {{ content: ""; position: absolute; inset: -9px; }}
+  }}
+  .st-key-panel_set_area, [class*="st-key-panel_rows_asked_"], [class*="st-key-okstrip_"] {{ scroll-margin-top: 76px; }}
+  [data-testid="stLayoutWrapper"]:has(> [class*="st-key-script_"]) {{ display: none; }}
+  [data-testid="stButtonGroup"] button:focus-visible {{ outline: 2px solid {PRIMARY} !important; outline-offset: -3px; }}
+{CODE_CSS}
 </style>
 """

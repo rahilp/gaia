@@ -66,9 +66,10 @@ def kpi_from_words(
             "ai_call_id": getattr(call, "call_id", None),
             "value": value_today(g, asset_id, sql) if show_value else None,
         }
+    log.info("no calculation for a KPI on %s could run: %s", asset_id, tried[-1])
     raise ValueError(
-        f"Gaia tried {len(tried)} calculations and none could run. The last one, {tried[-1]['expression_sql']}: "
-        f"{tried[-1]['result']}"
+        "Gaia couldn't write a formula that runs on this table. Say which columns to use and what counts, for example "
+        "which value of a status, or choose another table."
     )
 
 

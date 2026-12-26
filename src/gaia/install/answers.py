@@ -242,10 +242,13 @@ class InstallAnswers(_Strict):
             raise ValueError(
                 "jobs.run_as service_principal needs jobs.service_principal (its application id)"
             )
-        if self.audit.schema_ and not self.audit.admin_group:
+        if self.jobs.run_as == "service_principal" and self.jobs.service_principal.strip() == EXAMPLE_ID:
             raise ValueError(
-                "audit.schema needs audit.admin_group: the group that owns the audit tables (D-105)"
+                "jobs.service_principal is still the example: put in the application id of the service principal that "
+                "runs Gaia's jobs, or set jobs.run_as to installer"
             )
+        if self.audit.schema_ and not self.audit.admin_group:
+            raise ValueError("audit.schema needs audit.admin_group: the group that owns the audit tables")
         return self
 
     # -- derived ----------------------------------------------------------------------------------------
@@ -365,8 +368,19 @@ def load_file(path: Path) -> dict[str, Any]:
     return raw
 
 
+JOBS_QUESTION = (
+    "Application id of the service principal that runs Gaia's jobs (recommended; blank = the jobs run as you, with "
+    "your own access)"
+)
+EXAMPLE_ID = "00000000-0000-0000-0000-000000000000"
+
+
 def fill_missing(
-    raw: dict[str, Any], ask: Callable[[str, str], str] | None, *, optional: bool = False
+    raw: dict[str, Any],
+    ask: Callable[[str, str], str] | None,
+    *,
+    optional: bool = False,
+    first: bool = False,
 ) -> dict[str, Any]:
     """Ask for each missing required answer (``ask`` None: leave them, the caller lists them)."""
     raw = dict(raw)
@@ -398,12 +412,20 @@ def fill_missing(
             set_path(raw, path, v)
         else:
             raise AnswersError(f"{path} is required")
+    if first and not get_path(raw, "jobs.run_as"):
+        v = ask(JOBS_QUESTION, "").strip()
+        set_path(raw, "jobs.run_as", "service_principal" if v else "installer")
+        if v:
+            set_path(raw, "jobs.service_principal", v)
     if optional:
         for path, q in (
             ("audit.schema", "Separate audit schema (catalog.schema; blank = GAIA's own schema)"),
             ("audit.admin_group", "Audit admin group (owns the audit tables)"),
             ("audit.auditor_group", "Auditor group (blank = none)"),
-            ("privacy.data_viewer_group", "Group cleared to read GAIA's PHI copies (blank = set later)"),
+            (
+                "privacy.data_viewer_group",
+                "Group cleared to read GAIA's copies of sensitive data (blank = set later)",
+            ),
         ):
             if path == "audit.admin_group" and not get_path(raw, "audit.schema"):
                 continue

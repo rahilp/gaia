@@ -19,12 +19,12 @@ from gaia.adapters.base import GovernanceOps, Row
 from gaia.domain import audit_context
 from gaia.domain import governance as gov
 from gaia.domain.assets import AssetRef, ColumnSchema
-from gaia.domain.config import check_group
+from gaia.domain.config import check_group, check_viewer
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.governance import Control, TableState
 from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
-from gaia.domain.sensitivity import name_category
+from gaia.domain.sensitivity import UNCHECKED, Verdict, name_category, only_people_have, place_or_vehicle
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.masking import Sensitivity
@@ -131,7 +131,7 @@ def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] |
     home = {"id": built.pipeline_id, "table": built.name} if built else None
     params: dict[str, Any] = {
         "strategy": strategy,
-        "clear_groups": [check_group(x) for x in (groups if groups is not None else clear_groups(g))],
+        "clear_groups": [check_viewer(x) for x in (groups if groups is not None else clear_groups(g))],
         "groups_from": "settings" if groups is None else "chosen",
         "exempt": exempt_principals(g),
         "function": _function(g, "mask", asset_id, column, home),
@@ -239,7 +239,7 @@ def not_chosen(g: Gaia, c: Control) -> str | None:
         what = "mask" if c.kind == "mask" else "filter"
         return f"Choose where {what} functions are kept first (Settings → Modules → Governance)."
     if c.kind == "mask" and not c.params.get("clear_groups"):
-        return "Choose which groups see real values first (Settings → Modules → Governance)."
+        return "Choose who sees real values first (Settings → Modules → Governance)."
     return None
 
 
@@ -589,6 +589,10 @@ def check_requests(g: Gaia, stats: ApplyStats) -> None:
                 others=others,
             )
             stats.checked += 1
+        except (
+            items.ChangedMeanwhile
+        ):  # decided or asked for differently while the table was read: that stands
+            stats.decided += 1
         except Exception as e:
             msg = scrub_error(e, 1000)
             stats.failed += 1
@@ -681,7 +685,7 @@ def after_reject(store: Any, row: Row, actor: str) -> Row | None:
     if live is None:
         return None
     current = items.get_current(store, ITEM, str(row["control_id"]))
-    note = f"still in place; a change to it was rejected: {row.get('review_note') or ''}".strip(": ")
+    note = f"Still in place. A change to it was rejected: {row.get('review_note') or ''}".strip(": ")
     return items.add_version(
         store,
         ITEM,
@@ -779,7 +783,14 @@ def _scan_table(
         row = current.get(c.control_id())
         if row is not None:
             moved = c.kind == "mask" and row["status"] in _PENDING and row["proposed_by"] == SCANNER
-            moved = moved and control_of(row).function != c.function  # Gaia's own draft, for another catalog
+            moved = moved and not row.get("assigned_to") and not row.get("review_note")
+            # Gaia's own draft, for another catalog, or Gaia would hide the column another way or say why otherwise
+            old = control_of(row)
+            moved = moved and (
+                old.function != c.function
+                or old.params.get("strategy") != c.params.get("strategy")
+                or items.loads(row.get("evidence_json"), []) != evidence
+            )
             if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value) and not moved:
                 return
             if row["status"] == Status.PUBLISHED.value and control_of(row).fingerprint() == c.fingerprint():
@@ -815,6 +826,8 @@ def _scan_table(
     open_columns = 0
     n_sensitive = 0
     joined: set[str] | None = None
+    ids: set[str] = set()
+    found: list[tuple[str, str, dict[str, str], Verdict, bool]] = []
     for name, dtype in st.columns.items():
         tags = st.tags.get(name.lower(), {})
         v = sens.verdict(st.asset_id, ColumnSchema(name=name, data_type=dtype, tags=tags))
@@ -827,12 +840,25 @@ def _scan_table(
             not v.sensitive or v.unchecked
         ):  # "can't tell" hides values in Gaia; it's no reason to mask a table
             continue
+        found.append((name, dtype, tags, v, source is not None))
+    # what else in the table is about a person: a city beside it may be where somebody lives or was
+    about_people = [
+        n for n, _, _, v, _ in found if not place_or_vehicle(n) and not sens.name_alone(st.asset_id, n, v)
+    ]
+    people_table = any(only_people_have(n) for n in st.columns)
+    wanted: set[str] = set()
+    for name, dtype, tags, v, from_source in found:
         if sens.name_alone(st.asset_id, name, v):
             _skip(
                 stats, "Only the column's name looks like a person's, and its meaning says it isn't personal"
             )
             continue
+        place = place_or_vehicle(name) and not from_source
+        if place and not about_people and all(_only_a_place(r) for r in v.reasons):
+            _skip(stats, "A place or a vehicle, in a table where nothing is about a person")
+            continue
         n_sensitive += 1
+        wanted.add(name.lower())
         live = st.masks.get(name.lower())
         covered = live is not None or (bool(cfg.policy_tag_key) and cfg.policy_tag_key in tags)
         if covered:
@@ -847,27 +873,78 @@ def _scan_table(
             r.startswith(("tag:", "meaning:")) and "proposed" not in r and "=possible" not in r
             for r in v.reasons
         )
-        evidence = list(dict.fromkeys(_reason(r) for r in v.reasons))
-        if source is not None:
+        reasons = [r for r in v.reasons if not (place and r in _SAYS_NAME)]  # "Origin city" is nobody's name
+        evidence = list(dict.fromkeys(_reason(r) for r in reasons))
+        if from_source:
             evidence = ["It is made from a column that holds personal data", *evidence]
         why = (
             f"{name} {'holds' if sure else 'may hold'} {kind}, and everyone who can read the table sees them."
         )
+        confidence = 0.9 if sure else 0.7
+        unsure = ""
+        if not people_table and not any(r.startswith("tag:") for r in v.reasons):
+            if place:
+                near = ", ".join(about_people[:3])
+                unsure = (
+                    f"Gaia isn't sure: a place or a vehicle is only personal when it is somebody's. This table also has "
+                    f"{near}, which may lead to a person"
+                    if near
+                    else "Gaia isn't sure: nothing else in this table is about a person"
+                )
+            elif category == "person_name" and not only_people_have(name):
+                kind = "names of people, companies or places"
+                evidence = [x for x in evidence if x != _reason("name:person_name")]
+                unsure = "Gaia isn't sure: these may be names of companies or places, as nothing here is something only a person has"
+        if unsure:
+            confidence = UNSURE
+            why = f"{name} may hold {kind}, and everyone who can read the table sees them."
+            evidence.append(unsure)
         if cfg.protect_with == "policy_tags":
-            draft(
-                policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, 0.9 if sure else 0.7
-            )
+            draft(policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, confidence)
         else:
             if joined is None:
                 joined = _joined_on(g, st.asset_id)
-            links = name.lower() in joined
+                ids = _join_columns(g, st.asset_id) | {
+                    c.lower()
+                    for c in st.columns
+                    if name_category(c) in gov.RECORD_IDS
+                    and any(
+                        c.lower() in (x.lower() for x in o.columns) for o in states.values() if o is not st
+                    )
+                }
+            links = name.lower() in joined | ids
             c = mask(
                 g, st.asset_id, name, gov.default_strategy(category, dtype, cfg.mask_styles, links=links)
             )
             if c.params.get("strategy") == "hash" and links:
-                evidence.append("Tables are linked by it, so the same value always becomes the same code")
-            draft(c, why, evidence, 0.9 if sure else 0.7)
+                evidence.append(
+                    "Tables are linked by it, so the same value always becomes the same code"
+                    if name.lower() in joined
+                    else "It tells records apart and joins tables, so the same value always becomes the same code"
+                )
+            draft(c, why, evidence, confidence)
     stats.sensitive_columns += n_sensitive
+    for row in list(current.values()):  # Gaia's own waiting drafts it wouldn't make any more
+        if (
+            row["status"] in _PENDING
+            and row["proposed_by"] == SCANNER
+            and row["kind"] in ("mask", "policy_tag")
+            and _same(row["asset_id"], st.asset_id)
+            and str(row["column_name"]).lower() not in wanted
+        ):
+            with items.decision_stands(str(row["title"])):
+                current[str(row["control_id"])] = items.set_status(
+                    g.store,
+                    ITEM,
+                    row,
+                    Status.SUPERSEDED,
+                    check=False,
+                    actor=SCANNER,
+                    actor_type=ActorType.SERVICE,
+                    extra={
+                        "review_note": "Gaia took it back: the last check gives no reason for it any more."
+                    },
+                )
     if open_columns and cfg.broad_groups:
         _broad_access(g, st, open_columns, draft, stats)
     want = next(
@@ -880,6 +957,15 @@ def _scan_table(
             [f"Owner now: {st.owner or 'unknown'}"],
             0.9,
         )
+
+
+UNSURE = 0.6  # Gaia suggests it all the same: a person says
+_SAYS_NAME = ("meaning:type=name", "meaning:name=person_name")
+
+
+def _only_a_place(reason: str) -> bool:
+    """A reason that only says what kind of place or number it is, not that it is somebody's."""
+    return reason == "stored" or reason.startswith((UNCHECKED, "name:", "meaning:name=", "meaning:type="))
 
 
 def _joined_on(g: Gaia, asset_id: str) -> set[str]:
@@ -918,6 +1004,10 @@ def said_kind(category: str | None) -> str:
         "url": "web addresses",
         "biometric": "biometric data",
         "photo": "photos",
+        "secret": "passwords, keys or tokens",
+        "health": "health details",
+        "pay": "what people are paid",
+        "protected_trait": "personal traits the law protects",
     }
     c = str(category or "")
     if c in known:
@@ -1094,6 +1184,7 @@ def _keep(g: Gaia, row: Row) -> None:
 # -- applying ----------------------------------------------------------------------------------------------
 @dataclass
 class ApplyStats:
+    decided: int = 0  # requests a person decided while Gaia was checking them
     checked: int = 0  # requests from the app that now have their statements
     turned_down: int = 0
     applied: int = 0

@@ -684,7 +684,7 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
                 stats.errors.append(f"{aid} relationships: {scrub_error(e)}")
     stats.foreign += _save(g, FOREIGN, drafts)
     # only once the drafts are saved: a run that stopped before counts these tables again
-    counted = {a: items.dumps(after[a]) for r in todo if after[a := str(r["asset_id"])] != before[a]}
+    counted = {a: items.dumps(after[a]) for a in (str(r["asset_id"]) for r in todo) if after[a] != before[a]}
     if counted:
         g.store.update(
             "gaia_assets", {"keys_signature": ById("asset_id", counted)}, {"asset_id": sorted(counted)}
@@ -841,13 +841,17 @@ def publish_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
 
 
 def withdraw_keys(g: Gaia, stats: PublishStats) -> None:
-    """Retired keys leave the catalog, and columns Gaia made NOT NULL accept blanks again. Relationships go
+    """Retired keys, and keys whose approval was undone, leave the catalog, and columns Gaia made NOT NULL accept blanks again. Relationships go
     first: Unity Catalog won't drop a key something still points at, and Gaia never cascades."""
     from gaia.services.publish import PUBLISHER
 
     if not installed(g):
         return
-    rows = g.store.select(TABLE, {"is_current": True, "status": Status.RETIRED.value})
+    waiting = [Status.PROPOSED.value, Status.NEEDS_OWNER.value]
+    rows = [
+        *g.store.select(TABLE, {"is_current": True, "status": Status.RETIRED.value}),
+        *g.store.select(TABLE, {"is_current": True, "status": waiting, "review_note": items.UNDONE}),
+    ]
     for r in sorted(rows, key=lambda r: r["kind"] == PRIMARY):
         asset = AssetRef.parse(r["asset_id"])
         try:

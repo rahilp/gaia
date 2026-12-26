@@ -259,15 +259,18 @@ def check_task(d: Dataset, header: str = "") -> str:
 
 
 def write_task(spec: PipelineSpec, d: Dataset, header: str = "") -> str:
+    """Each run reads the sources whole, so append adds only the keys the table doesn't have yet: a plain INSERT
+    would add every row again on every run (D-279)."""
     top = (
         f"-- {header}\n" if header else ""
     ) + f"-- write {d.target} ({d.properties.get('gaia.write_mode', 'merge')})\n"
     cols = [c.name for c in spec.outputs.get(d.name, [])]
     names = ", ".join(_q(c) for c in cols)
-    if d.properties.get("gaia.write_mode") == "append" or not d.keys:
-        return f"{top}INSERT INTO {d.target} ({names})\n{d.sql};\n"
+    if not d.keys:
+        raise ValueError(f"{d.target} has no business key, so a job can't tell which rows are there already")
     on = " AND ".join(f"t.{_q(k)} <=> s.{_q(k)}" for k in d.keys)
-    upd = ", ".join(f"t.{_q(c)} = s.{_q(c)}" for c in cols if c not in d.keys)
+    adds = d.properties.get("gaia.write_mode") == "append"
+    upd = "" if adds else ", ".join(f"t.{_q(c)} = s.{_q(c)}" for c in cols if c not in d.keys)
     return (
         f"{top}MERGE INTO {d.target} AS t USING (\n{d.sql}\n) AS s ON {on}\n"
         + (f"WHEN MATCHED THEN UPDATE SET {upd}\n" if upd else "")

@@ -473,6 +473,23 @@ def _audit_row(
     return evidence.stamp(store, "gaia_audit_log", row)
 
 
+def log_end(store: StateStore, rows: list[Row], what: str) -> None:
+    """The rows that say a change is done. The change landed already, so where the store can, the next step goes on
+    while they are written, and whoever reads the audit log waits for them. One that can't be written is reported
+    by verify as an attempt that nobody confirmed."""
+
+    def failed(e: Exception) -> None:
+        log.warning("couldn't record the done %s: %s", what, e)
+
+    try:
+        if callable(meanwhile := getattr(store, "insert_meanwhile", None)):
+            meanwhile("gaia_audit_log", rows, failed)
+        else:
+            store.insert("gaia_audit_log", rows)
+    except Exception as e:
+        failed(e)
+
+
 def audit_rows(store: StateStore, events: list[dict[str, Any]]) -> list[Row]:
     """Audit rows ready to insert together, each with what ``audit`` takes."""
     return [_audit_row(store, **e) for e in events]
@@ -501,7 +518,7 @@ def logged_change(
     """A change and its audit row, kept consistent (D-116).
 
     SQLite: one transaction. Delta (no multi-statement transactions): the audit row first with outcome
-    ``attempt``, then the change, then a ``done`` row naming the attempt; if it fails, a best-effort ``undo``
+    ``attempt``, then the change, then a ``done`` row naming the attempt (``log_end``); if it fails, a best-effort ``undo``
     and a ``failed`` row naming the attempt. An attempt with neither is reported by verify."""
     kw: dict[str, Any] = dict(
         actor=actor,
@@ -532,9 +549,11 @@ def logged_change(
             log.warning("couldn't record the failed %s on %s %s: %s", action, entity_type, entity_id, le)
         raise
     try:
-        audit(store, after={"attempt": attempt}, outcome="done", **kw)
+        end = _audit_row(store, after={"attempt": attempt}, outcome="done", **kw)
     except Exception as le:  # the change landed; verify reports the attempt as unconfirmed
         log.warning("couldn't record the done %s on %s %s: %s", action, entity_type, entity_id, le)
+    else:
+        log_end(store, [end], f"{action} on {entity_type} {entity_id}")
     return result
 
 
@@ -620,6 +639,26 @@ class ChangedMeanwhile(ValueError):
         )
 
 
+@contextmanager
+def decision_stands(what: str) -> Iterator[None]:
+    """Around a job's own new version of an item: when a person decided the item while the job was working, that
+    decision stays and the job goes on with the rest."""
+    try:
+        yield
+    except ChangedMeanwhile:
+        log.info("%s was decided or changed while Gaia worked on it, so Gaia's version wasn't saved", what)
+
+
+_BY_JOBS = (Status.SUPERSEDED.value, Status.DRIFTED.value)
+
+
+def _decided_since(store: StateStore, t: ItemType, previous: Row) -> bool:
+    """Whether the version that was read has been decided since. A job that replaces an item may first
+    mark it as replaced or as changed outside Gaia, which is no decision."""
+    there = store.select(t.table, {t.id_col: previous[t.id_col], "version": previous["version"]}, limit=1)
+    return bool(there) and there[0]["status"] not in (previous["status"], *_BY_JOBS)
+
+
 def set_status(
     store: StateStore,
     item_type: str,
@@ -641,9 +680,12 @@ def set_status(
     key = {t.id_col: row[t.id_col], "version": row["version"]}
     keys = ("status", "version", *values.keys())
 
+    # a version that was replaced a moment ago is history: a decision written on it would be lost without a word
+    still = {"is_current": True} if row.get("is_current") else {}
+
     def change() -> None:
         # only from the status that was read, so a decision made in between is never written over
-        n = store.update(t.table, values, {**key, "status": row["status"]})
+        n = store.update(t.table, values, {**key, **still, "status": row["status"]})
         if n == 0 or (n < 0 and not store.select(t.table, {**key, **mine}, limit=1)):  # -1: it can't say
             lost.append(True)
             raise ChangedMeanwhile
@@ -738,8 +780,9 @@ def set_status_many(
     try:
         for (version, was), ids in groups.items():  # only from the status that was read, as set_status does
             per_item = {k: ById(t.id_col, {i: own[str(i)].get(k) for i in ids}) for k in differ}
+            still = {"is_current": True} if all(r.get("is_current") for r, _ in changes) else {}
             n = store.update(
-                t.table, {**values, **per_item}, {t.id_col: ids, "version": version, "status": was}
+                t.table, {**values, **per_item}, {t.id_col: ids, "version": version, "status": was, **still}
             )
             sure = sure and n == len(ids)
     except Exception as e:
@@ -775,10 +818,82 @@ def set_status_many(
                 "failed", lambda i, r: {"attempt": attempts[i]["event_id"], "error": str(ChangedMeanwhile())}
             )
             ends = [x if i in landed else lost[i] for i, x in enumerate(ends)]
-        store.insert("gaia_audit_log", ends)
+        log_end(store, ends, f"status:{status.value}")
     except Exception as le:  # the changes landed; verify reports the attempts as unconfirmed
         log.warning("couldn't record the done status:%s: %s", status.value, le)
     return [x for i, x in enumerate(done) if i in landed]
+
+
+def reassign_many(
+    store: StateStore, item_type: str, changes: Sequence[tuple[Row, str]], *, role: str, actor: str
+) -> int:
+    """Hand many items to other people (Delta): one read-back at most, and an ``attempt`` and a ``done`` row per item
+    like one at a time. An item whose version or status changed since it was read stays as it is now."""
+    if not changes:
+        return 0
+    t = ITEM_TYPES[item_type]
+    ids = [str(r[t.id_col]) for r, _ in changes]
+
+    def log_rows(outcome: str, after: Callable[[int], Row]) -> list[Row]:
+        return [
+            _audit_row(
+                store,
+                actor=actor,
+                actor_type=ActorType.USER,
+                entity_type=item_type,
+                entity_id=ids[i],
+                action="reassign",
+                before={"assigned_to": r["assigned_to"], "assigned_role": r["assigned_role"]},
+                after=after(i),
+                outcome=outcome,
+            )
+            for i, (r, _) in enumerate(changes)
+        ]
+
+    notes = {
+        i: asked_note(r.get("review_note"), actor, to, None) for i, (r, to) in zip(ids, changes, strict=True)
+    }
+    attempts = log_rows("attempt", lambda i: {"assigned_to": changes[i][1], "assigned_role": role})
+    store.insert("gaia_audit_log", attempts)
+
+    def ended(i: int, error: str | None = None) -> Row:
+        return {"attempt": attempts[i]["event_id"], **({"error": error} if error else {})}
+
+    groups: dict[tuple[int, str, str], list[str]] = {}
+    for i, (r, to) in zip(ids, changes, strict=True):
+        groups.setdefault((int(r["version"]), str(r["status"]), to), []).append(i)
+    sure = True
+    try:
+        for (version, was, to), some in groups.items():
+            n = store.update(
+                t.table,
+                {
+                    "assigned_to": to,
+                    "assigned_role": role,
+                    "review_note": ById(t.id_col, {i: notes[i] for i in some}),
+                },
+                {t.id_col: some, "version": version, "status": was},
+            )
+            sure = sure and n == len(some)
+    except Exception as e:
+        said = scrub_error(e, 500)
+        try:
+            store.insert("gaia_audit_log", log_rows("failed", lambda i: ended(i, said)))
+        except Exception as le:
+            log.warning("couldn't record the failed reassign of %s %ss: %s", len(changes), item_type, le)
+        raise
+    landed = set(range(len(changes)))
+    if not sure:  # someone decided some of them in between
+        there = get_current_many(store, item_type, ids)
+        landed = {i for i, x in enumerate(ids) if (there.get(x) or {}).get("review_note") == notes[x]}
+    done = log_rows("done", ended)
+    lost = (
+        log_rows("failed", lambda i: ended(i, str(ChangedMeanwhile())))
+        if len(landed) < len(changes)
+        else done
+    )
+    log_end(store, [x if i in landed else lost[i] for i, x in enumerate(done)], "reassign")
+    return len(landed)
 
 
 def set_fields(
@@ -861,10 +976,16 @@ def add_version(
 
     def apply() -> None:
         if previous is not None:
-            # Only the version that was read: a newer one that someone else saved meanwhile stays current.
-            ended[0] = store.update(
-                t.table, {"is_current": False}, {**item, "version": previous["version"], "is_current": True}
-            )
+            # Only the version that was read, as it was read: a newer one that someone else saved meanwhile stays
+            # current, and so does a decision made on this one.
+            key = {**item, "version": previous["version"], "is_current": True}
+            ended[0] = store.update(t.table, {"is_current": False}, {**key, "status": previous["status"]})
+            if ended[0] != 1:  # -1: the store can't say
+                if _decided_since(store, t, previous):
+                    ended[0] = 0
+                    raise ChangedMeanwhile
+                if ended[0] == 0:
+                    ended[0] = store.update(t.table, {"is_current": False}, key)
         if not store.insert_if_absent(t.table, new_row, (t.id_col, "version")):
             raise ChangedMeanwhile
 
@@ -973,17 +1094,33 @@ def add_versions(
 
     not_ours: set[str] = set()  # items whose version that was read wasn't the current one any more
     try:
-        by_version: dict[int, list[str]] = {}
+        by_version: dict[tuple[int, str], list[str]] = {}
         for i, (previous, _) in enumerate(changes):
             if previous is not None:
-                by_version.setdefault(int(previous["version"]), []).append(ids[i])
-        for version, some in by_version.items():  # only the version that was read, as add_version does
-            where = {t.id_col: some, "version": version, "is_current": True}
-            now_current = {str(r[t.id_col]) for r in store.select(t.table, where)}
-            not_ours |= set(some) - now_current
-            if now_current:
-                store.update(t.table, {"is_current": False}, {**where, t.id_col: sorted(now_current)})
-        saved = store.insert_absent(t.table, [row for _, row in changes], (t.id_col, "version"))
+                by_version.setdefault((int(previous["version"]), str(previous["status"])), []).append(ids[i])
+        decided: set[str] = set()  # a person decided it since it was read: that stands
+        for (version, was), some in by_version.items():  # only the version that was read, as add_version does
+            at = {t.id_col: some, "version": version}
+            there = {str(r[t.id_col]): r for r in store.select(t.table, {**at, "is_current": True})}
+            not_ours |= set(some) - set(there)
+            free = [was, *_BY_JOBS]  # see _decided_since
+            ours = [i for i in there if there[i]["status"] in free]
+            if ours:
+                key = {**at, t.id_col: sorted(ours), "is_current": True, "status": free}
+                store.update(t.table, {"is_current": False}, key)
+            left = store.select(
+                t.table, {**at, "is_current": True}
+            )  # decided before or during that statement
+            decided |= {str(r[t.id_col]) for r in left}
+            not_ours |= decided
+        going = [i for i in range(len(changes)) if ids[i] not in decided]
+        went = (
+            store.insert_absent(t.table, [changes[i][1] for i in going], (t.id_col, "version"))
+            if going
+            else []
+        )
+        ok_ = dict(zip(going, went, strict=True))
+        saved = [bool(ok_.get(i)) for i in range(len(changes))]
     except Exception as e:
         said = scrub_error(e, 500)
         try:
@@ -1012,7 +1149,7 @@ def add_versions(
             else log_row(i, "failed", {"attempt": a["event_id"], "error": str(ChangedMeanwhile())})
             for i, a in enumerate(attempts)
         ]
-        store.insert("gaia_audit_log", ends)
+        log_end(store, ends, action)
     except Exception as le:  # the changes landed; verify reports the attempts as unconfirmed
         log.warning("couldn't record the done %s: %s", action, le)
     return saved

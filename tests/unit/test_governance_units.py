@@ -37,6 +37,13 @@ def test_mask_is_created_then_attached() -> None:
     )
 
 
+def test_a_person_can_see_real_values_without_a_group() -> None:
+    create = statements(_mask(clear_groups=["hr", "ana@x.example"], exempt=[]), _state())[0]
+    assert "is_account_group_member('hr') OR lower(session_user()) IN ('ana@x.example') THEN v" in create
+    assert GovernanceConfig(clear_groups=["Ana@X.example", "hr"]).clear_groups == ["ana@x.example", "hr"]
+    assert gov.summary(_mask(clear_groups=["ana@x.example"])).startswith("ana@x.example sees real values")
+
+
 def test_changing_a_mask_never_takes_it_off() -> None:
     st = _state(masks={"email": MaskState(function=FN)})
     out = statements(_mask("hash"), st)
@@ -128,6 +135,7 @@ def test_inherited_access_is_not_table_access() -> None:
 
 
 def test_grants_only_with_the_module(cfg) -> None:
+    cfg.scope.exclude = []  # whole schemas
     cfg.governance.policy_schema = "main.policies"
     # Core only suggests MANAGE for keys, commented out (D-166).
     assert "\nGRANT MANAGE" not in grant_script(cfg, "sp")
@@ -222,6 +230,7 @@ def test_an_id_that_links_tables_keeps_a_code_of_its_own() -> None:
     """Every driver "[hidden]" would join every trip to every driver (D-252)."""
     assert gov.default_strategy(None, "string", links=True) == "hash"
     assert gov.default_strategy(None, "string") == "redact"
+    assert gov.default_strategy("account_number", "string", links=True) == "hash"  # a customer's number too
     assert gov.default_strategy("ssn", "string", links=True) == "redact"  # says who someone is
     assert gov.default_strategy(None, "varchar(10)", links=True) == "redact"  # no room for the code
     assert gov.default_strategy(None, "bigint", links=True) == "null"
