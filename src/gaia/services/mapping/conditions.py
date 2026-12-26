@@ -141,6 +141,7 @@ def _have(g: Gaia, project: Project) -> list[dict[str, str]]:
 def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[dict[str, str]]:
     """Draft the filters the purpose asks for and none covers, and keep the rest as open lines."""
     purpose = (project.model.purpose or "").strip()
+    filters.tell_no_match(g, project)
     if not purpose:
         return []
     have = _have(g, project)
@@ -224,10 +225,12 @@ def _draft(g: Gaia, project: Project, c: PurposeCondition, stats: Any) -> str:
     if total and removed == total:
         return "Gaia's filter for it would leave out every row."
     prior = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
+    key = filters._joined_key(g, project, aid)
     twins = [
         r
         for r in prior
-        if str(r["filter_sql"]).lower() == q.lower() and r["status"] != Status.SUPERSEDED.value
+        if filters.bare(str(r["filter_sql"]), key).lower() == filters.bare(q, key).lower()
+        and r["status"] != Status.SUPERSEDED.value
     ]
     if twins:
         if all(filters.only_blanks(g, project, r) for r in twins):
@@ -246,7 +249,7 @@ def _draft(g: Gaia, project: Project, c: PurposeCondition, stats: Any) -> str:
     why = f"The purpose says: {c.words.strip(' .')}. {c.reason}".strip()
     conf = min(c.confidence, filters.MAX_CONFIDENCE)
     said = c.description or c.words
-    filters.add_filter(g, project, aid, c.filter_sql, said, by, ai=(by, why, conf), rows=True)
+    filters.add_filter(g, project, aid, c.filter_sql, said, by, ai=(by, why, conf), rows=True, words=c.words)
     stats.filters_proposed += 1
     return ""
 

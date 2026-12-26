@@ -987,6 +987,7 @@ WRITE_ACTIONS = frozenset(
         "fix_join",
         "add_row_filter",
         "draft_row_filter",
+        "set_no_match",
         "settle_condition",
         "save_ref_values",
         "import_target_yaml",
@@ -6359,6 +6360,19 @@ class AppModel:
             raise ValueError("Write the condition for the rows to keep.")
         project = load_project(self.g, project_id)
         return add_filter(self.g, project, asset_id, filter_sql, description, self.actor.name, rows=True)
+
+    def set_no_match(self, filter_id: str, stay: bool) -> Row:
+        """What a waiting filter on a joined table does with the main rows that have no match there."""
+        from gaia.services.mapping.filters import set_no_match
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise self._deny(
+                "set_no_match", "engineer or admin", "Only engineers and admins can change a row filter."
+            )
+        row = self.review.get("map_filter", filter_id)
+        project = load_project(self.g, str(row["project_id"]))
+        return set_no_match(self.g, project, row, stay, self.actor.name)
 
     def draft_row_filter(self, project_id: str, asset_id: str, words: str) -> Row:
         """A row filter from plain words: the model writes it, it's measured, then proposed (D-161)."""
