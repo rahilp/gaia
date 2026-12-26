@@ -21,7 +21,7 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import approvable_together, asks_if_personal, rows_break_it
-from gaia.ui import address, asks, desk, evidence_words, job_status, need, questions, rule_rows
+from gaia.ui import address, asks, desk, evidence_words, job_status, need, questions, redraw, rule_rows
 from gaia.ui import screens as ui
 from gaia.ui.layout import bring_into_view
 from gaia.ui.model import AppModel, needs_answer, question
@@ -882,6 +882,13 @@ def _decide_pressed(m: AppModel, w: dict[str, Any], joins: list[dict[str, Any]],
                 done.append((t, iid, version, said))
             line.pop(0)
             continue
+        if row.get("version") not in (None, version):  # another draft was written in the meantime
+            line.pop(0)
+            what = row.get("target_column") or "This join"
+            st.warning(
+                f"{what} changed while you were looking, so it isn't approved yet. Here is the new draft."
+            )
+            continue
         ok = ui._guard(m.approve, t, iid)
         line.pop(0)
         if ok is None:  # it says why, or shows the rows to look at first
@@ -1501,14 +1508,14 @@ def _same_ending(said: list[str]) -> tuple[list[str], str]:
     return [" ".join(p[:-n]) for p in parts], " ".join(parts[0][-n:])
 
 
-@st.dialog("Approve several changes", width="large")
+@st.dialog("Approve several changes", width="large", on_dismiss=redraw.closed(endings=("_pickmany",)))
 def _several(m: AppModel, key: str) -> None:
     rows = m.controls_to_approve()
     if not rows:
         st.markdown("Gaia is still checking these against the tables. Try again in a few minutes.")
         return
     st.markdown(
-        "Tick the ones to approve, or the box at the top for all of them. Nobody's data is changed or removed: "
+        "Tick the ones to approve. To tick all of them, move the mouse to the top left corner of the list and tick the box there. Nobody's data is changed or removed: "
         "this decides who sees the real values."
     )
     says, same = _same_ending([str(r["summary"]) for r in rows])
@@ -1752,7 +1759,9 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
                 now = (m.review.get("gov_control", cid) or {}).get("status")
                 decided(
                     {
-                        "published": f"In place: {title}. To take it off again, open it under Kept in place, in the step Watch for changes, and propose removing it.",
+                        "published": f"Done: {title}. It is off now, and it is listed under Taken off in the step Watch for changes."
+                        if row["operation"] == "remove"
+                        else f"In place: {title}. To take it off again, open it under Kept in place, in the step Watch for changes, and propose removing it.",
                         "approved": f"Approved: {title}. Gaia applies it in a few minutes.",
                         "rejected": f"Not applied: {title}. "
                         + str((m.review.get("gov_control", cid) or {}).get("publish_error") or "")

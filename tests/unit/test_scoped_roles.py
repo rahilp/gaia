@@ -142,3 +142,155 @@ def test_reassign_needs_the_role_on_the_items_table(g) -> None:
     assert rv.get("column_meaning", crm["meaning_id"])["assigned_to"] != "pal@x"
     out = rv.reassign("column_meaning", pos["meaning_id"], POS_ENG, assigned_to="pal@x", role=Role.OWNER)
     assert out["assigned_to"] == "pal@x"
+
+
+TARGET = "target: {t}\ntarget_schema: gaia_demo.gold\ncolumns:\n  - {{name: id, type: string, business_key: true}}\n"
+
+
+def _project(store: Any, pid: str, sources: list[str]) -> None:
+    from gaia.adapters.base import Row
+
+    row: Row = {
+        "project_id": pid,
+        "name": pid,
+        "target_model_yaml": TARGET.format(t=pid),
+        "sources_json": items.dumps(sources),
+        "created_by": "x@x",
+        "created_at": items.now(),
+        "status": "active",
+        "version": 1,
+    }
+    store.insert("gaia_map_projects", [items.existing(store, "gaia_map_projects", row)])
+
+
+@pytest.fixture()
+def work(g) -> Any:
+    """Mapping and pipelines on, with one mapping of the POS team and one that also reads CRM."""
+    job_setup(g, "mapping")
+    job_setup(g, "pipelines")
+    g.started = []
+    g.runtime.trigger_job = lambda job, params=None: g.started.append((job, params)) or "run-1"
+    _project(g.store, "ours", [POS])
+    _project(g.store, "both", [POS, MSTR])
+    for pid, of in (("pl:ours", ["ours"]), ("pl:both", ["ours", "both"])):
+        row = {"pipeline_id": pid, "name": pid, "subject_area": pid, "project_ids_json": items.dumps(of)}
+        row |= {"is_current": True, "version": 1, "status": "approved"}
+        g.store.insert("gaia_pipelines", [items.existing(g.store, "gaia_pipelines", row)])
+    for a in (POS, MSTR):
+        row = {"asset_id": a, "in_scope": True}
+        g.store.insert("gaia_assets", [items.existing(g.store, "gaia_assets", row)])
+    return g
+
+
+@pytest.mark.parametrize("who", [POS_ENG, LEAD])
+def test_a_role_for_some_tables_stops_at_their_mappings_and_pipelines(work, who) -> None:
+    from gaia.ui.model import AppModel
+
+    m = AppModel(work, who, session_id="s")
+    assert m.role_tables() == ["gaia_demo.pos.*"]
+    for no in (
+        lambda: m.set_project_archived("both", True),
+        lambda: m.add_row_filter("both", POS, "1 = 1", "all"),
+        lambda: m.settle_condition("both", "x"),
+        lambda: m.generate_code("both"),
+        lambda: m.request_pipeline_action("pl:both", "unpause"),
+        lambda: m.request_pipeline_action("pl:both", "full_refresh", {"datasets": ["x"]}),
+        lambda: m.start_pipeline_job("gaia-pipe-deploy", pid="pl:both"),
+        lambda: m.delete_set_aside(pid="pl:both", before="2026-01-01"),
+        lambda: m.create_mapping_project("New", TARGET.format(t="t"), [POS, MSTR]),
+    ):
+        with pytest.raises(PermissionError, match=r"gaia_demo\.pos\.\* only.*also uses gaia_demo\.crm"):
+            no()
+    with pytest.raises(PermissionError, match=r"lands in main\.raw"):
+        m.draft_system({"name": "Zed", "lands_in": "main.raw"})
+    with pytest.raises(PermissionError, match="can't tell which tables"):
+        m.request_pipeline_action("pl:gone", "unpause")
+    assert (
+        not work.started
+        and work.store.select("gaia_map_projects", {"project_id": "both"})[0]["status"] == "active"
+    )
+    # their own go on as before
+    m.set_project_archived("ours", True)
+    m.generate_code("ours")
+    m.request_pipeline_action("pl:ours", "unpause")
+    assert [x[0] for x in work.started] == ["gaia-map-codegen", "gaia-pipe-act"]
+
+
+def test_a_role_on_the_new_table_covers_its_mapping(work) -> None:
+    from gaia.ui.model import AppModel
+
+    gold = Actor(name="gold@x")
+    roles.grant(work.store, gold.name, "engineer", "gaia_demo.gold.*", actor="installer@x", reason="gold")
+    AppModel(work, gold, session_id="s").generate_code("both")
+    assert work.started == [("gaia-map-codegen", {"project": "both"})]
+
+
+def test_a_job_started_with_a_role_for_some_tables_works_on_those(work) -> None:
+    from gaia.ui.model import PUBLISH_JOB, AppModel
+
+    m = AppModel(work, POS_ENG, session_id="s")
+    m.start_job("gaia-core-infer-meanings")
+    assert work.started.pop() == ("gaia-core-infer-meanings", {"asset": POS})
+    with pytest.raises(PermissionError, match=r"also uses gaia_demo\.crm\.mbr_mstr"):
+        m.run_for_table("gaia-core-infer-meanings", MSTR)
+    for job in ("gaia-core-discover", "gaia-core-drift", "gaia-map-propose", "gaia-pipe-draft"):
+        assert not m.may_start(job)
+        with pytest.raises(PermissionError, match="looks at every table"):
+            m.start_job(job)
+    assert m.start_due_drafts() == [] and not work.started
+    assert m.may_start(PUBLISH_JOB) and m.start_job(PUBLISH_JOB)  # writes what people approved, nothing else
+    with pytest.raises(PermissionError, match="runs you started yourself"):
+        m.cancel_job("gaia-core-discover")
+    full = AppModel(work, Actor(name=work.admin_principal()), session_id="s")
+    assert full.role_tables() == [] and full.may_start("gaia-core-discover")
+    full.start_job("gaia-core-discover")
+    assert work.started[-1] == ("gaia-core-discover", None)
+
+
+def test_only_an_owner_of_its_tables_accepts_losing_a_pipelines_history(work) -> None:
+    from gaia.ui.model import AppModel
+
+    for who, scope in (("crm@x", "gaia_demo.crm.*"), ("erp@x", "gaia_demo.erp.*")):
+        roles.grant(work.store, who, "owner", scope, actor="installer@x", reason="owns it")
+    with pytest.raises(PermissionError, match="own none of the tables"):
+        AppModel(work, Actor(name="erp@x"), session_id="s").approve_refresh_history("pl:both", ["x"])
+    AppModel(work, Actor(name="crm@x"), session_id="s").approve_refresh_history("pl:both", ["x"])
+
+
+def test_a_viewer_writes_nothing(work) -> None:
+    """The writes no screen offers a Viewer, asked for directly: words, KPIs, rules, mappings, pipelines, jobs."""
+    from gaia.ui.model import AppModel
+
+    job_setup(work, "semantics")
+    for name, role in (("vera@x", "viewer"), ("sam@x", "security"), ("dan@x", "data_viewer")):
+        roles.grant(work.store, name, role, "*", actor="installer@x", reason="reads")
+    for name in ("vera@x", "sam@x", "dan@x", "nobody@x"):
+        m = AppModel(work, Actor(name=name), session_id="s")
+        for no in (
+            lambda m=m: m.save_term("member", "somebody who pays"),
+            lambda m=m: m.import_glossary("term,definition\na,b\n"),
+            lambda m=m: m.delete_term("member"),
+            lambda m=m: m.define_kpi("Rows", POS, "COUNT(1)", "How many", []),
+            lambda m=m: m.draft_kpi("Rows", POS, "how many"),
+            lambda m=m: m.write_rule(POS, "not_null", "ID", {}, "warn", "x"),
+            lambda m=m: m.draft_rule(POS, "never empty"),
+            lambda m=m: m.write_description(POS, "Tickets"),
+            lambda m=m: m.set_project_archived("ours", True),
+            lambda m=m: m.request_pipeline_action("pl:ours", "unpause"),
+            lambda m=m: m.start_job("gaia-core-discover"),
+        ):
+            with pytest.raises(PermissionError):
+                no()
+    assert not work.started and not work.store.select("gaia_glossary_terms")
+
+
+def test_who_can_answer_a_question(work) -> None:
+    from gaia.ui.model import AppModel
+
+    for name, role in (("vera@x", "viewer"), ("aud@x", "auditor")):
+        roles.grant(work.store, name, role, "*", actor="installer@x", reason="reads")
+    m = AppModel(work, Actor(name=work.admin_principal()), session_id="s")
+    who = m.answerers()
+    assert "vera@x" in who and POS_ENG.name in who
+    assert "aud@x" not in who and m.actor.name not in who
+    assert not m.can_answer("aud@x") and not m.shut_out("aud@x") and not m.can_answer("nobody@x")

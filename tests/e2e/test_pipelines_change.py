@@ -266,6 +266,9 @@ def test_ci_deploy_is_released_or_drifted(ch) -> None:
     g, _ = ch
     g.cfg.pipelines.prod_deploy = "git"
     g.cfg.pipelines.prod_schema = "gaia_demo.curated_prod_ch"
+    with pytest.raises(release.ReleaseError, match="Deploy this version to dev"):
+        release.promote(g, PID, ADMIN)  # the edit somebody kept above never ran
+    assert release.deploy_dev(g, PID, timeout_s=60).ok
     out = release.promote(g, PID, ADMIN)
     g.extras["git_ops"].merge(out.pr_url)
     release.sync_release(g, PID)

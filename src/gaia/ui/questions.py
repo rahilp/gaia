@@ -167,7 +167,7 @@ def _seen(m: AppModel, drawn: tuple[Any, ...]) -> dict[str, str]:
         for r in rows:
             col = str(r["column_name"])
             if col not in hidden and seen is None:
-                text = "Not shown"
+                text = "Hidden for your role"
             elif col in hidden or seen is None or col.lower() not in seen:
                 text = '<span class="gaia-chip">Hidden</span>'
             else:

@@ -54,6 +54,18 @@ def _unit(g: Gaia, asset: str, sql: str, said: str | None) -> Row:
     )
 
 
+def unit_after(g: Gaia, row: Row, sql: str, said: str | None = None) -> Row:
+    """The unit of a KPI whose formula changes to ``sql``. One a person gives counts; the one it had only stays when
+    the new formula is counted in the same as the old one, so a count never says USD."""
+    asset = str(row["source_asset"])
+    before = units.guess_for(g, asset, str(row["expression_sql"]))
+    had = str(row["unit"]) if row.get("unit") is not None else before
+    if said is not None and units.clean(said) != units.clean(had):
+        return _unit(g, asset, sql, said)
+    now = units.guess_for(g, asset, sql)
+    return _unit(g, asset, sql, had if now == before else now)
+
+
 def kpi_id(source_asset: str, name: str) -> str:
     return f"{source_asset}:{slug(name)}"
 
@@ -495,7 +507,9 @@ def fix_kpi(
     sql = (check_measure if same else checked_formula)(g, asset, expression_sql)
     dims = clean_dimensions(g, asset, dimensions)
     meaning = definition.strip() or current["business_definition"]
-    counted = _unit(g, asset, sql, unit) if unit is not None or not same else {}
+    counted = unit_after(g, current, sql, unit) if not same else {}
+    if same and unit is not None:
+        counted = _unit(g, asset, sql, unit)
     if not same_formula(sql, current["expression_sql"]) and not _gaias_fix(current, sql):
         return rv.propose_formula(
             current,

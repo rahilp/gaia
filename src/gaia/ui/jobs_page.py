@@ -48,6 +48,11 @@ def page() -> None:
     if goal.get("job") and not goal.get("failed"):
         name = ui.JOB_TITLES.get(str(goal["job"]), str(goal["job"]))
         st.info(f"Next for your goal: **{name}**. Press Run now on it below.")
+    if scope := m.role_tables():
+        st.info(
+            f"Your role is for {' and '.join(scope)}. A job you start works on those tables only. The jobs without a "
+            "button look at every table, so an engineer or admin of every table starts them."
+        )
     jobs = [j for j in m.runnable_jobs() if not j.per_pipeline]
     ui._run()["job_states"] = {(k, ()): s for k, s in m.job_states([j.job for j in jobs]).items()}
     left, right = st.columns([2.6, 1], gap="medium")

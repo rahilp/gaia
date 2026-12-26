@@ -266,6 +266,9 @@ def propose(
             if cur["status"] in DECIDED or (same and cur["status"] == Status.REJECTED.value):
                 stats.kept_decided += 1
                 continue
+            if d.origin in ("ai", "baseline") and cur["status"] in items.WAITING and cur.get("review_note"):
+                stats.unchanged += 1  # someone was asked about the one that waits
+                continue
         res = results[rid]
         if why := cannot_be_right(d, res, g.cfg.quality.max_dryrun_fail_rate):
             stats.dropped += 1
@@ -699,11 +702,13 @@ def draft_table(
 
 
 def _still_ours(r: dict[str, Any]) -> bool:
-    """A draft of Gaia's that nobody has decided on yet."""
+    """A draft of Gaia's that nobody has decided on yet, or asked anyone about: a question stays until it is
+    answered."""
     return (
         r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
         and r["origin"] in ("ai", "baseline")
         and not str(r.get("proposed_by") or "").startswith("user:")  # someone put it back to decide on it
+        and not r.get("review_note")
     )
 
 

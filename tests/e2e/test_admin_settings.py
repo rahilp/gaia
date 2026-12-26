@@ -456,6 +456,25 @@ def test_install_refusal_shows_only_the_real_reason(app_env) -> None:
     assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
 
 
+def test_modules_come_with_a_place_to_write_and_one_message_when_it_is_missing(app_env, monkeypatch) -> None:
+    over = _live().cfg
+    monkeypatch.setattr(over.mapping, "target_schema", "")
+    monkeypatch.setattr(over.pipelines, "prod_schema", "")
+    at = _settings_app(app_env, "modules")
+    at.toggle(key="mod_mapping").set_value(True).run()
+    at.toggle(key="mod_pipelines").set_value(True).run()
+    assert not at.exception, at.exception
+    boxes = {k: next(x for x in at.selectbox if x.key == k) for k in ("first_mapping", "first_pipelines")}
+    assert [x.value for x in boxes.values()] == ["gaia_demo.curated", "gaia_demo.curated_prod"]
+    for x in boxes.values():
+        x.set_value("")
+    at.button(key="save_modules").click().run()
+    said = [x.value for x in at.markdown if "Say where Gaia may write first" in x.value]
+    assert len(said) == 1 and "Mapping" in said[0] and "Pipelines" in said[0]
+    assert not at.error and not any("install Mapping first" in x.value for x in at.markdown)
+    assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
+
+
 def test_install_starts_the_module_setup_job(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "modules")
     calls = _spy(monkeypatch, "trigger_job")
@@ -941,11 +960,27 @@ def test_the_page_offers_the_schema_that_was_meant(app_env, monkeypatch) -> None
     at.text_input(key="scope_pat").input("gaia_demo.cmr.orders").run()
     at.button(key="scope_pat_add").click().run()
     assert not at.exception, at.exception
-    assert any("There is no schema called" in w.value and "Did you mean" in w.value for w in at.warning)
+    said = next(w.value for w in at.warning if "no schema called" in w.value)
+    assert "the name is wrong, or Gaia has no access" in said and "Did you mean" in said
     assert not any("can't read" in i.value for i in at.info)
+    # Databricks also says "not found" for a schema Gaia may not see: the grants are there, for this schema only
+    assert any("The name is right" in x.label for x in at.expander)
+    script = next(c.value for c in at.code if "GRANT" in c.value)
+    assert "`cmr`" in script and "`crm`" not in script
     at.button(key="scope_use_gaia_demo.cmr").click().run()
     assert not at.exception and "gaia_demo.crm.orders" in at.text_area(key="scope_adv").value
-    assert not any("There is no schema" in w.value for w in at.warning)
+    assert not any("no schema called" in w.value for w in at.warning)
+    assert not any("The name is right" in x.label for x in at.expander)
+
+
+def test_the_saved_page_gives_the_grants_for_a_schema_databricks_does_not_show(app_env, monkeypatch) -> None:
+    monkeypatch.setattr(AppModel, "not_there", lambda self, xs: {x: "" for x in xs if x == "newcat.closed"})
+    m = AppModel(app_env, Actor(name=app_env.admin_principal()))
+    m.save_scope([*app_env.cfg.scope.include, "newcat.closed.*"], [])
+    at = _settings_app(app_env, "tables")
+    assert not at.exception, at.exception
+    assert any("newcat.closed" in w.value and "Check the spelling" in w.value for w in at.warning)
+    assert any("`newcat`.`closed`" in c.value for c in at.code)
 
 
 def test_a_new_area_starts_with_someone_who_answers(app_env) -> None:

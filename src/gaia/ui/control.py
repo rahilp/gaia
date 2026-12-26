@@ -114,6 +114,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             + "Nobody sees anything different until you approve a change.",
             "notestrip",
         )
+    _still_sees(m)
     left, right = st.columns([2, 1], gap="medium")
     roles = sorted({str(r["principal"]) for r in m.g.store.select("gaia_roles")}, key=str.lower)
     seen = [x for x in (cfg.clear_groups or gov["sees_values"]) if x not in (*ours["unseen"], *unknown)]
@@ -155,9 +156,13 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 accept_new_options=True,
                 placeholder="A Databricks account group, or a person's email",
             )
+            rest = (
+                "Everyone else sees masked values once the changes for the masks in place are approved."
+                if m.still_sees()["old"]
+                else "Everyone else sees masked values."
+            )
             b.markdown(
-                f'<div class="gaia-meta">{e(m.who_really_sees(clear))} Everyone else sees masked values.</div>',
-                unsafe_allow_html=True,
+                f'<div class="gaia-meta">{e(m.who_really_sees(clear))} {rest}</div>', unsafe_allow_html=True
             )
         styles = _styles(cfg) if not tags else dict(cfg.mask_styles)
     with right, st.container(key="panel_side"):
@@ -222,7 +227,11 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             disabled=not (added or gone or changed),
             needs=note,
         ) and _save_who(m, added, gone, changed, note):
-            st.toast("Saved.", icon=":material/check_circle:")
+            left_on = m.still_sees()["old"]
+            st.toast(
+                "Saved. Now approve the changes for the masks that are in place." if left_on else "Saved.",
+                icon=":material/check_circle:",
+            )
             redraw.forget(("gw_approvers", "gw_clear", "gw_note"))
             waits = "clear_groups" in new and any(r["kind"] == "mask" for r in gov["waiting"])
             if (unmasked(gov["scan"]) or waits) and schema and clear and m.can_approve_access():
@@ -232,6 +241,42 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 ui._reload()
             refresh()
         meta("Save keeps everything on this step. More choices are in Settings → Modules → Governance.")
+
+
+def _still_sees(m: AppModel) -> None:
+    """Whom the masks on the tables show real values to, although step 1 doesn't name them (any more)."""
+
+    def said(rows: list[dict[str, Any]]) -> tuple[str, str]:
+        who = list(dict.fromkeys(x for r in rows for x in r["who"]))
+        at = [f"{ui._short(r['asset'])}.{r['column']}" for r in rows]
+        more = f" and {len(at) - 4:,} more" if len(at) > 4 else ""
+        return f"{mono(', '.join(who))} still {'sees' if len(who) == 1 else 'see'}", mono(
+            ", ".join(at[:4])
+        ) + more
+
+    seen = m.still_sees()
+    if seen["old"]:
+        who, at = said(seen["old"])
+        n, waits = len(seen["old"]), sum(r["waits"] for r in seen["old"])
+        ends = (
+            f"That ends when {'the change for it is' if n == 1 else 'the changes for them are'} approved."
+            if waits == n
+            else f"{waits:,} of these changes {'waits' if waits == 1 else 'wait'} for a decision. For the others no "
+            "change waits: propose the mask again in the step Review changes."
+            if waits
+            else "No change waits for this: propose the mask again in the step Review changes."
+        )
+        row = strip("gov_still", f"{who} real values in {n:,} column{'' if n == 1 else 's'}: {at}. {ends}")
+        if row.button("Review these changes" if n > 1 else "Review this change", key="gov_still_go"):
+            ui._open_step("Governance", "governance", "review")
+    if seen["chosen"]:
+        who, at = said(seen["chosen"])
+        strip(
+            "gov_chosen",
+            f"{who} real values in {at}, because someone chose that for {'this column' if len(seen['chosen']) == 1 else 'these columns'}. "
+            "To change it, propose a mask for the column again in the step Review changes.",
+            "notestrip",
+        )
 
 
 def _deciders(m: AppModel, gov: dict[str, Any]) -> list[str]:
@@ -1735,16 +1780,27 @@ def _back_today(m: AppModel, d: dict[str, Any], pid: str) -> list[dict[str, Any]
 
 
 def _back_words(back: list[dict[str, Any]]) -> str:
-    n = sum(x["seen"].total for x in back)
-    names = _names([str(x["of"]).split(".")[-1] for x in back])
-    how = f"{n:,} row{'' if n == 1 else 's'}" if all(x["seen"].rows is not None for x in back) else "Rows"
-    return (
-        f"{how} of {names} that production keeps aside now would be loaded into the table with this version, because "
-        "a check changed or is gone."
-    )
+    def rows(of: list[dict[str, Any]]) -> str:
+        n = sum(x["seen"].total for x in of)
+        names = _names([str(x["of"]).split(".")[-1] for x in of])
+        how = f"{n:,} row{'' if n == 1 else 's'}" if all(x["seen"].rows is not None for x in of) else "Rows"
+        return f"{how} of {names} that production keeps aside now"
+
+    said = []
+    if load := [x for x in back if not x.get("stays")]:
+        said.append(
+            f"{rows(load)} would be loaded into the table with this version, because a check changed or is gone."
+        )
+    if stay := [x for x in back if x.get("stays")]:
+        said.append(
+            f"{rows(stay)} would pass the checks of this version, but a load reads each row only once, so they stay "
+            "aside. To load them, choose Rebuild a table in the step Run and watch, after the release. A rebuild only has the "
+            "rows that the source still holds."
+        )
+    return " ".join(said)
 
 
-@st.dialog("Rows that would be loaded again", width="large")
+@st.dialog("Rows kept aside that pass now", width="large")
 def _rows_back(back: list[dict[str, Any]]) -> None:
     text(e(_back_words(back)) + " To keep them out, choose what happens to a failing row under Checks.")
     leaving.rows_of([x["seen"] for x in back])
@@ -2243,7 +2299,7 @@ def _edited(m: AppModel, pipes: list[tuple[dict[str, Any], dict[str, Any]]]) -> 
             ui._pipe_request(m, pid, "keep", {"drift_id": ev["drift_id"]}, "Keeping the edit.")
 
 
-@st.dialog("Rebuild from the start", width="large")
+@st.dialog("Rebuild from the start", width="large", on_dismiss=redraw.closed("fr_"))
 def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
     title(_area(d["row"]))
     envs = [x for x in ("dev", "prod") if d["deployed"].get(x)]

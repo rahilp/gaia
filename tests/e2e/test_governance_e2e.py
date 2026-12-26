@@ -748,8 +748,8 @@ def test_a_change_a_person_asked_for_has_no_percentage(g) -> None:
 def test_old_words_about_a_decision_do_not_hide_the_changes(g) -> None:
     job_scan(g)
     m = AppModel(g, Actor(name=g.admin_principal()))
-    assert "wiz_gov_said" in _page(g, m, 2, wiz_gov_said="Rejected: Mask ST_CD.").session_state
-    assert "wiz_gov_said" not in _page(g, m, 3, wiz_gov_said="Rejected: Mask ST_CD.").session_state
+    assert "wiz_gov_said" in _page(g, m, 2, wiz_gov_said="Rejected: Mask LST_NM.").session_state
+    assert "wiz_gov_said" not in _page(g, m, 3, wiz_gov_said="Rejected: Mask LST_NM.").session_state
 
 
 def test_only_a_birth_date_warns_about_birth_years(g) -> None:
@@ -856,3 +856,56 @@ def test_what_every_change_says_is_said_once() -> None:
     )
     assert _same_ending([f"{a} {tail}", f"{b} {tail}"]) == ([a, b], tail)
     assert _same_ending([a, a]) == ([a, a], "") and _same_ending([f"{a} {tail}"]) == ([f"{a} {tail}"], "")
+
+
+def test_a_person_taken_out_of_who_sees_real_values_is_followed_at_once(g) -> None:
+    """The masks in place still name them until each change is approved, and the page says so."""
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    both = {"clear_groups": ["member-care", "pat@crunchyfit.example"], "policy_schema": "gaia_demo.policies"}
+    admin.save_settings("governance", both, "start")
+    job_scan(g)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    admin.approve("gov_control", cid)
+    chosen = admin.propose_control(
+        "mask",
+        CUST,
+        {"column": "LST_NM", "strategy": "redact", "groups": ["pat@crunchyfit.example"]},
+        "asked",
+    )["control_id"]
+    admin.approve("gov_control", chosen)
+    assert admin.still_sees()["old"] == [] and admin.named_in_masks("pat@crunchyfit.example") == 2
+    before = _live(g).masks["c_eml"].body
+    assert "pat@crunchyfit.example" in str(before)
+
+    admin.save_settings("governance", {"clear_groups": ["member-care"]}, "pat moved on")
+    row = _row(g, "mask", "C_EML")
+    assert row["status"] == "proposed" and "pat@crunchyfit.example" not in row["statements_json"]
+    assert any(
+        "pat@crunchyfit.example still sees real values here" in x for x in json.loads(row["evidence_json"])
+    )
+    assert _live(g).masks["c_eml"].body == before  # nothing applies without approval
+    said = admin.still_sees()
+    assert said["old"] == [
+        {"who": ["pat@crunchyfit.example"], "asset": CUST, "column": "C_EML", "waits": True}
+    ]
+    assert [x["column"] for x in said["chosen"]] == ["LST_NM"]  # chosen for that column: it stays
+
+    n = _row(g, "mask", "C_EML")["version"]
+    admin.save_settings("governance", {"broad_groups": ["everybody"]}, "something else")
+    assert _row(g, "mask", "C_EML")["version"] == n
+    admin.approve("gov_control", cid)
+    assert "pat@crunchyfit.example" not in str(_live(g).masks["c_eml"].body)
+    assert admin.still_sees()["old"] == []
+
+
+def test_a_change_made_outside_gaia_is_said_in_words(g) -> None:
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    job_scan(g)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    admin.approve("gov_control", cid)
+    g.governance_ops.platform.set_governance(CUST, {"masks": {}}, actor="someone")
+    job_scan(g)
+    said = json.loads(_row(g, "mask", "C_EML")["evidence_json"])
+    assert "Now: C_EML has no mask, so everyone who can read the table sees its values." in said
+    assert not any("{" in x for x in said)
+    assert any("undone outside Gaia" in t["title"] for t in admin.needs_you(admin.command()))

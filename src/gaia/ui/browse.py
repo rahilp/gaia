@@ -16,13 +16,28 @@ from gaia.domain import rule_words
 from gaia.services import items
 from gaia.services.meanings import NOT_READ
 from gaia.services.review import could_not_run
-from gaia.ui import desk, need
+from gaia.ui import desk, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
 e = html.escape
 LOW_SCORE = 0.9
 TIMES_SECONDS = 600  # how long a session keeps the jobs' schedules it read
+
+
+ENDED = {"manual": "Turned on again by hand", "expired": "Turned on again by itself, the time was up"}
+
+
+def windows_table(windows: list[dict[str, Any]]) -> str:
+    """When masking was turned off and on again, for Settings and the audit log."""
+    rows = []
+    for w in windows:
+        off = str(w.get("state")) == "off"
+        what = "Turned off" if off else ENDED.get(str(w.get("ended_reason")), "Turned on again")
+        until = ui._near(w["expires_at"]) if off and w.get("expires_at") else ""
+        cells = (ui._near(w.get("recorded_at")), what, w.get("actor"), w.get("reason"), until)
+        rows.append([e(str(x or "")) for x in cells])
+    return html_table(["When", "Masking", "Who", "Why", "Until at most"], rows)
 
 
 def html_table(heads: Sequence[str], rows: Iterable[Sequence[str]], *, right: Iterable[int] = ()) -> str:
@@ -237,6 +252,12 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
         # its name isn't approved yet: the technical one stands there, so say where to give it one
         if draft := None if name else m.name_draft(aid):
             _name_waits(m, aid, draft)
+        elif (
+            name
+            and m.can_describe(aid)
+            and st.button("Change the name", key=f"name_change_{aid}", type="tertiary")
+        ):
+            ui._open_item("table_meaning", aid)
         ui._description_panel(m, aid)
     rows = info.get("row_count_est")
     done = sum(1 for c in cols if c.get("status") in ("approved", "published"))
@@ -292,7 +313,10 @@ def _name_waits(m: AppModel, aid: str, draft: dict[str, Any]) -> None:
             unsafe_allow_html=True,
             width="content",
         )
-        if st.button("Approve or change the name", key=f"name_open_{aid}", type="tertiary"):
+        may = m.review.may(m.actor, draft, "table_meaning", "approve")
+        if st.button(
+            "Approve or change the name" if may else "See why", key=f"name_open_{aid}", type="tertiary"
+        ):
             ui._open_item("table_meaning", str(draft["asset_id"]))
 
 
@@ -1025,12 +1049,16 @@ def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
             _rule_dialog(m, r)
 
 
-@st.dialog("Business rule", width="large")
+@st.dialog("Business rule", width="large", on_dismiss=redraw.closed("br_gone_why_"))
 def _rule_dialog(m: AppModel, r: dict[str, Any]) -> None:
     ui._rule_card(m, r)
 
 
-@st.dialog("Write a rule", width="large")
+@st.dialog(
+    "Write a rule",
+    width="large",
+    on_dismiss=redraw.closed("br_how", "br_words", "br_said", "br_sql", "br_col_"),
+)
 def _write_rule_dialog(m: AppModel) -> None:
     how = st.segmented_control(
         "How", ["In your own words", "With SQL"], default="In your own words", key="br_how", required=True

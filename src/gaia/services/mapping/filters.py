@@ -23,7 +23,7 @@ from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.mapping import affected, copies
-from gaia.services.mapping.joins import current_joins
+from gaia.services.mapping.joins import colref, current_joins
 from gaia.services.mapping.listrows import list_rows, source_columns
 from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import ExprError, count_alias, join_path, main_table, qualify_expr
@@ -49,6 +49,98 @@ LEAVES_ROWS = "leaves the rows out of the new table, whichever table the conditi
 
 def leaves_rows(row: Mapping[str, Any]) -> bool:
     return LEAVES_ROWS in (items.loads(row.get("evidence_json"), []) or [])
+
+
+# What a filter that reads a joined table does with the main rows that have no row there. Its card says it, and a
+# person can change it: "leave out test customers" says nothing about an order without a customer.
+STAY, GO = "so they stay in the new table", "and this filter leaves them out too"
+_ONLY = re.compile(
+    r"\b(?:only|just|solely|nothing but|(?:all|everything|everyone|anything) (?:but|except))\b", re.I
+)
+
+
+def no_match(row: Mapping[str, Any]) -> tuple[str, bool] | None:
+    """(how many main rows have no match, in words; whether they stay), as the filter was counted last."""
+    for x in items.loads(row.get("evidence_json"), []) or []:
+        if str(x).endswith((STAY, GO)):
+            return str(x), str(x).endswith(STAY)
+    return None
+
+
+def takes_out(words: str) -> bool | None:
+    """Whether the words name rows to leave out (True) or the only rows to use (False). None: they don't say."""
+    from gaia.services.mapping.conditions import TAKES_OUT
+
+    out, only = TAKES_OUT.search(words), _ONLY.search(words)
+    if out and only:  # "leave out customers that only browse", "only customers that are not closed"
+        return out.start() < only.start() and " " not in only[0]  # "leave out all but the active ones"
+    return True if out else False if only else None
+
+
+def _names_what_goes(filter_sql: str) -> bool | None:
+    """True for a condition that only says which values to leave out (``KIND <> 'TEST'``), when no words came with it.
+    None: it stays as it was typed."""
+    tree = sqlsafe.parse_one(filter_sql)
+    parts = [x.unnest() for x in (tree.flatten() if isinstance(tree, exp.And) else [tree.unnest()])]
+    out = all(
+        isinstance(x, exp.NEQ | exp.Not) or (isinstance(x, exp.Like) and x.args.get("negate")) for x in parts
+    )
+    return True if out else None
+
+
+def _joined_key(g: Gaia, project: Project, asset_id: str) -> str | None:
+    """The joined table's own key column, which is blank exactly for the main rows without a match. None for the main
+    table, and where an inner join leaves those rows out before any filter."""
+    sub, main = home(g, project, asset_id)
+    if asset_id.lower() == main.lower():
+        return None
+    try:
+        path = join_path(_live_joins(g, sub), main, {asset_id})
+    except (ExprError, StopIteration):
+        return None
+    if any(str(j["join_type"]).lower() == "inner" for j in path):
+        return None
+    last = next(j for j in path if str(j["right_asset"]).lower() == asset_id.lower())
+    keys = items.loads(last.get("keys_json"), []) or []
+    return colref(sub.aliases()[asset_id], str(keys[0][1])) if keys else None
+
+
+def bare(filter_sql: str, key: str | None) -> str:
+    """The condition without the part that ``_for_no_match`` adds: two filters are one when these are."""
+    for start in (f"{key} IS NULL OR (", f"{key} IS NOT NULL AND ("):
+        if key and filter_sql.startswith(start) and filter_sql.endswith(")"):
+            return filter_sql[len(start) : -1]
+    return filter_sql
+
+
+def _for_no_match(
+    g: Gaia, project: Project, asset_id: str, q: str, stay: bool | None
+) -> tuple[str, list[str]]:
+    """(the condition, with what becomes of the main rows that have no row in the joined table; what to say about
+    those rows). ``stay`` None: as the condition itself has it."""
+    key = _joined_key(g, project, asset_id)
+    if key is None:
+        return q, []
+
+    def keeps(sql: str) -> bool:
+        cond, t, alias = applied(g, project, asset_id, sql)
+        got = g.engine.sql(
+            f"SELECT COALESCE(({cond}), FALSE) AS k FROM (SELECT 1 AS one) x LEFT JOIN {t} AS {alias} ON FALSE"
+        )
+        return str(got[0]["k"]).lower() == "true"
+
+    if stay is not None:
+        q = bare(q, key)
+        if keeps(q) != stay:
+            q = f"{key} IS NULL OR ({q})" if stay else f"{key} IS NOT NULL AND ({q})"
+    main, _, sql = main_rows_out(g, project, asset_id, f"{key} IS NOT NULL")
+    n = int(g.engine.sql(f"SELECT COUNT(*) AS n FROM (\n{sql}\n) x")[0]["n"] or 0)
+    if not n:
+        return q, []
+    name, table = AssetRef.parse(main).table, AssetRef.parse(asset_id).table
+    have = f"{n:,} {name} row{' has' if n == 1 else 's have'} no match in {table}"
+    end = STAY if keeps(q) else GO
+    return q, [f"{have}, {end}"]
 
 
 def home(g: Gaia, project: Project, asset_id: str) -> tuple[Project, str]:
@@ -148,13 +240,15 @@ def take_rows(g: Gaia, project: Project, row: dict[str, Any]) -> bool:
     """A filter that answers which rows count, and so far only blanks joined values: a waiting one now leaves the rows
     out. One that is approved stays as it is, and a new one goes to review beside it."""
     asset, sql = str(row["asset_id"]), str(row["filter_sql"])
+    words = str(row.get("description") or "")
     if only_blanks(g, project, row) is None or rows_counted(g, project, asset):
         return False
     if row["status"] in APPROVED:
         every = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
+        key = _joined_key(g, project, asset)
         if any(
             leaves_rows(r)
-            and str(r["filter_sql"]).lower() == sql.lower()
+            and bare(str(r["filter_sql"]), key).lower() == bare(sql, key).lower()
             and r["status"] != Status.SUPERSEDED.value
             for r in every
         ):
@@ -164,35 +258,74 @@ def take_rows(g: Gaia, project: Project, row: dict[str, Any]) -> bool:
             "This one leaves the rows out, as the purpose asks."
         )
         by = "rule:purpose-conditions"
-        words = str(row.get("description") or "")
         add_filter(g, project, asset, sql, words, by, ai=(by, why, MAX_CONFIDENCE), rows=True)
         return True
     if row["status"] not in items.WAITING:
         return False
+    _count_again(g, project, row, takes_out(words), "rule:purpose-conditions", ActorType.SERVICE)
+    return True
+
+
+def _count_again(
+    g: Gaia, project: Project, row: dict[str, Any], stay: bool | None, actor: str, actor_type: ActorType
+) -> dict[str, Any]:
+    """A new version of a waiting filter that leaves rows of the new table out, counted on today's data."""
+    asset = str(row["asset_id"])
+    sql, unmatched = _for_no_match(g, project, asset, str(row["filter_sql"]), stay)
     total, removed, said = _said_out(g, project, asset, sql, True)
+    said += unmatched
     if changes := affected.by_filter(g, project, asset, sql, rows=True):
         said.append(changes)
     new = {
         **row,
+        "filter_sql": sql,
         "rows_total": total,
         "rows_removed": removed,
         "evidence_json": items.dumps(said),
         "proposed_at": items.now(),
     }
-    items.add_version(
-        g.store,
-        "map_filter",
-        row,
-        new,
-        actor="rule:purpose-conditions",
-        actor_type=ActorType.SERVICE,
-        action="propose:filter",
+    return items.add_version(
+        g.store, "map_filter", row, new, actor=actor, actor_type=actor_type, action="propose:filter"
     )
-    return True
+
+
+def set_no_match(g: Gaia, project: Project, row: dict[str, Any], stay: bool, actor: str) -> dict[str, Any]:
+    """A person says what becomes of the main rows that have no match in the table this waiting filter reads."""
+    if row["status"] not in items.WAITING or not leaves_rows(row):
+        raise ValueError("Only a filter that still waits can be changed here. Add a new one instead.")
+    return _count_again(g, project, row, stay, f"user:{actor}", ActorType.USER)
+
+
+def tell_no_match(g: Gaia, project: Project) -> None:
+    """Waiting filters from before Gaia counted the rows without a match, or from before a join reached their table."""
+    for row in current(g, project):
+        asset = str(row["asset_id"])
+        if row["status"] not in items.WAITING or not leaves_rows(row) or no_match(row):
+            continue
+        try:
+            stay = takes_out(str(row.get("description") or ""))
+            stay = _names_what_goes(str(row["filter_sql"])) if stay is None else stay
+            sql, said = _for_no_match(g, project, asset, str(row["filter_sql"]), stay)
+            uncounted = not int(row.get("rows_total") or 0) and _joined_key(g, project, asset) is not None
+            if said or uncounted or sql != row["filter_sql"]:
+                with items.decision_stands(f"row filter {row['filter_id']}"):
+                    _count_again(g, project, row, stay, "rule:row-filters", ActorType.SERVICE)
+        except Exception as e:  # one that doesn't run any more says so on its own card
+            log.info("rows without a match for %s: %s", row["filter_id"], scrub_error(e, 200))
 
 
 def filter_id(project: Project, asset_id: str, n: int) -> str:
     return f"{project.project_id}:{asset_id.lower()}:filter{n}"
+
+
+def _next_id(g: Gaia, project: Project, asset_id: str) -> str:
+    """An id that no filter of this table had yet. Numbered from 1 in each run, a new draft took the place of a filter
+    that a person had written and was still waiting."""
+    start = filter_id(project, asset_id, 0)[:-1]
+    rows = g.store.select("gaia_map_filters", {"project_id": project.project_id})
+    ids = [str(r["filter_id"]) for r in rows]
+    taken = [int(x[len(start) :]) for x in ids if x.startswith(start) and x[len(start) :].isdigit()]
+    return filter_id(project, asset_id, 1 + max(taken, default=0))
 
 
 def observations(g: Gaia, project: Project, purpose: str = "") -> list[dict[str, Any]]:
@@ -300,8 +433,9 @@ DELETED = re.compile(r"(^|[^A-Z])(IS_?)?(DEL(ETED?)?|PURGED?|REMOVED|VOID(ED)?)(
 
 def beyond(g: Gaia, project: Project, asset_id: str, one: str, others: list[str]) -> int:
     """How many rows ``one`` leaves out that none of ``others`` does (conditions over the source's alias)."""
-    q, t, alias = applied(g, project, asset_id, one)
-    kept = [f"COALESCE(({applied(g, project, asset_id, o)[0]}), FALSE)" for o in others]
+    key = _joined_key(g, project, asset_id)
+    q, t, alias = applied(g, project, asset_id, bare(one, key))
+    kept = [f"COALESCE(({applied(g, project, asset_id, bare(o, key))[0]}), FALSE)" for o in others]
     where = " AND ".join([f"NOT COALESCE(({q}), FALSE)", *kept])
     return int(g.engine.sql(f"SELECT COUNT(*) AS n FROM {t} AS {alias} WHERE {where}")[0]["n"] or 0)
 
@@ -411,7 +545,6 @@ def propose_filters(
     stats.llm_calls += 1
     ai_lineage.adopt(getattr(gateway, "last_call", None))
     rv = g.cfg.review
-    by_asset: dict[str, int] = {}
     existing = {
         str(r["filter_sql"]).lower(): r
         for r in g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
@@ -446,10 +579,10 @@ def propose_filters(
             close_alternative_gap=rv.close_alternative_gap,
             bulk_approve_min_confidence=rv.bulk_approve_min_confidence,
         )
-        by_asset[aid] = by_asset.get(aid, 0) + 1
         table = AssetRef.parse(aid).table
         row = {
-            "filter_id": filter_id(project, aid, by_asset[aid]),
+            # one that was turned down and is drafted again is the same filter
+            "filter_id": str(prior["filter_id"]) if prior else _next_id(g, project, aid),
             "project_id": project.project_id,
             "target_entity": project.entity,
             "branch_id": project.item_prefix if project.branch else None,
@@ -499,6 +632,7 @@ def propose_filters(
                 action="propose:filter",
             )
         out.append(row)
+        existing[q.lower()] = row
     out += _deleted_too(g, gateway, project, driving or project.sources[0], out, stats)
     if drop_twins(g, project):
         live = {str(r["filter_id"]) for r in current(g, project)}
@@ -541,10 +675,12 @@ def add_filter(
     *,
     ai: tuple[str, str, float] | None = None,
     rows: bool = False,
+    words: str = "",
 ) -> dict[str, Any]:
     """A filter typed by a person, or written by the model from their words (``ai``: who, rationale, confidence):
     measured, then proposed for review. ``rows``: it leaves rows out of the new table also when it reads a joined
-    table, unless a column counts that table's rows."""
+    table, unless a column counts that table's rows. ``words``: what was asked for, when ``description`` doesn't say it;
+    they decide what becomes of the main rows without a match."""
     known = {a.lower(): a for a in project.sources}
     aid = known.get(asset_id.lower())
     if aid is None:
@@ -552,16 +688,17 @@ def add_filter(
     try:
         q = measure(g, project, aid, filter_sql)[0]
         rows = rows and not rows_counted(g, project, aid)
+        stay = next((x for x in map(takes_out, (words, description or "")) if x is not None), None)
+        stay = _names_what_goes(q) if stay is None else stay
+        q, unmatched = _for_no_match(g, project, aid, q, stay) if rows else (q, [])
         total, removed, said = _said_out(g, project, aid, q, rows)
+        said += unmatched
     except (ExprError, business_rules.RuleNotUsable) as e:
         raise ValueError(f"That filter doesn't work: {e}.") from e
     except Exception as e:
         raise ValueError(f"That filter doesn't run: {str(e).splitlines()[0][:200]}") from e
-    n = 1 + len(
-        g.store.select("gaia_map_filters", {"project_id": project.project_id, "asset_id": aid, "version": 1})
-    )
     row = {
-        "filter_id": filter_id(project, aid, n),
+        "filter_id": _next_id(g, project, aid),
         "project_id": project.project_id,
         "target_entity": project.entity,
         "branch_id": project.item_prefix if project.branch else None,
@@ -685,7 +822,9 @@ def filter_from_words(
         conf = min(resp.confidence, MAX_CONFIDENCE)
         by = f"ai:{g.llm_backend.name}:{versioned(DRAFT)}"
         ai = (by, resp.rationale or words, conf)
-        return add_filter(g, project, aid, sql, resp.description or words, actor, ai=ai, rows=rows)
+        return add_filter(
+            g, project, aid, sql, resp.description or words, actor, ai=ai, rows=rows, words=words
+        )
     last = tried[-1]
     raise ValueError(
         f"Gaia tried {len(tried)} conditions and none worked. The last one, {last['filter_sql']}: {last['result']}."

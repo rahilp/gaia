@@ -128,7 +128,8 @@ def job_precheck(g: Gaia, *, pipeline: str) -> Any:
     from gaia.services.pipelines.precheck import precheck
 
     stats = run_job(g, "pipelines", "gaia-pipe-precheck", lambda _rid: precheck(g, pipeline))
-    if not getattr(stats, "ok", True):  # a skipped run (module off) returns a dict
+    # a skipped run (module off) returns a dict; what only dev misses doesn't stop the schedule
+    if not getattr(stats, "ok", True) and getattr(stats, "stops_schedule", True):
         raise SystemExit(f"source schema changed; pipeline paused: {stats.blocked}")
     return stats
 

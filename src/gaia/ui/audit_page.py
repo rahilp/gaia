@@ -20,7 +20,7 @@ from gaia.domain.keys import UNTIL_FIXED
 from gaia.services.audit_view import AUTH_LABELS, FINISHED
 from gaia.ui import address, job_status, need, redraw
 from gaia.ui import screens as ui
-from gaia.ui.browse import chip, html_table, mono, panel_head
+from gaia.ui.browse import chip, html_table, mono, panel_head, windows_table
 from gaia.ui.layout import bring_into_view
 from gaia.ui.steps import lines, meta, title
 
@@ -307,6 +307,7 @@ FIRST_HALF = {
     "pipeline_impact": "Accepted the impact of",
 }
 REFUSED = {"open_app": "opening Gaia, without a role"}
+HIDDEN = "Opened it with the sample values hidden, because their role doesn't show values"
 OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
 
 
@@ -371,6 +372,8 @@ def said(r: Row) -> str:
         if tail == "trigger_job" and (job := _job_named(target)):  # the item column says what it was for
             return f"Started a job: {job}{end}"
         return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
+    if action == "denied:view_values":  # nobody tried anything: the page hides them by itself
+        return HIDDEN
     if head == "denied":
         what = REFUSED.get(tail) or humanize(tail).lower()
         if tail.endswith("_same_person"):  # the reason is in the name of the step
@@ -989,9 +992,7 @@ def _integrity(m: AppModel) -> None:
         with st.expander(
             f"Times masking was turned off ({sum(1 for w in windows if w.get('state') == 'off')})"
         ):
-            ui._table(
-                ui._df(windows, ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"])
-            )
+            st.markdown(windows_table(windows), unsafe_allow_html=True)
     name = f"gaia_audit_integrity_{_stamp()}.json"
     ui._download(
         st.container(horizontal=True),

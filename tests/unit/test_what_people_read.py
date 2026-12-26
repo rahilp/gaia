@@ -269,6 +269,7 @@ def test_goal_examples_are_about_this_persons_own_tables() -> None:
         "Document what the tables in @web mean",
         "Check data quality on @customers",
     ]
+    assert not any("quality" in x for x in _examples(cat, False, None, quality=False))  # the module is off
     assert "Connect a system" in _examples(cat, True, None) and "Connect a system" not in mine
 
 
@@ -300,3 +301,14 @@ def test_new_sql_takes_the_place_of_its_copy_in_the_roll_up() -> None:
     assert _in_place_of("o.a", "o.b", "COUNT(DISTINCT o.a)") == "COUNT(DISTINCT o.b)"
     assert _in_place_of("o.a", "COUNT(o.a)", "MAX(o.a)") == "COUNT(o.a)"
     assert _in_place_of("o.a", "o.b", "SUM(o.c)") is None  # someone wrote this one by hand
+
+
+def test_when_masking_was_off_reads_as_words() -> None:
+    from gaia.ui.browse import windows_table
+
+    at = "2026-01-02T10:00:00"
+    on = {"recorded_at": at, "state": "on", "actor": "ana@x", "ended_reason": "expired"}
+    off = {"recorded_at": at, "state": "off", "actor": "ana@x", "reason": "<b>check</b>", "expires_at": at}
+    said = windows_table([on, off])
+    assert "the time was up" in said and "Turned off" in said and "&lt;b&gt;check" in said
+    assert "ended_reason" not in said and "expired" not in said

@@ -181,7 +181,7 @@ def test_git_mode_opens_a_pr_and_never_deploys_prod(rel) -> None:
 
 
 def test_git_then_gaia_deploys_only_the_approved_merge(rel) -> None:
-    g, _, pid = rel
+    g, rs, pid = rel
     g.cfg.pipelines.prod_deploy = "git_then_gaia"
     git = g.extras["git_ops"]
     out = release.promote(g, pid, PROMOTER)
@@ -201,6 +201,15 @@ def test_git_then_gaia_deploys_only_the_approved_merge(rel) -> None:
     assert refused.action == "refused" and "rejected the schedule" in refused.messages[0]
     assert "prod" not in release.deployed(g, pid)
     g.store.update("gaia_pipelines", {"status": was}, {"pipeline_id": pid, "is_current": True})
+
+    out = release.promote(g, pid, PROMOTER)
+    git.merge(out.pr_url)
+    refused = release.sync_release(g, pid)  # the checks and the schedule still wait for an answer
+    assert refused.action == "refused" and "and the schedule first" in refused.messages[0]
+    for x in g.store.select("gaia_pipeline_expectations", {"pipeline_id": pid, "is_current": True}):
+        if x["status"] in items.WAITING:
+            rs.approve("pipeline_expectation", str(x["expectation_id"]), ADMIN)
+    rs.approve("pipeline", pid, ADMIN)
 
     out = release.promote(g, pid, PROMOTER)
     git.merge(out.pr_url)

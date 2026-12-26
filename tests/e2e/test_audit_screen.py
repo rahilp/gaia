@@ -268,3 +268,65 @@ def test_an_item_changed_behind_the_log_is_listed_with_the_last_check(app_env) -
     assert "Notices from the last check" in page and "Item changed" in page
     assert "column_meaning:" in page  # the id after it is shown scrubbed, like every finding's
     assert "no longer holds what the audit log recorded for status" in page
+
+
+def test_a_page_that_is_not_in_someones_gaia_says_why(app_env) -> None:
+    """It used to say that the page doesn't exist."""
+    from streamlit.testing.v1 import AppTest
+
+    def closed(name: str) -> None:
+        import streamlit as st
+
+        from gaia.domain import Actor
+        from gaia.ui import screens
+        from gaia.ui.model import AppModel
+
+        m = AppModel(screens._gaia(), Actor(name=st.session_state["who"]), session_id="s")
+        screens.closed_page(m, name)
+
+    def said(name: str, who: str) -> str:
+        at = AppTest.from_function(closed, args=(name,), default_timeout=180)
+        at.session_state["who"] = who
+        at.run()
+        assert not at.exception, at.exception
+        return at.info[0].value + at.button(key="closed_home").label
+
+    eng = "data-engineers@crunchyfit.example"
+    assert "Only an admin can" in said("Settings", eng) and "Go to Home" in said("Settings", eng)
+    assert "Go to Audit" in said("Settings", AUDITOR)
+    assert "is turned off in this Gaia. An admin can" in said("Governance", eng)
+    assert "You can turn it on" in said("Governance", app_env.admin_principal())
+
+
+def test_a_question_goes_only_to_someone_who_can_answer_it(app_env) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    def ask() -> None:
+        from gaia.domain import Actor
+        from gaia.ui import screens
+        from gaia.ui.model import AppModel
+
+        g = screens._gaia()
+        m = AppModel(g, Actor(name=g.admin_principal()), session_id="s")
+        screens.ask_form(m, "q", ["gaia_demo.crm.mbr_mstr"])
+
+    roles.grant(app_env.store, "vera@x.example", "viewer", "*", actor="installer@x", reason="reads")
+
+    def typed(who: str = "") -> Any:
+        at = AppTest.from_function(ask, default_timeout=180)
+        if who:
+            at.session_state["q_who"] = who
+        at.run()
+        assert not at.exception, at.exception
+        return at
+
+    offered = typed().selectbox(key="q_who").options
+    assert "vera@x.example" in offered
+    assert AUDITOR not in offered and app_env.admin_principal() not in offered
+
+    at = typed("vera")  # part of a name and Enter
+    assert any("goes to vera@x.example" in c.value for c in at.caption)
+    assert not at.button(key="q_send").disabled
+    at = typed(AUDITOR)
+    assert any("is an auditor" in w.value for w in at.warning) and at.button(key="q_send").disabled
+    assert any("stranger@x.example" in w.value for w in typed("stranger@x.example").warning)
