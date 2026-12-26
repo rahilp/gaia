@@ -1210,7 +1210,6 @@ READ_ACTIONS = frozenset(
         "settings_history",
         "settings_changes",
         "month_tokens",
-        "newest_results",
         "setup_done",
         "steps",
         "table_columns",
