@@ -89,6 +89,11 @@ def _old_data(profile: TableProfile, column: str, hours: float) -> str | None:
     return m.group(0) if (today - newest).days * 24 > OLD * hours else None
 
 
+def past_data(profile: TableProfile, column: str) -> str | None:
+    """The day of the newest value, when nobody seems to add to the table any more (D-258)."""
+    return _old_data(profile, column, HISTORY / OLD)
+
+
 def whole_of(p: ColumnProfile) -> int | None:
     """What stands for the whole in a column of shares: 1 or 100, by the values that are there. One table can hold
     0.93 and another 93 under the same name. None when the values fit neither."""
@@ -264,7 +269,7 @@ def baseline_rules(
         ts_cols.sort(key=lambda c: (0 if _LOAD_NAME.search(c.name) else 1, c.name))
         c = ts_cols[0]
         newest = _old_data(profile, c.name, freshness_hours)
-        if _old_data(profile, c.name, HISTORY / OLD):
+        if past_data(profile, c.name):
             return out  # past data nobody adds to: the rule could only ever fail (D-258)
         out.append(
             Draft(

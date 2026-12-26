@@ -26,8 +26,8 @@ def post_json(url: str, payload: dict[str, Any]) -> None:
 
 def message(inc: dict[str, Any]) -> str:
     return (
-        f"GAIA data quality incident on {inc['asset_id']}: {inc['summary']}\n"
-        f"Likely cause: {inc['likely_cause']}\nSuggested action: {inc['suggested_action']}"
+        f"Gaia found a data quality problem in {inc['asset_id']}. {inc['summary']}\n"
+        f"Likely cause: {inc['likely_cause']}\nWhat to do: {inc['suggested_action']}"
     )
 
 

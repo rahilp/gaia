@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast, get_args
+from typing import Any, Literal, cast, get_args
 
 import altair as alt
 import pandas as pd
@@ -2078,12 +2078,13 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                         else ""
                     )
                 )
-                edits = _item_fields(m, item_type, row, editable, f"chg_{item_id}")
+                form = f"chg_{item_id}_{row['version']}"  # after saving, the fields start from what was saved
+                edits = _item_fields(m, item_type, row, editable, form)
                 if item_type == "dq_rule" and edits and set(edits) & RULE_ITSELF:
-                    edits = _sentence_for(m, row, edits, f"chg_{item_id}")
+                    edits = _sentence_for(m, row, edits, form)
                     if _tried_words(m, item_id, row, edits).get("error"):
                         edits = None
-                edits = _meaning_too(m, item_type, row, edits, f"chg_{item_id}")
+                edits = _meaning_too(m, item_type, row, edits, form)
                 note = st.text_input("Why the change", key=f"chg_note_{item_id}")
                 if (
                     need.button("Save change", needs=edits, say="Change something first.", type="primary")
@@ -2709,7 +2710,10 @@ def _item_details(
     if row.get("rationale") and row["rationale"] not in told:
         by = by_a_person(item_type, row) and not evidence_words.by_gaia(row)
         why = " ".join(evidence_words.lines([row["rationale"]]))
-        st.markdown(f"**{'Who wrote it and why' if by else 'Why'}:** {why}")
+        advice = m.rule_advice(item_id) if item_type == "dq_rule" and not by else None
+        first = "Gaia's first idea, before it counted your rows"  # it argues against rejecting the rule
+        head = first if (advice or {}).get("verdict") == "reject" else "Why"
+        st.markdown(f"**{'Who wrote it and why' if by else head}:** {why}")
     if d.get("values_withheld"):
         st.info(d["values_withheld"], icon=":material/visibility_off:")
     if d.get("code_withheld"):
@@ -2735,15 +2739,16 @@ def _item_details(
     if item_type == "kpi" and not ro and (used := m.kpi_uses([row]).get(item_id)):
         st.markdown(f"**Used:** {html.escape(used)}")
     if item_type == "dq_correction":
+        from gaia.services.quality.correct import swapped
         from gaia.ui.steps import corrected_home, correction_values
 
         _part("What changes")
-        correction_values(d["preview"])
+        correction_values(d["preview"], swapped(row), d.get("names"))
         if d.get("rows"):
             from gaia.ui import rule_rows
 
             rule_rows.changed_rows(
-                d["rows"], d.get("rows_hidden") or {}, sum(p["rows"] for p in d["preview"])
+                d["rows"], d.get("rows_hidden") or {}, sum(p["rows"] for p in d["preview"]), d.get("names")
             )
         corrected_home(m, str(row["asset_id"]), "item")
         if row.get("publish_error"):
@@ -2916,6 +2921,8 @@ def _approved_words(row: Any, changed: bool, name: str = "") -> str:
         return _formula_said()
     if isinstance(row, dict):
         name = str(row.get("name") or row.get("business_name") or name)
+        if changed and row.get("rule_type") and row.get("params_json"):  # the sentence it was saved with
+            name = rule_words.said(row).rstrip(".")
     said = "Approved with your changes" if changed else "Approved"
     return f"{said}: {name}." if name else f"{said}."
 
@@ -3160,7 +3167,13 @@ def _decide(
         )
         is not None
     ):
-        _after_decision(m, item_type, item_id, f"Approved as Gaia recommends: {name}.", _undoable(res, row))
+        _after_decision(
+            m,
+            item_type,
+            item_id,
+            _approved_words(res, True, name).replace("with your changes", "as Gaia recommends"),
+            _undoable(res, row),
+        )
     if not waits and (
         foot.button(
             "Save and approve" if changed and not other else yes,
@@ -3266,7 +3279,10 @@ def _decide(
             )
         _ask_someone(m, d2, item_type, item_id, row, own, note)
         return
-    with a.popover("Reject"):
+    no: Literal["primary", "secondary"] = (
+        "primary" if not changed and (advice or {}).get("verdict") == "reject" else "secondary"
+    )
+    with a.popover("Reject", type=no):
         reason = st.text_input("Why is it wrong?", reject_reason(advice), key="reason")
         if (
             need.button("Reject it", key=f"item_no_{item_id}_{row['version']}", needs=reason)
@@ -5877,7 +5893,9 @@ def made_strip(m: AppModel, key: str, rule_id: str, head: str) -> None:
     found = f" Today {bad:,} of {seen:,} rows ({share(bad, seen)}) break it." if seen and waits else ""
     state = "" if waits else f" It is {ITEM_STATUS.get(str(r['status']), str(r['status'])).lower()}."
     with st.container(key=f"okstrip_{key}_rule", horizontal=True, vertical_alignment="center"):
-        st.markdown(f"**{head}:** {html.escape(rule_words.said(r))}{state}{found}", width="stretch")
+        st.markdown(
+            f"**{head}:** {html.escape(rule_words.said(r).rstrip('.'))}.{state}{found}", width="stretch"
+        )
         if st.button("Open to decide" if waits else "Open the rule", key=f"{key}_open"):
             _open_item("dq_rule", rule_id)
 

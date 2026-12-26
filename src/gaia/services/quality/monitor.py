@@ -17,10 +17,13 @@ from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.context import APPROVED
 from gaia.services.masking import Sensitivity, mask_rule_params
+from gaia.services.ownership import owner_for
 from gaia.services.quality.drafting import DraftStats, manual_drafts, propose
 from gaia.services.quality.executor import STAT_PREFIX
 from gaia.services.quality.notify import notify_incident
+from gaia.services.quality.problem_words import say
 from gaia.services.quality.run import CHECK_PREFIX
 
 log = logging.getLogger(__name__)
@@ -204,6 +207,26 @@ def group(cands: list[Candidate]) -> list[Candidate]:
     return list(best.values())
 
 
+def _table_name(g: Gaia, asset_id: str) -> str:
+    rows = g.store.select("gaia_table_meanings", {"asset_id": asset_id, "is_current": True})
+    names = [str(r["business_name"]) for r in rows if r["status"] in APPROVED and r.get("business_name")]
+    return names[0] if names else asset_id.rsplit(".", 1)[-1]
+
+
+def _column_name(g: Gaia, c: Candidate) -> str:
+    if not c.column:
+        return ""
+    rows = g.store.select("gaia_column_meanings", {"asset_id": c.asset_id, "is_current": True})
+    names = {str(r["column_name"]).lower(): str(r.get("business_name") or "") for r in rows}
+    return names.get(c.column.lower()) or c.column
+
+
+def _named_owner(g: Gaia, asset_id: str) -> str | None:
+    own = owner_for(g, asset_id)
+    who = own.owner or own.reviewer
+    return None if own.domain is None and who in ("admins", g.admin_principal()) else who
+
+
 def explain_context(g: Gaia, c: Candidate) -> dict[str, Any]:
     meaning = None
     if c.column:
@@ -231,6 +254,8 @@ def explain_context(g: Gaia, c: Candidate) -> dict[str, Any]:
         }
     return {
         "name": f"{c.asset_id}:{c.key}",
+        "table_name": _table_name(g, c.asset_id),
+        "owner": _named_owner(g, c.asset_id),
         "incident": {
             "asset": c.asset_id,
             "column": c.column,
@@ -250,17 +275,9 @@ def explain_context(g: Gaia, c: Candidate) -> dict[str, Any]:
 
 
 def _fallback(c: Candidate) -> IncidentExplanation:
-    label = METRIC_LABEL.get(c.metric, c.metric)
-    where = f"{c.asset_id}.{c.column}" if c.column else c.asset_id
-    if c.kind == "schema_change":
-        s = f"The columns of {c.asset_id} changed: {'; '.join(c.schema_changes)}."
-    else:
-        s = f"The {label} for {where} moved from {c.baseline} to {c.latest}."
-    return IncidentExplanation(
-        summary=s,
-        likely_cause="Not explained: the model was unavailable. See the run history.",
-        suggested_action=f"Check the latest load of {c.asset_id}.",
-    )
+    """Without the model Gaia's own words say it (``problem_words``). Only a change of columns needs its list."""
+    s = f"The columns of {c.asset_id} changed: {'; '.join(c.schema_changes)}." if c.schema_changes else ""
+    return IncidentExplanation(summary=s, likely_cause="", suggested_action="")
 
 
 def monitor(
@@ -315,6 +332,18 @@ def monitor(
                 "opened_at": items.now(),
                 "closed_at": None,
             }
+            words = say(
+                g,
+                inc,
+                table=_table_name(g, aid),
+                rule=c.rule,
+                found=next(
+                    iter(g.store.select("gaia_dq_results", {"run_id": run_id, "rule_id": c.key})), None
+                ),
+                column=_column_name(g, c),
+            )
+            inc |= {"summary": words.title.rstrip(".") + ".", "likely_cause": words.cause}
+            inc["suggested_action"] = words.todo
             g.store.insert("gaia_dq_incidents", [inc])
             items.audit(
                 g.store,
@@ -358,6 +387,13 @@ def monitor(
 
     stats.corrections = ask_about(g, gateway, job_run_id)
     return stats
+
+
+def problem_counts(g: Gaia) -> dict[str, int]:
+    """Problems nobody has taken yet, and problems somebody says they are looking into. Every page counts with this."""
+    rows = g.store.select("gaia_dq_incidents", {"status": ["open", "acknowledged"]})
+    taken = sum(r["status"] == "acknowledged" for r in rows)
+    return {"open": len(rows) - taken, "taken": taken}
 
 
 CLOSING = ("resolved", "dismissed")

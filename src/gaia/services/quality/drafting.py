@@ -25,7 +25,7 @@ from gaia.services.history import profile_evidence
 from gaia.services.masking import Sensitivity, mask_rule_params
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
-from gaia.services.quality.baseline import Draft, baseline_rules, whole_of
+from gaia.services.quality.baseline import Draft, baseline_rules, past_data, whole_of
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
 from gaia.services.quality.rules import (
@@ -36,6 +36,7 @@ from gaia.services.quality.rules import (
     slug_of,
     spec_from_row,
 )
+from gaia.services.quality.sense import Compared, compared_in, senseless
 
 log = logging.getLogger(__name__)
 
@@ -156,6 +157,9 @@ def dryrun_evidence(res: RuleResult, max_rate: float) -> list[str]:
 
 AS_A_WHOLE = {"freshness", "row_count_change"}  # these pass or fail as a whole: late data is worth a rule
 MOST_ROWS = 0.5  # a rule more than half the rows break isn't how the data works
+# when many rows break one of these, a wider rule may be right, and Gaia offers that. For any other it could only
+# recommend rejecting its own draft, so it doesn't ask
+CAN_WIDEN = {"accepted_values", "range", "max_length"}
 
 
 def cannot_be_right(d: Draft, res: RuleResult, max_rate: float) -> str | None:
@@ -170,6 +174,8 @@ def cannot_be_right(d: Draft, res: RuleResult, max_rate: float) -> str | None:
         return f"{res.fail_rate:.0%} of today's rows break it, so the rule is wrong, not the rows"
     if d.rule.type == "referential" and res.fail_rate > max_rate:
         return f"{res.fail_rate:.0%} of today's rows have no match there, so it doesn't point to that table"
+    if not as_a_whole and d.rule.type not in CAN_WIDEN and res.fail_rate > max_rate:
+        return f"{res.fail_rate:.0%} of today's rows break it, so this is how the data normally is"
     return None
 
 
@@ -546,9 +552,11 @@ def points_elsewhere(rule: DraftedRule, keys: Keys) -> str | None:
         rule.id = default_rule_slug(rule)
         return None
     there = keys.of.get(str(rule.params.get("ref_asset") or "").lower())
+    if keys.own == [col] and not there:  # a driver without a trip is no error: trips point to drivers
+        return "it is this table's own key, so the other table points here and not the other way round"
     if there and there != [str(rule.params.get("ref_column") or "").lower()]:
         if keys.own == [col]:
-            return "it is this table's own key, and the other table points here"
+            return "it is this table's own key, so the other table points here and not the other way round"
         return "it doesn't point at the other table's key"
     return None
 
@@ -579,8 +587,13 @@ def draft_table(
     )
     stats.tables += 1
     take_back(g, asset, schema, profile, meanings, stats)
-    keys = _keys(g, asset.asset_id)
-    baseline = [d for d in baseline if not part_of_the_key(d.rule, keys)]
+    keys, said = _keys(g, asset.asset_id), compared_in(g, asset.asset_id)
+    names = [c.name for c in schema.columns]
+    baseline = [
+        d
+        for d in baseline
+        if not part_of_the_key(d.rule, keys) and not senseless(d.rule, asset.table, names, said)
+    ]
     ai: list[Draft] = []
     by_call: dict[int, Any] = {}  # a draft's id() -> the model call that wrote it (D-132)
     packet = build_packet(g, asset, schemas)
@@ -608,6 +621,7 @@ def draft_table(
                     todays_extremes(r, profile, meanings)
                     or points_elsewhere(r, keys)
                     or part_of_the_key(r, keys)
+                    or senseless(r, asset.table, names, said)
                 ):
                     stats.dropped += 1
                     log.info("%s: dropped AI rule %s: %s", asset.asset_id, r.id, why)
@@ -684,6 +698,66 @@ def draft_table(
             )
 
 
+def _still_ours(r: dict[str, Any]) -> bool:
+    """A draft of Gaia's that nobody has decided on yet."""
+    return (
+        r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+        and r["origin"] in ("ai", "baseline")
+        and not str(r.get("proposed_by") or "").startswith("user:")  # someone put it back to decide on it
+    )
+
+
+def no_longer_asked(
+    rule: DraftedRule, table: str, profile: TableProfile | None, keys: Keys, said: list[Compared]
+) -> str | None:
+    """Why Gaia would not draft this rule today, from what it knows without reading the table."""
+    if rule.type == "freshness" and profile is not None:
+        newest = past_data(profile, str(rule.params.get("timestamp_column") or ""))
+        if newest:
+            return f"the newest value is {newest}, so this is past data that nobody adds to"
+    pointed = points_elsewhere(rule.model_copy(deep=True), keys)  # it can change the rule it is given
+    return part_of_the_key(rule, keys) or pointed or senseless(rule, table, (), said)
+
+
+def _known(g: Gaia, asset: AssetRef) -> tuple[TableProfile | None, Keys, list[Compared]]:
+    rows = g.store.select("gaia_profiles", {"asset_id": asset.asset_id})
+    profile = profile_from_rows(asset, rows) if rows else None
+    return profile, _keys(g, asset.asset_id), compared_in(g, asset.asset_id)
+
+
+def _as_drafted(r: dict[str, Any]) -> DraftedRule:
+    return DraftedRule(**spec_from_row(r).model_dump(), rationale="", confidence=0.0)
+
+
+def speaks_against(g: Gaia, row: dict[str, Any]) -> str | None:
+    """Why a waiting rule should be rejected whatever its rows say. None when nothing speaks against it."""
+    asset = AssetRef.parse(str(row["asset_id"]))
+    return no_longer_asked(_as_drafted(row), asset.table, *_known(g, asset))
+
+
+def tidy_waiting(g: Gaia) -> int:
+    """With each check, takes back the drafts Gaia would not make today: what it knows about a table grows after the
+    rules were drafted, such as a business rule that says the opposite. It reads no table and asks no model."""
+    gone = 0
+    known: dict[str, Any] = {}
+    for r in g.store.select("gaia_dq_rules", {"is_current": True, "status": list(items.WAITING)}):
+        if not _still_ours(r):
+            continue
+        asset, rule = AssetRef.parse(str(r["asset_id"])), _as_drafted(r)
+        if asset.asset_id not in known:
+            known[asset.asset_id] = _known(g, asset)
+        why = no_longer_asked(rule, asset.table, *known[asset.asset_id])
+        seen, bad = int(r.get("dryrun_rows_checked") or 0), int(r.get("dryrun_rows_failed") or 0)
+        if why is None and seen:
+            tried = RuleResult(str(r["rule_id"]), int(r["version"]), rule, seen, bad, bad / seen)
+            draft = Draft(rule, [], str(r["origin"]))
+            why = cannot_be_right(draft, tried, g.cfg.quality.max_dryrun_fail_rate)
+        if why:
+            _withdraw(g, r, why, "rule:baseline")
+            gone += 1
+    return gone
+
+
 def take_back(
     g: Gaia,
     asset: AssetRef,
@@ -697,19 +771,17 @@ def take_back(
     waiting = [
         r
         for r in g.store.select("gaia_dq_rules", {"asset_id": asset.asset_id, "is_current": True})
-        if r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
-        and r["origin"] in ("ai", "baseline")
-        and not str(r.get("proposed_by") or "").startswith("user:")  # someone put it back to decide on it
+        if _still_ours(r)
     ]
     drafts: dict[str, Draft] = {}
-    keys = _keys(g, asset.asset_id)
+    keys, said = _keys(g, asset.asset_id), compared_in(g, asset.asset_id)
     for r in waiting:
         rule = DraftedRule(**spec_from_row(r).model_dump(), rationale="", confidence=0.0)
         before = dict(rule.params)
         why = None
         if r["origin"] == "ai":
             why = follow_scale(rule, profile, meanings) or todays_extremes(rule, profile, meanings)
-        why = why or part_of_the_key(rule, keys)
+        why = why or no_longer_asked(rule, asset.table, profile, keys, said)
         if why is None and rule.params != before:
             why = "one of its bounds only repeats the smallest or largest value today"
         if why is None and _valid(rule, schema, g):
@@ -778,6 +850,14 @@ def _own_words(said: str, words: str, schema: TableSchema) -> str:
     return re.sub(r"(['\"`])([\w .]+)\1", keep, said)
 
 
+class Asks(ValueError):
+    """Gaia needs an answer before it can write the rule. ``question``: what it asks."""
+
+    def __init__(self, question: str) -> None:
+        super().__init__(f"Gaia couldn't turn that into a rule. {question}")
+        self.question = question
+
+
 class AlreadyThere(ValueError):
     """The rule somebody asked for exists. ``rule_id`` leads to it."""
 
@@ -806,7 +886,7 @@ def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dic
         rule = resp.rule
         if rule is None:
             said = _own_words(resp.question or "Say which column it is about.", words, schema)
-            raise ValueError(f"Gaia couldn't turn that into a rule. {said}")
+            raise Asks(said.replace(asset_id, "this").replace("the this table", "this table"))
         err = _valid(rule, schema, g)
         if err is None:
             for r, d in zip(there, known, strict=True):

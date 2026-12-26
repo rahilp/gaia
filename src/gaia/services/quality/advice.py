@@ -36,13 +36,18 @@ def by_person(row: Mapping[str, Any]) -> bool:
     return row.get("origin") in ("manual", "import", "words")
 
 
-def recommend(row: Mapping[str, Any], fix: Any = None, *, max_rate: float = MAX_RATE) -> Advice | None:
-    """None when no row breaks the rule, or when Gaia couldn't try it. ``fix``: a change that was tried."""
+def recommend(
+    row: Mapping[str, Any], fix: Any = None, *, max_rate: float = MAX_RATE, against: str | None = None
+) -> Advice | None:
+    """None when no row breaks the rule, or when Gaia couldn't try it. ``fix``: a change that was tried. ``against``:
+    why the rule makes no sense for this table, whatever its rows say."""
     bad, seen = int(row.get("dryrun_rows_failed") or 0), int(row.get("dryrun_rows_checked") or 0)
     tried = not any("could not run" in str(x) for x in items.loads(row.get("evidence_json"), []) or [])
     if not bad or not seen or not tried:
         return None
     kind = str(row.get("rule_type") or "")
+    if against:
+        return Advice(REJECT, f"{against[:1].upper()}{against[1:]}.")
     if kind == "freshness":
         if "past data" in str(row.get("rationale") or ""):
             return Advice(

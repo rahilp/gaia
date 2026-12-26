@@ -124,7 +124,9 @@ def test_a_changed_list_keeps_the_name_the_column_had():
         "description": "State is always AK or AL.",
     }
     new = {**old, "params_json": '{"values": ["AK", "AZ"]}'}
-    assert after_edit(old, new) == "State is always one of 2 allowed values."
+    assert (
+        after_edit(old, new) == "State is always AK or AZ."
+    )  # the old sentence named them, so this one does
     other = after_edit(old, {**new, "column_name": "ZIP"})  # another column: the old name would be wrong
     assert other and "State" not in other
 

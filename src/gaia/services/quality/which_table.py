@@ -1,8 +1,9 @@
 """The table a person's sentence is about, and why Gaia thinks so.
 
 Each word of the sentence counts for a table when one of its columns, or its own name, says it. A word that many
-tables use says little, a word only one table uses says a lot. When two tables fit as well, Gaia names them and
-the person picks: a rule on the wrong table is worse than a question.
+tables use says little, a word only one table uses says a lot. Of tables that fit nearly as well, Gaia
+picks the best and names the others. Two that fit exactly as well it leaves to the person: a rule on the wrong table
+is worse than a question.
 """
 
 from __future__ import annotations
@@ -113,7 +114,7 @@ class Fit:
     columns: list[str] = field(default_factory=list)  # what in it the sentence names, in people's words
     others: list[str] = field(
         default_factory=list
-    )  # the tables that fit as well, when there is no single one
+    )  # the tables that fit nearly as well as ``table``, or all that fit the same when there is no best one
 
 
 def _stem(w: str) -> str:
@@ -153,14 +154,21 @@ def find(
     }
     if not score:
         return Fit()
+
+    def name_in(at: str) -> bool:
+        """The sentence names the table itself: "every trip" is about the trips."""
+        own = _stems(at.rsplit(".", 1)[-1])
+        return bool(own) and own <= said
+
     top = max(score.values())
     near = [at for at, s in score.items() if s * CLEAR > top]
     built = {str(x).lower() for x in made}
     loaded = [at for at in near if at not in built and not at.rsplit(".", 1)[-1].startswith("_")]
     near = loaded or near
-    if len(near) > 1:
-        return Fit(others=[known[at] for at in sorted(near, key=lambda at: -score[at])])
-    at = near[0]
+    near.sort(key=lambda at: (-score[at], not name_in(at), at))
+    at, rest = near[0], [known[x] for x in near[1:]]
+    if rest and (score[at], name_in(at)) == (score[near[1]], name_in(near[1])):
+        return Fit(others=[known[x] for x in near])
     named = sorted(((len(w & said), label) for label, w in columns.get(at, []) if w & said), reverse=True)
     most = named[0][0] if named else 0
-    return Fit(known[at], list(dict.fromkeys(label for n, label in named if n == most))[:3])
+    return Fit(known[at], list(dict.fromkeys(label for n, label in named if n == most))[:3], rest)
