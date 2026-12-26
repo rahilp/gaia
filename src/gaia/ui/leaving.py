@@ -26,6 +26,12 @@ OUT_WORDS = (
 )
 
 
+FAIL_WORDS = (
+    "**Most rows fail this today.** They are loaded all the same, and only counted. When most rows fail, the check or "
+    "the code is usually wrong. To look at that first, close this. To keep these rows out, choose Keep it aside."
+)
+
+
 def blank_words(main: str) -> str:
     """For a filter on a joined table that keeps every main row."""
     return (
@@ -51,11 +57,19 @@ def waiting() -> None:
 @st.dialog("Look at these rows first", width="large")
 def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     blanks = bool(x.parts) and all(p.blanks for p in x.parts)
-    st.markdown(blank_words(x.parts[0].blanks) if blanks else OUT_WORDS)
-    rows_of(x.parts)
+    if x.parts:
+        st.markdown(blank_words(x.parts[0].blanks) if blanks else OUT_WORDS)
+        rows_of(x.parts)
+    if x.fails:
+        st.markdown(FAIL_WORDS)
+        rows_of(x.fails, "fails")
     _go(
         x,
-        "Leave these values blank and approve" if blanks else "Leave these rows out and approve",
+        "Leave these values blank and approve"
+        if blanks
+        else "Leave these rows out and approve"
+        if x.parts
+        else "Approve it anyway",
         "Approved.",
         fn,
         args,
@@ -79,7 +93,7 @@ def again(parts: list[Seen]) -> None:
         st.markdown("It leaves out no row of today's data.")
 
 
-def rows_of(parts: list[Seen]) -> None:
+def rows_of(parts: list[Seen], key: str = "all") -> None:
     for i, p in enumerate(parts):
         if p.rows is None:
             st.warning(p.why)
@@ -95,7 +109,7 @@ def rows_of(parts: list[Seen]) -> None:
             pd.DataFrame(p.rows), hide_index=True, width="stretch", height=min(320, 38 + 35 * len(p.rows))
         )
         if p.query:
-            all_rows(p.query, f"look_all_{i}")
+            all_rows(p.query, f"look_{key}_{i}")
     said = (
         "Personal data is masked."
         if all(p.masked for p in parts)

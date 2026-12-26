@@ -128,6 +128,17 @@ def in_words(old: str | None, new: str | None) -> list[str]:
     return out or ([] if names else [OTHERWISE])
 
 
+def refilled(old: str | None, new: str | None) -> list[str]:
+    """The columns that are filled in another way than before."""
+    try:
+        a, b = _Parts(old or "").columns, _Parts(new or "").columns
+    except (SqlglotError, AttributeError):
+        return []
+    return list(
+        dict.fromkeys(k[1] for k in b if k in a and a[k].sql(comments=False) != b[k].sql(comments=False))
+    )
+
+
 def columns(old: str | None, new: str | None) -> list[str]:
     """The columns that came and went."""
     try:

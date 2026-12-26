@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import difflib
 import fnmatch
 import functools
@@ -63,7 +64,7 @@ from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
-from gaia.services.job_state import JobState
+from gaia.services.job_state import JobState, unfinished
 from gaia.services.mapping import regroup
 from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.filters import leaves_rows
@@ -162,6 +163,15 @@ ASKS = (
     "kpi_candidate",
 )
 REVIEW_STEP = {"semantics": "choose"}
+NOT_CARRIED_OUT = {
+    "promote": "{} wasn't released to production",
+    "full_refresh": "The rebuild for {} didn't work",
+    "restore": "The approved code of {} wasn't put back",
+    "keep": "The edit of {} wasn't kept",
+    "unpause": "{} wasn't started again",
+    "run": "The run of {} didn't work",
+    "connect": "Gaia couldn't create the load for {}",
+}
 FAILED_SAYS = "Jobs says why, and you can run it again there."
 # Core's jobs that look after the audit log: a page about what columns mean has nothing to do with them
 AUDIT_JOBS = ("gaia-core-audit-verify", "gaia-core-audit-archive")
@@ -1089,6 +1099,8 @@ READ_ACTIONS = frozenset(
         "tables_without_join",
         "join_columns",
         "rows_back",
+        "tables_going",
+        "values_changing",
         "open_copies",
         "running_tables",
         "leaves_production",
@@ -1949,6 +1961,11 @@ class AppModel:
                 if str(r.get("module") or "") == key and r["job"] not in AUDIT_JOBS:
                     latest_runs.setdefault(str(r["job"]), str(r["status"]))
             failed_jobs = [j for j, status in latest_runs.items() if status == "failed"]
+            newest = {str(r["job"]): r for r in reversed(runs) if str(r.get("module") or "") == key}
+            # the actions of the pipelines have a line of their own, one by one
+            undone = {
+                j: got[1] for j, r in newest.items() if j != "gaia-pipe-act" and (got := unfinished(r))[0]
+            }
             if failed_jobs:  # a job Gaia is running again isn't put in front of anyone yet (D-182)
                 notes = self.job_notes() if notes is None else notes
                 failed_jobs = [j for j in failed_jobs if getattr(notes.get(j), "state", "") != "retrying"]
@@ -1968,7 +1985,8 @@ class AppModel:
             )
             modules.append(
                 {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo,
-                 "steps": [s.done for s in steps], "failed_job": broken, "failed_jobs": failed_jobs}
+                 "steps": [s.done for s in steps], "failed_job": broken, "failed_jobs": failed_jobs,
+                 "undone": undone}
             )  # fmt: skip
         order = {"alert": 0, "attention": 1, "idle": 2}
         nxt = min((x for x in modules if x["state"] in order), key=lambda x: order[x["state"]], default=None)
@@ -1986,6 +2004,31 @@ class AppModel:
             "next": nxt,
             "audit_failed": self._audit_failed(runs),
         }
+
+    def _actions_not_done(self, add: Callable[..., None]) -> None:
+        """Home's lines for what somebody approved and Gaia couldn't carry out: which one, why, and the next step."""
+        from gaia.services.pipelines.connect import systems
+        from gaia.services.pipelines.requests import not_done
+
+        rows = not_done(self.g)
+        if not rows:
+            return
+        pipes = {str(p["pipeline_id"]): area_name(p) for p in self.pipelines()}
+        loads = {
+            str(r["system_id"]): str(r["name"])
+            for r in systems(self.g)
+            if r["status"] not in ("rejected", "retired")
+        }
+        for r in rows[:3]:
+            pid = str(r["pipeline_id"])
+            name = pipes.get(pid) or loads.get(pid)
+            if name is None:
+                continue
+            what = NOT_CARRIED_OUT.get(str(r["kind"]), "What was approved for {} wasn't done").format(name)
+            why = str(r.get("result") or "").strip().rstrip(".")[:300]
+            ctx = {"item": ("source_system", pid)} if pid in loads else {"step": "release", "pipeline": pid}
+            add(0, what, f"{why}. Put that right, then ask for it again." if why else FAILED_SAYS, "Pipelines", "Look",
+                module="pipelines", **ctx)  # fmt: skip
 
     def _audit_failed(self, runs: list[Row]) -> list[str]:
         """The jobs on the audit log whose newest run failed and that still need someone: not once a later check
@@ -2141,6 +2184,13 @@ class AppModel:
                 note = self.job_notes().get(job)
                 says = note.says if note is not None else FAILED_SAYS
                 add(0, _failed_title(job), says, "Run", "See why", job=job)
+            for job, reasons in list((mod.get("undone") or {}).items())[:1]:
+                label = next((j.label for j in RUNNABLE_JOBS if j.job == job), "One of Gaia's jobs")
+                why = f"{reasons[0].rstrip('.')[:200]}. " if reasons else ""
+                add(1, f"{label}: not all of it was done", f"{why}Put that right, then run the job again.",
+                    "Run", "See why", job=job)  # fmt: skip
+            if key == "pipelines":
+                self._actions_not_done(add)
             if key == "semantics":
                 failed = self.kpi_publishing()["failed"]
                 if failed:
@@ -3681,6 +3731,8 @@ class AppModel:
         approved already, so only a change of what is left out counts."""
         found: list[leftout.Seen] = []
         new: list[str] = []
+        fails: list[leftout.Seen] = []
+        still: list[str] = []
         self.tried_clean = 0
         for item_type, item_id, edits in asked:
             row = items.get_current(self.g.store, item_type, item_id)
@@ -3688,6 +3740,16 @@ class AppModel:
                 continue
             then = {**row, **(edits or {})}
             what = leftout.signature(item_type, item_id, then)
+            if leftout.counts_only(item_type, then):
+                if (
+                    not leftout.is_agreed(what)
+                    and not (changing and what == leftout.signature(item_type, item_id, row))
+                    and self.review.may(self.actor, row, item_type, "approve")
+                    and (x := self._most_fail(item_id, then))
+                ):
+                    fails.append(x)
+                    still.append(what)
+                continue
             if (
                 not (item_type == "map_artifact" or leftout.takes_out(item_type, then))
                 or leftout.is_agreed(what)
@@ -3706,9 +3768,27 @@ class AppModel:
                     raise
                 # those rows are kept aside, so they can still be looked at
                 found.append(leftout.Seen(str(e), 0, None))
-        if found:
-            raise leftout.LookFirst(found, new)
+        if found or fails:
+            raise leftout.LookFirst(found, new + still, fails=fails)
         self.tried_clean = len(new)  # tried on today's rows, and none is left out
+
+    def _most_fail(self, check: str, row: Row) -> leftout.Seen | None:
+        """The rows of a check that only counts, when half of today's rows or more fail it."""
+        try:
+            got = leftout.most_fail(self.g, row)
+        except Exception as e:  # nothing is lost by approving it, so what can't be counted doesn't stop it
+            log.info("couldn't try the check %s: %s", check, scrub_error(e, 200))
+            return None
+        if got is None:
+            return None
+        part, failed, n = got
+        name = part.why.removeprefix("Rows that fail today: ")
+        why = f"{name}: {'every row fails' if failed == n else 'most rows fail'} this today, {failed:,} of {n:,}"
+        try:
+            seen = self._left_out(dataclasses.replace(part, why=why), "pipeline_expectation", check)
+        except leftout.CantShow:
+            return leftout.Seen(f"{why}. You may not see these rows.", failed, None)
+        return seen if seen.total else None
 
     def pipeline_narrows(self, pid: str) -> list[Row]:
         """The approved filters and joins that can leave rows out, of the mappings whose tables this pipeline
@@ -3974,6 +4054,18 @@ class AppModel:
             return [self._left_out(p, "pipeline", pid) for p in parts]
         except leftout.CantShow as e:
             return [leftout.Seen(f"Gaia can't say which rows leave production's tables. {e}", 0, None)]
+
+    def tables_going(self, pid: str) -> list[Any]:
+        """The tables in production that the newest version doesn't build any more (``before.Going``)."""
+        from gaia.services.pipelines import before
+
+        return before.going(self.g, pid)
+
+    def values_changing(self, pid: str) -> list[Any]:
+        """The columns that get another value in rows that are in production now (``before.Changing``)."""
+        from gaia.services.pipelines import before
+
+        return before.changing(self.g, pid)
 
     def _aside_seen(self, pid: str, spec: Any, tables: list[tuple[Any, leftout.Part]]) -> list[Row]:
         from gaia.services.pipelines import governance as pg
@@ -5295,9 +5387,7 @@ class AppModel:
             "schedule_waits": bool(row) and release.schedule_waits(self.g, pid),
             "out_of_step": bool(row) and out_of_step(self.g, pid),
             "mapping_moved": bool(row) and mapping_moved(self.g, pid),
-            "deployments": s.select(
-                "gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC"
-            ),
+            "deployments": self._deployments(pid),
             "runs": s.select(
                 "gaia_pipeline_runs", {"pipeline_id": pid}, order_by="started_at DESC", limit=30
             ),
@@ -5309,6 +5399,14 @@ class AppModel:
             "requests": requests.recent(self.g, pid) if s.table_exists(requests.TABLE) else [],
             "mode": self.g.cfg.pipelines.deploy_mode(),
         }
+
+    def _deployments(self, pid: str) -> list[Row]:
+        """Newest first, each with ``code_version``: the version of the code people see on the page."""
+        s = self.g.store
+        rows = s.select("gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC")
+        arts = items.history(s, "pipeline_artifact", f"{pid}:code") if rows else []
+        code = {int(a["version"]): a.get("pipeline_version") for a in arts}
+        return [{**r, "code_version": code.get(int(r.get("artifact_version") or 0))} for r in rows]
 
     # -- systems to connect (D-208) ----------------------------------------------------------------
     def can_connect(self) -> bool:

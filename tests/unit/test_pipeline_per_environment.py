@@ -196,7 +196,9 @@ class Git:
         self.files: dict[str, str] = {}
         self.state = "open"
 
-    def open_pull_request(self, branch: str, base: str, files: dict[str, str], title: str, body: str) -> str:
+    def open_pull_request(
+        self, branch: str, base: str, files: dict[str, str], title: str, body: str, delete: Any = ()
+    ) -> str:
         self.files, self.state = files, "open"
         return f"https://git.example/{branch}"
 

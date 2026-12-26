@@ -35,6 +35,7 @@ from gaia.domain.rule_words import share
 from gaia.domain.scrub import no_access, plain_error
 from gaia.services import access, snapshot
 from gaia.services.items import ITEM_TYPES
+from gaia.services.job_state import unfinished
 from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.mapping.affected import CHANGES
 from gaia.services.mapping.copies import is_copies
@@ -1129,6 +1130,8 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                 if _try(m.approve_models if yes == "models" else m.acknowledge_sensitive_copies):
                     _reload()
                 return
+            if pipe := t["ctx"].get("pipeline"):
+                st.session_state["pipe_next"] = str(pipe)
             if one := t["ctx"].get("item"):
                 _open_item(*one)
             if t["ctx"].get("mine"):  # opens on just the items the line counted
@@ -1206,7 +1209,7 @@ def _home_numbers(c: dict[str, Any]) -> None:
         feed = "".join(
             f'<div class="cc-feed"><span class="cc-fdot {str(r["status"]).lower()}"></span>'
             f'<span class="cc-fjob">{html.escape(JOB_TITLES.get(str(r["job"]), str(r["job"])))}</span>'
-            f'<span class="cc-fwhen">{STATUS_WORD.get(str(r["status"]).lower(), str(r["status"]))} · {_ago(r.get("started_at"))}</span></div>'
+            f'<span class="cc-fwhen">{"Not all done" if unfinished(r)[0] else STATUS_WORD.get(str(r["status"]).lower(), str(r["status"]))} · {_ago(r.get("started_at"))}</span></div>'
             for r in c["recent_runs"][:6]
         )
         st.markdown(feed or '<div class="gaia-meta">No jobs have run yet.</div>', unsafe_allow_html=True)
