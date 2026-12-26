@@ -182,7 +182,13 @@ def put_back_texts(g: Gaia, asset_id: str) -> int:
         )
     ]
     lost = [(r, t) for r, t in lost if live.get(str(r["column_name"]).lower(), "").strip() != t]
+    done = 0
     for r, text in lost:
+        if not items.unchanged(
+            g.store, "column_meaning", r
+        ):  # retired or decided on since it was read (D-283)
+            continue
+        done += 1
         column = str(r["column_name"])
         with platform_write(
             g.store,
@@ -212,7 +218,13 @@ def put_back_texts(g: Gaia, asset_id: str) -> int:
         d = items.get_current(g.store, "table_description", asset_id)
         there = (g.publisher.get_table_comment(asset) or "").strip()
         text = str((d or {}).get("description") or "").strip()
-        if d and d["status"] == Status.PUBLISHED.value and text and there != text:
+        if (
+            d
+            and d["status"] == Status.PUBLISHED.value
+            and text
+            and there != text
+            and items.unchanged(g.store, "table_description", d)
+        ):
             with platform_write(
                 g.store,
                 actor=PUBLISHER,
@@ -241,7 +253,7 @@ def put_back_texts(g: Gaia, asset_id: str) -> int:
                     check=False,
                 )
                 table_keys.publish_key(g, k)
-    return len(lost)
+    return done
 
 
 def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
