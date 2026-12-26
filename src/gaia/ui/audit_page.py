@@ -224,6 +224,7 @@ VERB = {
     "revise:join": "Changed",
     "publish:table_comment": "Wrote to the catalog:",
     "publish:kept_existing_comment": "Kept the text someone else had written, instead of",
+    "publish:already_loaded": "Found the rows already loaded, so did not add them again:",
     "withdraw:table_comment": "Took out of the catalog:",
     "use_corrected": "Switched to the corrected copy for",
     "use_loaded": "Switched back to the data as loaded for",

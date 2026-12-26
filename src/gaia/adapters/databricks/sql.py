@@ -163,18 +163,33 @@ class SparkRunner:
 
     def query(self, sql: str, params: Mapping[str, Any] | None = None) -> list[Row]:
         with self._lock:
-            if "${" in sql:
-                if self._replaces is None:
-                    self._replaces = _replaced([r.asDict() for r in self.spark.sql(_PROBE).collect()])
-                if self._replaces:
-                    raise SubstitutionRefused()
+            self._refuse_replaced(sql)
             df = self.spark.sql(sql, args=dict(params)) if params else self.spark.sql(sql)
             return [
                 {k: normalize_value(v) for k, v in r.asDict(recursive=True).items()} for r in df.collect()
             ]
 
+    def _refuse_replaced(self, sql: str) -> None:
+        if "${" in sql:
+            if self._replaces is None:
+                self._replaces = _replaced([r.asDict() for r in self.spark.sql(_PROBE).collect()])
+            if self._replaces:
+                raise SubstitutionRefused()
+
     def execute(self, sql: str, params: Mapping[str, Any] | None = None) -> int:
         return _affected(self.query(sql, params))
+
+    def append(self, name: str, select_sql: str, batch: str, columns: list[str]) -> None:
+        """Add rows to a Delta table in one commit that carries ``batch``. Delta skips a second write with the same
+        transaction id. As write options, because serverless compute doesn't take these as settings of a session."""
+        with self._lock:
+            self._refuse_replaced(select_sql)
+            df = self.spark.sql(select_sql)
+            if columns:  # by position, as INSERT INTO table (columns) SELECT does
+                df = df.toDF(*columns)
+            df.write.mode("append").options(
+                userMetadata=batch, txnAppId=f"gaia-{batch}", txnVersion="1"
+            ).saveAsTable(name)
 
 
 # Statements the app runs side by side (D-204). The smallest warehouse takes ten before it queues them.

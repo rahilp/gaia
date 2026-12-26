@@ -4923,9 +4923,10 @@ class AppModel:
             kpis = self.g.store.select("gaia_kpis", {"is_current": True})
         approved = [k for k in kpis if k["status"] == "approved"]
         try:
-            from gaia.services.semantics.metricview import NotPublishable, view_ref
+            from gaia.services.semantics.metricview import NotPublishable, view_refs
 
-            views = {str(k["source_asset"]): view_ref(self.g, str(k["source_asset"])).asset_id for k in kpis}
+            refs = view_refs(self.g, {str(k["source_asset"]) for k in kpis})
+            views = {source: v.asset_id for source, v in refs.items()}
             blocked = ""
         except NotPublishable:
             views, blocked = (

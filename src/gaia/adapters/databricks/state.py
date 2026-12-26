@@ -21,6 +21,7 @@ INSERT_BATCH = 200
 # Table schemas are cached this long, so a running app sees columns a newer setup added (D-111).
 TYPES_TTL_S = 600.0
 _TABLE_REF = re.compile(r"\$\{catalog\}\.\$\{schema\}\.(\w+)")
+_ADD_COLUMNS = re.compile(r"\s*ALTER TABLE (\S+) ADD COLUMNS \(([^()]*)\)\s*", re.I)
 # What Delta answers when a statement that read the table lost to another writer's commit. Nothing of the
 # statement was written, so it is run again and then sees what the other one wrote (D-242).
 _LOST_TO_ANOTHER = re.compile(
@@ -157,10 +158,35 @@ class DeltaStateStore:
         text = _TABLE_REF.sub(lambda m: self.qualified(m.group(1)), sql)
         text = text.replace("${catalog}", f"`{self.catalog}`").replace("${schema}", f"`{self.schema}`")
         for stmt in split_statements(text):
-            self.runner.execute(stmt)
+            try:
+                self.runner.execute(stmt)
+            except Exception as e:
+                self._add_missing(stmt, e)
         with self._lock:
             self._types.clear()
             self._exists.clear()
+
+    def _add_missing(self, stmt: str, error: Exception) -> None:
+        """A script that was interrupted runs again from its start, and then ADD COLUMNS fails on the columns that
+        are there. Adds the ones that aren't. Anything else that went wrong is raised as it was."""
+        m = _ADD_COLUMNS.fullmatch(stmt)
+        if m is None:
+            raise error
+        want = dict(c.split(None, 1) for c in (p.strip() for p in m.group(2).split(",")) if " " in c)
+        have: dict[str, str] = {}
+        try:
+            for r in self.runner.query(f"DESCRIBE TABLE {m.group(1)}"):
+                name = str(r.get("col_name") or "")
+                if not name or name.startswith("#"):
+                    break
+                have[name.lower()] = str(r.get("data_type") or "").lower()
+        except Exception:
+            raise error from None
+        there = {c for c in want if c.lower() in have}
+        if not there or any(have[c.lower()] != want[c].strip().lower() for c in there):
+            raise error
+        if missing := [f"{c} {t}" for c, t in want.items() if c not in there]:
+            self.runner.execute(f"ALTER TABLE {m.group(1)} ADD COLUMNS ({', '.join(missing)})")
 
     def insert(self, table: str, rows: Sequence[Row]) -> None:
         if not rows:
