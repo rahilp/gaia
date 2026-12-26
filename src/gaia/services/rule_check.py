@@ -13,7 +13,15 @@ from sqlglot import exp
 
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
-from gaia.domain.rule_agree import disagreement, line, opposites, subject, unused_columns, unused_values
+from gaia.domain.rule_agree import (
+    disagreement,
+    gap,
+    line,
+    only_opposite,
+    subject,
+    unused_columns,
+    unused_values,
+)
 from gaia.domain.rule_words import share
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -94,7 +102,10 @@ def doubts(row: Mapping[str, object], names: Mapping[str, str]) -> list[str]:
             str(row.get("name") or ""), statement, [c.rpartition(".")[2] for c in used], mine
         )
     ]
-    return out + [f"The words say {v}, and the SQL doesn't." for v in unused_values(statement, sql)]
+    return out + [
+        f"The words say {v}, and the SQL doesn't."
+        for v in unused_values(statement, sql, [*mine, *mine.values()])
+    ]
 
 
 def sql_doubts(statement: str, condition: str, names: Mapping[str, str]) -> list[str]:
@@ -106,7 +117,10 @@ def sql_doubts(statement: str, condition: str, names: Mapping[str, str]) -> list
     used = [c.name for c in tree.find_all(exp.Column)]
     named = unused_columns("", statement, used, names)
     out = [f"The words speak of {names[c] or c}, and the SQL never looks at it" for c in named]
-    return out + [f"The words say {v}, and the SQL doesn't" for v in unused_values(statement, condition)]
+    return out + [
+        f"The words say {v}, and the SQL doesn't"
+        for v in unused_values(statement, condition, [*names, *names.values()])
+    ]
 
 
 def _score(row: Row, wrong: list[str]) -> tuple[bool, bool, bool, float, str]:
@@ -137,16 +151,19 @@ def _which(a: Row, b: Row, wrong_a: list[str], wrong_b: list[str]) -> tuple[Row,
     return min(a, b, key=lambda r: str(r["rule_id"])), "one of them has to go"
 
 
-def _apart(a: Row, b: Row, names: Mapping[str, str]) -> str:
+def _apart(a: Row, b: Row, names: Mapping[str, str]) -> tuple[str, bool]:
+    """What two rules say differently about one thing, and whether that is only a gap between two opposites, which can
+    be meant."""
     if a.get("rule_type") not in SAYS_WHICH_ROWS or b.get("rule_type") not in SAYS_WHICH_ROWS:
-        return ""
+        return "", False
     sql_a, sql_b = str(a.get("expression_sql") or ""), str(b.get("expression_sql") or "")
-    said_a, said_b = (f"{r['name']}. {r.get('statement') or ''}" for r in (a, b))
-    opposite = opposites(said_a, said_b)
+    opposite = only_opposite(str(a["name"]), str(b["name"]))
     if not opposite and subject(str(a["name"])) != subject(str(b["name"])):
-        return ""
+        return "", False
     one, two = line(sql_a, inputs_of(a)), line(sql_b, inputs_of(b))
-    return disagreement(one, two, opposite, names) if one and two else ""
+    if not one or not two:
+        return "", False
+    return disagreement(one, two, opposite, names), opposite and gap(one, two)
 
 
 def _broken(g: Gaia, row: Row, got: Counted | None) -> str:
@@ -174,7 +191,11 @@ def check(g: Gaia, row: Row, counts: Callable[[Row], Counted | None] | None = No
             continue
         if not tables & {_table(c) for c in inputs_of(r).values() if c.count(".") >= 3}:
             continue
-        if not (said := _apart(row, r, names)):
+        said, between = _apart(row, r, names)
+        if not said:
+            continue
+        if between:
+            out.against.append(f"“{r['name']}” is about the opposite. {said} Check that this is meant.")
             continue
         its = [*doubts(r, names), _broken(g, r, counts(r))]
         keep, why = _which(row, r, wrong, [x for x in its if x])

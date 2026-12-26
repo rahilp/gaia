@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import sqlglot
@@ -55,6 +55,11 @@ class Said:
     numbers: set[float] = field(default_factory=set)  # in a comment or a business rule
     together: list[set[str]] = field(default_factory=list)  # columns one business rule speaks of
     sums: list[tuple[str, set[str]]] = field(default_factory=list)  # a total and its parts, from another rule
+    columns: dict[str, set[float]] = field(default_factory=dict)  # in a column's approved meaning
+
+
+def _numbers(text: object) -> set[float]:
+    return {float(x.replace(",", "")) for x in re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", str(text or ""))}
 
 
 def _bare(n: exp.Expr) -> exp.Expr:
@@ -119,9 +124,7 @@ def known_about(g: Gaia, asset_id: str, schema: TableSchema) -> Said:
             if mine and r["status"] not in _GONE:
                 texts.append(str(r.get("statement") or ""))
                 out.together.append(mine)
-    out.numbers = {
-        float(x.replace(",", "")) for t in texts for x in re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", t)
-    }
+    out.numbers = {x for t in texts for x in _numbers(t)}
     for r in g.store.select("gaia_dq_rules", {"asset_id": asset_id, "is_current": True}):
         if r["status"] not in _GONE and (total := total_in(spec_from_row(r))):
             out.sums.append(total)
@@ -135,7 +138,8 @@ def _reason(x: Any, column: str, said: Said, called: str) -> bool:
     except (TypeError, ValueError):
         return True
     named = [w.removesuffix("s") for w in [*words(column), *words(called)]]
-    return n in NATURAL | said.numbers or any(n in _BY_NAME.get(w, ()) for w in named)
+    stated = said.numbers | said.columns.get(column.lower(), set())
+    return n in NATURAL or abs(n) in stated or any(n in _BY_NAME.get(w, ()) for w in named)
 
 
 def _number(n: exp.Expr) -> str | None:
@@ -148,7 +152,10 @@ def _number(n: exp.Expr) -> str | None:
 def _guessed_sql(tree: exp.Expr, said: Said, called: Mapping[str, str]) -> bool:
     """A step ("a multiple of 15") or a limit on one column that nothing gives a reason for."""
     if any(_number(m.expression) not in (None, "1") for m in tree.find_all(exp.Mod)):
-        return not any(float(_number(m.expression) or 0) in said.numbers for m in tree.find_all(exp.Mod))
+        stated = said.numbers.union(
+            *(said.columns.get(c.name.lower(), ()) for c in tree.find_all(exp.Column))
+        )
+        return not any(float(_number(m.expression) or 0) in stated for m in tree.find_all(exp.Mod))
     for part in tree.flatten() if isinstance(tree, exp.And) else [tree]:
         p = part.unnest()
         if isinstance(p, exp.Between):
@@ -177,6 +184,9 @@ def unfounded(
     kind = {c: str(m.get("semantic_type") or "") for c, m in meanings.items()}
     # "percentage" is a word of its name too
     called = {c: f"{m.get('business_name') or ''} {kind[c]}" for c, m in meanings.items()}
+    # a draft of a meaning can repeat today's values, an approved one is a reason
+    approved = {c: m for c, m in meanings.items() if m.get("status") in ("approved", "published")}
+    said = replace(said, columns={c: _numbers(m.get("description")) for c, m in approved.items()})
     col = str(rule.column or "").lower()
     if rule.type == "range":
         limits = {k: rule.params[k] for k in ("min", "max") if rule.params.get(k) is not None}

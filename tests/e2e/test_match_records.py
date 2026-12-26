@@ -348,9 +348,13 @@ def test_answers_that_are_not_in_the_table_are_counted(g, monkeypatch):
     job_match(g, target=sid)
     assert len(set(_table(g, target).values())) == n + 1
     assert m.matches()["sets"][0]["undelivered"] == 0
+    never = next(p for p in m.match_pairs(sid, "joined") if p["pair_id"] != x["pair_id"])
+    m.decide_match(never["pair_id"], "different")  # given and taken back since: the table never had it
+    m.decide_match(never["pair_id"], "open")
+    assert _goes_back(m, sid, m.matches()["sets"][0]["in_use"]["written_at"]) == ""
     m.decide_match(x["pair_id"], "open")  # taking it back isn't in the table either
     s = m.matches()["sets"][0]
-    assert s["undelivered"] == 1
+    assert s["undelivered"] == 2
     written = s["in_use"]["written_at"]
     assert "1 pair you had separated will share one ID again" in _goes_back(m, sid, written)
     job_match(g, target=sid)

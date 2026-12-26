@@ -15,8 +15,18 @@ from sqlglot import exp
 from gaia.domain.business_rules import _INPUT
 
 _QUOTED = re.compile(r"(?<!\w)['\"‘“]([^'\"‘’“”]{1,40})['\"’”](?!\w)")
-_NUMBER = re.compile(r"(?<![\w.,-])\d+(?:,\d{3})*(?:\.\d+)?(?![\w-])")
+_NUMBER = re.compile(r"(?<![\w.,:/-])(\d+(?:,\d{3})*(?:\.\d+)?)(?![\w:/-])\s*(%|[^\W\d_]+)?")
 _TIMES = (1.0, 24.0, 60.0, 100.0, 1440.0, 3600.0, 86400.0)  # "24 hours" is INTERVAL 1 DAY, "20%" is 0.2
+_ALSO = {  # what else a number can be with this word after it: "2 weeks" is 14 days, "12 months" 1 year
+    "week": (7.0, 168.0, 10080.0, 604800.0),
+    "month": (1 / 12, 1 / 3, 30.0, 31.0),
+    "quarter": (3.0, 1 / 4),
+    "year": (12.0, 4.0, 52.0, 365.0, 366.0),
+    "thousand": (1e3,),
+    "million": (1e6,),
+    "billion": (1e9,),
+}
+_YES_NO = {"yes", "no", "true", "false", "y", "n"}
 
 
 def words(text: object) -> list[str]:
@@ -61,18 +71,32 @@ def unused_columns(name: str, statement: str, used: Iterable[str], columns: Mapp
     ]
 
 
-def unused_values(statement: str, sql: str) -> list[str]:
-    """Quoted values and numbers the words give and the SQL doesn't."""
+def _can_be(n: float, after: str) -> list[float]:
+    """The ways SQL can write this number. ``after``: the word or sign that follows it."""
+    word = after.lower()
+    out = [n * t for t in _TIMES] + [n / t for t in _TIMES]
+    out += [n * t for t in _ALSO.get(word.removesuffix("s"), ())]
+    if word in ("%", "percent"):  # "within 10%" is between 0.9 and 1.1 times
+        out += [1 - n / 100, 1 + n / 100]
+    return out
+
+
+def unused_values(statement: str, sql: str, names: Iterable[str] = ()) -> list[str]:
+    """Quoted values and numbers the words give and the SQL doesn't. ``names``: what columns are called; a quoted one
+    is no value, and neither is a quoted yes or no."""
     low, has = sql.lower(), _numbers(sql)
+    known = {tuple(words(x)) for x in names} | {(x,) for x in _YES_NO}
     out = [
         v
         for v in _QUOTED.findall(statement)
-        if (x := v.strip().lower()) and not re.search(rf"(?<!\w){re.escape(x)}(?!\w)", low)
+        if (x := v.strip().lower())
+        and tuple(words(x)) not in known
+        and not re.search(rf"(?<!\w){re.escape(x)}(?!\w)", low)
     ]
     text = _QUOTED.sub(" ", statement)
-    for x in _NUMBER.findall(text):
-        n = float(x.replace(",", ""))
-        if not any(abs(n * t - h) < 1e-9 or abs(n - h * t) < 1e-9 for t in _TIMES for h in has):
+    for x, after in _NUMBER.findall(text):
+        can = _can_be(float(x.replace(",", "")), after)
+        if not any(abs(c - h) < 1e-9 * max(1.0, h) for c in can for h in has):
             out.append(x)
     return list(dict.fromkeys(out))
 
@@ -198,22 +222,21 @@ _FILLER = frozenset(
 )
 
 
-def _has(phrase: str, text: list[str]) -> bool:
-    return _within(phrase.split(), text) >= 0
+def only_opposite(a: str, b: str) -> bool:
+    """Whether two names differ in nothing but the opposite: "Late invoice" and "On-time invoice". "Very late invoice"
+    says more, so there can be something in between."""
+    one, two = ([w for w in words(x) if w not in _FILLER] for x in (a, b))
 
+    def without(phrase: str, text: list[str]) -> list[str] | None:
+        some = phrase.split()
+        at = _within(some, text)
+        return None if at < 0 else text[:at] + text[at + len(some) :]
 
-def opposites(a: str, b: str) -> bool:
-    """Whether two texts speak of a thing and of its opposite, such as late and on time, or paid and unpaid."""
-    one, two = words(a), words(b)
-    for x, y in _OPPOSITE:
-        for p, q in ((x, y), (y, x)):
-            if _has(p, one) and not _has(q, one) and _has(q, two) and not _has(p, two):
-                return True
-    mine, yours = set(one), set(two)
+    pairs = [*_OPPOSITE, *((w, n + w) for w in {*one, *two} if len(w) >= 4 for n in _NOT)]
     return any(
-        len(w) >= 4 and w in s and w not in t and any(n + w in t and n + w not in s for n in _NOT)
-        for s, t in ((mine, yours), (yours, mine))
-        for w in s
+        (rest := without(p, one)) is not None and rest == without(q, two)
+        for x, y in pairs
+        for p, q in ((x, y), (y, x))
     )
 
 
@@ -226,6 +249,14 @@ def _amount(x: float, time: bool) -> str:
         return f"{x:,g}"
     n, unit = next((x / s, u) for u, s in reversed(_SECONDS.items()) if x % s == 0 or s == 1)
     return f"{n:,g} {unit.lower()}{'' if n == 1 else 's'}"
+
+
+def gap(one: Line, two: Line) -> bool:
+    """Whether two opposite rules leave rows that count for neither, and none that count for both."""
+    if one.above == two.above:
+        return False
+    up, down = (one, two) if one.above else (two, one)
+    return up.at > down.at or (up.at == down.at and not (up.touching or down.touching))
 
 
 def disagreement(one: Line, two: Line, opposite: bool, called: Mapping[str, str]) -> str:
