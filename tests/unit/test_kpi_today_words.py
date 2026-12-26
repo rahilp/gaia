@@ -90,3 +90,12 @@ def test_what_is_next_for_copies_follows_how_far_the_table_is():
     for status, step in (("rejected", "again"), ("proposed", "approve"), ("published", "use")):
         kept["gaia_dq_corrections"] = [{"correction_id": "c", "status": status}]
         assert copies_next(g, "c.s.t") == (step, "c") and step in COPIES_NEXT
+
+
+def test_a_hundred_is_a_hundred_however_it_is_written() -> None:
+    for hundred in ("100", "100.0", "100.00", "1e2"):
+        assert today.say(0.4, "Late rate", f"{hundred} * SUM(a) / SUM(b)") == "0.4", hundred
+        in_case = f"AVG(CASE WHEN late THEN {hundred} ELSE 0.00 END)"
+        assert today.say(0.4, "Late rate", in_case) == "0.4", hundred
+    assert today.say(0.4, "Late rate", "SUM(a) / SUM(b) / 0.010") == "0.4"
+    assert today.say(0.4, "Late rate", "SUM(a) / SUM(b)") == "40.0%"

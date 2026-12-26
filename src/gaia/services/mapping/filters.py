@@ -3,6 +3,7 @@ them, the engine measures each one, people approve."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from collections.abc import Mapping
@@ -16,7 +17,7 @@ from gaia.domain.contracts import RowFilterDraftResponse, RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.nested import parts_of, written
 from gaia.domain.review import route_proposal
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import readable_question, scrub_error
 from gaia.llm.gateway import AIFailed, Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
@@ -88,6 +89,33 @@ def _names_what_goes(filter_sql: str) -> bool | None:
     return True if out else None
 
 
+def asks_for_none(filter_sql: str) -> bool:
+    """A condition that a row with nothing there meets: ``RETURN_AMT IS NULL OR RETURN_AMT = 0``. "Only receipts
+    without a return" is asked for in this way, and a receipt that isn't in the returns at all is one of them."""
+
+    def nothing(x: exp.Expr) -> tuple[bool, bool]:
+        """(whether it says only that nothing is there; whether a blank meets it)."""
+        if isinstance(x, exp.Is):
+            return isinstance(x.expression, exp.Null) and not x.args.get("negate"), True
+        if not isinstance(x, exp.EQ | exp.LTE) or x.expression.sql() not in ("0", "0.0"):
+            return False, False
+        f = x.this
+        filled = isinstance(f, exp.Anonymous) and f.name.lower() in ("coalesce", "ifnull", "nvl")
+        return True, filled and f.expressions[-1].sql() in ("0", "0.0")
+
+    tree = sqlsafe.parse_one(filter_sql).unnest()
+    parts = [nothing(x.unnest()) for x in (tree.flatten() if isinstance(tree, exp.Or) else [tree])]
+    return all(says for says, _ in parts) and any(blank for _, blank in parts)
+
+
+def _stay(filter_sql: str, *words: str) -> bool | None:
+    """Whether the main rows without a match stay, as the words ask. None: as the condition itself has it."""
+    if asks_for_none(filter_sql):
+        return True
+    said = next((x for x in map(takes_out, words) if x is not None), None)
+    return _names_what_goes(filter_sql) if said is None else said
+
+
 def _joined_key(g: Gaia, project: Project, asset_id: str) -> str | None:
     """The joined table's own key column, which is blank exactly for the main rows without a match. None for the main
     table, and where an inner join leaves those rows out before any filter."""
@@ -109,7 +137,12 @@ def bare(filter_sql: str, key: str | None) -> str:
     """The condition without the part that ``_for_no_match`` adds: two filters are one when these are."""
     for start in (f"{key} IS NULL OR (", f"{key} IS NOT NULL AND ("):
         if key and filter_sql.startswith(start) and filter_sql.endswith(")"):
-            return filter_sql[len(start) : -1]
+            inner = filter_sql[len(start) : -1]
+            with contextlib.suppress(
+                sqlsafe.UnsafeSQL
+            ):  # "k IS NOT NULL AND (a) AND (b)": two brackets, not one
+                sqlsafe.parse_one(inner)
+                return inner
     return filter_sql
 
 
@@ -262,7 +295,8 @@ def take_rows(g: Gaia, project: Project, row: dict[str, Any]) -> bool:
         return True
     if row["status"] not in items.WAITING:
         return False
-    _count_again(g, project, row, takes_out(words), "rule:purpose-conditions", ActorType.SERVICE)
+    stay = True if asks_for_none(sql) else takes_out(words)
+    _count_again(g, project, row, stay, "rule:purpose-conditions", ActorType.SERVICE)
     return True
 
 
@@ -303,8 +337,7 @@ def tell_no_match(g: Gaia, project: Project) -> None:
         if row["status"] not in items.WAITING or not leaves_rows(row) or no_match(row):
             continue
         try:
-            stay = takes_out(str(row.get("description") or ""))
-            stay = _names_what_goes(str(row["filter_sql"])) if stay is None else stay
+            stay = _stay(str(row["filter_sql"]), str(row.get("description") or ""))
             sql, said = _for_no_match(g, project, asset, str(row["filter_sql"]), stay)
             uncounted = not int(row.get("rows_total") or 0) and _joined_key(g, project, asset) is not None
             if said or uncounted or sql != row["filter_sql"]:
@@ -688,9 +721,9 @@ def add_filter(
     try:
         q = measure(g, project, aid, filter_sql)[0]
         rows = rows and not rows_counted(g, project, aid)
-        stay = next((x for x in map(takes_out, (words, description or "")) if x is not None), None)
-        stay = _names_what_goes(q) if stay is None else stay
-        q, unmatched = _for_no_match(g, project, aid, q, stay) if rows else (q, [])
+        q, unmatched = (
+            _for_no_match(g, project, aid, q, _stay(q, words, description or "")) if rows else (q, [])
+        )
         total, removed, said = _said_out(g, project, aid, q, rows)
         said += unmatched
     except (ExprError, business_rules.RuleNotUsable) as e:
@@ -759,6 +792,7 @@ def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict
                 "data_type": str(typ),
                 "business_name": m.get("business_name"),
                 "description": m.get("description"),
+                "empty_share": round(p.null_pct, 3) if p else None,
                 "top_values": prompt_top_values(
                     [v.model_dump() for v in p.top_values[:10]],
                     sensitive_column=sens.verdict(asset_id, c, stored=p.sensitive).sensitive,
@@ -807,8 +841,9 @@ def filter_from_words(
         )
         sql = (resp.filter_sql or "").strip()
         if not sql:
+            asks = readable_question(resp.question or "", words, *(str(c["name"]) for c in ctx["columns"]))
             raise ValueError(
-                f"Gaia couldn't turn that into a filter. {resp.question or 'Say which rows to leave out.'}"
+                f"Gaia couldn't turn that into a filter. {asks or 'Say which rows to leave out.'}"
             )
         try:
             _, total, removed = measure(g, project, aid, sql)

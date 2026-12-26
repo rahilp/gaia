@@ -220,7 +220,7 @@ def test_a_filter_rule_shows_the_rows_it_leaves_out_before_its_formula_is_approv
         "expression_sql": "{a} = {b}",
         "inputs_json": items.dumps([{"name": "a", "column": f"{t}.id"}, {"name": "b", "column": "c.s.t.id"}]),
     }
-    with pytest.raises(rule_counts.CantCount, match="more than one table"):
+    with pytest.raises(rule_counts.CantCount, match="no approved link"):
         rule_counts.left_out(m.g, two)
     with pytest.raises(leftout.CantTell):
         leftout.parts(m.g, "business_rule", two)

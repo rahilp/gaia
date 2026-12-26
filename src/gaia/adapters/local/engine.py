@@ -118,6 +118,14 @@ class LocalSparkEngine:
             return False
         return bool(self.spark.catalog.tableExists(f"{asset.schema_}.{asset.table}"))
 
+    def data_version(self, asset: AssetRef) -> str | None:
+        """When the table's file was last written. None for what has no file, such as a view."""
+        f = self.data_dir / asset.schema_ / f"{asset.table}.parquet"
+        if asset.catalog.lower() != self.catalog.lower() or not f.exists():
+            return None
+        parts = [f, *f.iterdir()] if f.is_dir() else [f]
+        return str(max(p.stat().st_mtime_ns for p in parts))
+
     def write_target(
         self,
         target: AssetRef,

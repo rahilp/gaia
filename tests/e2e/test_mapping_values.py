@@ -361,6 +361,35 @@ def test_a_filter_that_keeps_only_some_leaves_the_rows_without_a_match_out(small
     assert said.startswith("Leaves the rows out; 200 orders rows have no match in cust")
 
 
+def test_only_the_rows_with_nothing_there_keeps_those_without_a_match(small):
+    """ "Only orders without a customer kind" left out every order without a customer."""
+    p = _orders(small, "nothing there")
+    _approve(small, p.project_id)
+    row = filters.add_filter(
+        small, p, CUST, "KIND IS NULL", "Only orders with no known customer kind", "eng", rows=True
+    )
+    assert int(row["rows_removed"]) == 800 and "IS NOT NULL" not in row["filter_sql"]
+    assert filters.no_match(row) == (
+        "200 orders rows have no match in cust, so they stay in the new table",
+        True,
+    )
+    gone = AppModel(small, ADMIN).set_no_match(row["filter_id"], False)  # a person can still change it
+    assert int(gone["rows_removed"]) == 1000 and filters.no_match(gone)[1] is False
+
+
+def test_a_changed_filter_says_again_what_becomes_of_the_rows_without_a_match(small):
+    p = _orders(small, "changed")
+    _approve(small, p.project_id)
+    row = filters.add_filter(small, p, CUST, "KIND <> 'TEST'", "Leave out test customers", "eng", rows=True)
+    assert filters.no_match(row)[1] is True
+    m = AppModel(small, ADMIN)
+    edits = {"filter_sql": "KIND = 'REAL'"}
+    leftout.agreeing(m.approve, "map_filter", row["filter_id"], edits=edits)
+    now = items.get_current(small.store, "map_filter", row["filter_id"])
+    assert int(now["rows_removed"]) == 220 and "stay in the new table" not in now["evidence_json"]
+    assert filters.no_match(now)[1] is False
+
+
 def test_a_waiting_filter_from_before_says_it_after_the_next_run_and_an_approved_one_stays(small):
     p = _orders(small, "from before")
     _approve(small, p.project_id)

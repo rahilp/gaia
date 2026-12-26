@@ -44,6 +44,19 @@ def test_a_value_is_never_in_the_words() -> None:
     assert "Jane" not in " ".join(in_words(ONE, new)) and in_words(ONE, new)
 
 
+def test_a_hidden_value_leaves_a_sentence_that_reads() -> None:
+    def kept(cond: str) -> list[str]:
+        return in_words(ONE, ONE.replace("<> 'I'", f"<> 'I' AND {cond}"))
+
+    assert kept("h.AREA IN ('N', 'S')") == [
+        "it now only keeps rows where h.AREA is one of 2 values the code shows"
+    ]
+    assert kept("h.AREA NOT IN ('N', 'S')") == [
+        "it now only keeps rows where h.AREA is none of 2 values the code shows"
+    ]
+    assert kept("h.AREA = 'N'") == ["it now only keeps rows where h.AREA is (a value the code shows)"]
+
+
 def test_columns_pipeline_places_and_sql_it_cant_read() -> None:
     assert columns(ONE, ONE.replace("    h.NAME AS `name`,\n", "")) == ["column name is gone"]
     assert in_words("SELECT * FROM {{stg}}", "SELECT * FROM {{stream:stg}}") in ([], [OTHERWISE])

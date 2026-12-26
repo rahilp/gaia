@@ -99,16 +99,19 @@ def _list(raw: Any) -> list[str]:
 def _rule(r: Mapping[str, Any], table: str) -> Ask:
     bad, seen = int(r.get("dryrun_rows_failed") or 0), int(r.get("dryrun_rows_checked") or 0)
     whole = r.get("rule_type") in ("freshness", "row_count_change")
+    from gaia.ui.screens import tried_when  # which imports this module
+
+    when = tried_when(r)
     tried = any("could not run" in x for x in _list(r.get("evidence_json")))
     if tried:
         why = "Gaia couldn't try this rule on today's data, so it can't say how many rows break it."
     elif bad and whole:
-        why = "Today's data breaks it. " + str(
+        why = f"The table broke it {when}. " + str(
             r.get("advice")
             or "Approve it if the data is late or incomplete, and reject it if this is normal."
         )
     elif bad:
-        why = f"{bad:,} of {seen:,} rows ({share(bad, seen)}) break it today. " + str(
+        why = f"{bad:,} of {seen:,} rows ({share(bad, seen)}) broke it {when}. " + str(
             r.get("advice") or "Approve it if those rows are wrong, and reject it if they are fine."
         )
     elif not seen:
@@ -118,7 +121,7 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
             else "The table has no rows yet, so nothing breaks it today."
         )
     else:
-        why = "Today's data follows it. If you approve it, Gaia flags the table when that stops being true."
+        why = f"Every row followed it {when}. If you approve it, Gaia flags the table when that isn't true."
     return Ask(
         f"Should this always be true for {table}?",
         why,
@@ -132,6 +135,11 @@ def in_one(ask: Ask, r: Mapping[str, Any]) -> Ask:
     if "owner" not in _list(r.get("approvals_needed_json")):
         return ask
     return replace(ask, approve="This approves the code too. You can run it in the test environment next.")
+
+
+def with_evidence(r: Mapping[str, Any], evidence: Any) -> dict[str, Any]:
+    """The row an item's page gets has no evidence in it (D-125), and what is asked can depend on it."""
+    return {**r, "evidence_json": r.get("evidence_json") or evidence}
 
 
 def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | None:
@@ -284,7 +292,8 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
             f"Gaia found nothing that fills {column} in {target}. Should it stay empty?",
-            "If you know where it comes from, say so with Edit and approve on its own page.",
+            "If you know where it comes from, pick the column with Edit and approve. In a list, Details opens the page with "
+            "that button.",
             "The column is there and stays empty. Code for a column that is required waits until something fills it.",
             f"{column} has no source, which has the same effect. Gaia looks again when you propose mappings again.",
         )
@@ -475,11 +484,26 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             ),
             "Nothing is created.",
         )
+    if t == "gov_control" and r.get("operation") == "remove" and r.get("kind") in ("mask", "row_filter"):
+        mask = r["kind"] == "mask"
+        all_of = "the real values" if mask else "every row"
+        return Ask(
+            f"Should everyone who can read the table see {all_of} again?",
+            str(r.get("rationale") or "Someone asked to take it off."),
+            f"Gaia takes the {'mask' if mask else 'filter'} off in Databricks, usually within minutes. Everyone who can "
+            f"read the table then sees {all_of}.",
+            f"The {'mask' if mask else 'filter'} stays in place, and people see what they see today.",
+        )
     if t == "gov_control":
         return Ask(
             "Should Gaia make this change to who can see the data?",
             str(r.get("rationale") or "The data looks more open than it should be."),
-            "Gaia makes it in Databricks, usually within minutes. People may see less than today.",
+            "Gaia makes it in Databricks, usually within minutes. "
+            + (
+                "The group can then do more than today."
+                if r.get("kind") == "grant" and r.get("operation") == "apply"
+                else "People may see less than today."
+            ),
             "Who can see the data stays as it is, and Gaia doesn't suggest this again.",
         )
     return None

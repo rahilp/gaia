@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "DraftedRuleInput": {
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "term": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Term"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "DraftedRuleInput",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``rule_second_look``: whether the formula of a business rule counts what its words say.",
+  "properties": {
+    "answer": {
+      "default": "",
+      "title": "Answer",
+      "type": "string"
+    },
+    "counts_too": {
+      "default": "",
+      "title": "Counts Too",
+      "type": "string"
+    },
+    "expression_sql": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expression Sql"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/$defs/DraftedRuleInput"
+      },
+      "title": "Inputs",
+      "type": "array"
+    },
+    "leaves_out": {
+      "default": "",
+      "title": "Leaves Out",
+      "type": "string"
+    },
+    "question": {
+      "default": "",
+      "title": "Question",
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "agree",
+        "disagree",
+        "unsure"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "required": [
+    "verdict"
+  ],
+  "title": "RuleSecondLookResponse",
+  "type": "object"
+}

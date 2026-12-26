@@ -125,15 +125,46 @@ def not_here(m: AppModel) -> None:
             + "</div>",
             unsafe_allow_html=True,
         )
-        if not (m.can_connect() if ready else m.is_admin()):
-            return
-        if st.button("My data isn't here yet" if ready else "Turn them on", key="nothere_go"):
+        if (m.can_connect() if ready else m.is_admin()) and st.button(
+            "My data isn't here yet" if ready else "Turn them on", key="nothere_go"
+        ):
             if ready:
                 from gaia.ui import connect
 
                 connect.ask(m)  # here, at once: Pipelines first reads everything it shows
             else:
                 go_settings("modules")
+    if ready and "Pipelines" in ui._menu(m):
+        _on_the_way(m)
+
+
+def _on_the_way(m: AppModel) -> None:
+    """The systems somebody is connecting: their tables aren't in the list above yet, and the rest is done in
+    Pipelines."""
+    left = [r for r in m.systems() if r["state"][0] not in ("Rejected", "Retired") and not _all_here(r)]
+    if not left:
+        return
+    said = ", ".join(f"<b>{e(str(r['name']))}</b> ({e(str(r['state'][0]).lower())})" for r in left)
+    with st.container(
+        key="notestrip_connecting",
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="center",
+    ):
+        st.markdown(
+            f"Being connected: {said}. The next steps are on the first page of Pipelines. Tables show in the list above "
+            "once they are in Databricks.",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if st.button("Go to Pipelines", key="nothere_systems"):
+            st.session_state["wizard_pipelines"] = 0
+            st.switch_page(ui._pages()["Pipelines"])
+
+
+def _all_here(r: dict[str, Any]) -> bool:
+    got = r.get("arrived")  # None for a whole schema: how many tables to expect isn't known
+    return got[0] >= got[1] if got else r["state"][0] == "Set up"
 
 
 def path(m: AppModel, c: dict[str, Any]) -> None:

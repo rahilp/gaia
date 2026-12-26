@@ -45,6 +45,32 @@ def test_the_table_of_a_new_rule_comes_from_its_words() -> None:
     assert every.table == "c.ops.trips" and set(every.others) == {"c.ops.fuel", "c.ops.stops"}
 
 
+def test_the_table_a_sentence_names_wins_and_so_does_one_with_that_rule() -> None:
+    from gaia.services.quality.which_table import find
+
+    tables = ["c.built.sales", "c.built.returns", "c.pos.txn_hdr"]
+    rows = [
+        {"asset_id": "c.built.sales", "column_name": "sale_no", "business_name": "Sale number"},
+        {"asset_id": "c.built.returns", "column_name": "sale_no", "business_name": "Sale number"},
+        {"asset_id": "c.built.returns", "column_name": "refund_no", "business_name": "Refund number"},
+        {"asset_id": "c.built.sales", "column_name": "refund_no", "business_name": "Refund number"},
+        {"asset_id": "c.pos.txn_hdr", "column_name": "RFND_AMT", "business_name": "Refund Amount"},
+    ]
+    names = {"c.pos.txn_hdr": "Till Receipts"}
+    say = "A refund is never more than the sale"
+    # named by its id, its table name, or what people call it
+    for text in (f"{say} in pos.txn_hdr", f"In TXN_HDR, {say.lower()}", f"{say} on till receipts"):
+        got = find(text, tables, rows, names=names)
+        assert got.table == "c.pos.txn_hdr" and got.named, text
+    # a rule that says nearly the same shows which table it is about
+    rules = [("c.pos.txn_hdr", "Refund Amount is never more than Transaction Amount.")]
+    got = find(say, tables, rows, names=names, rules=rules)
+    assert got.table == "c.pos.txn_hdr" and got.rule and not got.others
+    # another rule about the same thing says nothing
+    other = find(say, tables, rows, rules=[("c.pos.txn_hdr", "Refund Amount is always filled in.")])
+    assert other.table != "c.pos.txn_hdr" and not other.rule
+
+
 def test_a_label_from_before_a_decision_leaves_the_match_open(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("streamlit")
     from gaia.ui import matches

@@ -390,6 +390,8 @@ def publish_column_meaning(g: Gaia, row: Row, stats: PublishStats | None = None)
                 g.publisher.set_column_tags(asset, row["column_name"], tags)
                 w.note(tags=tags)
             written_tags = tags
+        if g.cfg.publish.write_tags and _take_back_tags(g, row, tags):  # one that this version leaves empty
+            written_tags = tags
     except Exception as e:
         items.set_fields(
             g.store,
@@ -627,8 +629,11 @@ def publish_item(g: Gaia, item_type: str, row: Row) -> Row:
 def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStats:
     """The sweep: every current ``approved`` item that isn't published yet (spec 8.10, every 15 minutes)."""
     stats = PublishStats()
+    # First: what someone took back must not stay in use while hundreds of comments are written
+    if not item_types or "dq_correction" in item_types:
+        publish_corrections(g, stats, sweep=True)
     for item_type, fn in PUBLISHERS.items():
-        if item_types and item_type not in item_types:
+        if item_type == "dq_correction" or (item_types and item_type not in item_types):
             continue
         t = items.ITEM_TYPES[item_type]
         if not g.store.table_exists(t.table):
@@ -642,6 +647,34 @@ def publish_pending(g: Gaia, item_types: list[str] | None = None) -> PublishStat
                 _publish_one(g, item_type, fn, r, stats)
     withdraw_retired(g, stats)
     return stats
+
+
+CORRECT_JOB = "gaia-dq-corrections"
+
+
+def publish_corrections(g: Gaia, stats: PublishStats | None = None, *, sweep: bool = False) -> PublishStats:
+    """Corrections someone approved or took back, and nothing else: the job of their own runs this, so they never
+    wait for a long publish run. ``sweep``: the publish job, which leaves new ones to that job while it is on."""
+    from gaia.services.quality.correct import installed, sync_changed
+
+    stats = stats or PublishStats()
+    if not installed(g):
+        return stats
+    t = items.ITEM_TYPES["dq_correction"]
+    rows = g.store.select(t.table, {"is_current": True, "status": Status.APPROVED.value})
+    if rows and not (sweep and _on_its_way(g)):
+        for r in rows:
+            _publish_one(g, "dq_correction", publish_dq_correction, r, stats)
+    sync_changed(g, stats)
+    return stats
+
+
+def _on_its_way(g: Gaia) -> bool:
+    """The corrections' own job is waiting or running. Two runs that make a table's first corrected copy at the same
+    moment would make two."""
+    look = getattr(g.runtime, "active_runs", None)
+    runs = look() if callable(look) else None
+    return any(str(r.get("name") or "").endswith(CORRECT_JOB) for r in runs or [])
 
 
 COLUMNS_AT_ONCE = 25
@@ -783,6 +816,7 @@ def withdraw_retired(g: Gaia, stats: PublishStats | None = None) -> PublishStats
     stats = stats or PublishStats()
     if g.store.table_exists("gaia_column_meanings"):
         for r in _to_withdraw(g, "column_meaning"):
+            _withdraw_column_tags(g, r, stats)
             _withdraw_column_comment(g, r, stats)
     if g.store.table_exists("gaia_table_descriptions"):
         for r in _to_withdraw(g, "table_description"):
@@ -845,7 +879,7 @@ def _withdraw_column_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
         return
     earlier = _before_undone(g, "column_meaning", r, last)
     text = comment_text(g.cfg.publish.comment_template, earlier) if earlier else ""
-    if text == live:
+    if text == live or not items.unchanged(g.store, "column_meaning", r):
         return
     try:
         with platform_write(
@@ -865,6 +899,95 @@ def _withdraw_column_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
     # what Gaia left there, so approving it again isn't taken for a change made outside Gaia
     items.set_fields(
         g.store, "column_meaning", r, {"published_hash": text_hash(text)}, actor=PUBLISHER, action="withdrawn"
+    )
+    stats.withdrawn += 1
+
+
+def _tags_left(g: Gaia, meaning_id: str) -> tuple[dict[str, str], dict[str, str]]:
+    """(the tags on this column that Gaia wrote last, what somebody else had in the same tags before that). From the
+    log of its writes, so a tag that only somebody else ever set is in neither."""
+    from gaia.services.platform_writes import earlier_writes
+
+    log = [
+        w
+        for op in ("set_column_tags", TAKE_TAGS)
+        for w in earlier_writes(g.store, op, "column_meaning", entity_id=meaning_id)
+        if w["outcome"] != "failed"
+    ]
+    mine: dict[str, str] = {}
+    theirs: dict[str, str] = {}
+    for w in sorted(log, key=lambda w: str(w["at"])):
+        had = w["before"].get("tags") or {}
+        for k, v in (w["intended"].get("tags") or {}).items():
+            if had.get(k) is not None and had[k] != mine.get(k):
+                theirs[k] = str(had[k])
+            elif had.get(k) is None:
+                theirs.pop(k, None)
+            if v is None or k in (w["intended"].get("not_ours") or []):
+                mine.pop(k, None)
+            else:
+                mine[k] = str(v)
+    return mine, theirs
+
+
+TAKE_TAGS = "take_back_column_tags"
+
+
+def _take_back_tags(g: Gaia, r: Row, want: dict[str, str]) -> bool:
+    """Take off the tags Gaia itself set on a column and that ``want`` doesn't have, or put back what was there before
+    Gaia's. A tag that says something else by now, or that somebody else had set, stays."""
+    hist = items.history(g.store, "column_meaning", r["meaning_id"])
+    if not any(items.loads(h.get("published_tags_json"), {}) for h in hist):
+        return False
+    mine, theirs = _tags_left(g, str(r["meaning_id"]))
+    asset, column = AssetRef.parse(r["asset_id"]), str(r["column_name"])
+    if not (old := {k: v for k, v in mine.items() if want.get(k) != v}):
+        return False
+    live = g.publisher.get_column_tags(asset, column) or {}
+    to = {k: want.get(k, theirs.get(k)) for k, v in old.items() if live.get(k) == v}
+    if not to or not items.unchanged(g.store, "column_meaning", r):
+        return False
+    with platform_write(
+        g.store,
+        actor=PUBLISHER,
+        entity_type="column_meaning",
+        entity_id=str(r["meaning_id"]),
+        op=TAKE_TAGS,
+        target={"object": f"{asset.asset_id}.{column}", "kind": "column_tags", "version": r["version"]},
+        before={"tags": {k: live[k] for k in to}},
+        intended={"tags": to, "not_ours": [k for k in to if k not in want]},
+    ):
+        g.publisher.set_column_tags(asset, column, {k: v for k, v in to.items() if v is not None})
+        g.publisher.unset_column_tags(asset, column, [k for k, v in to.items() if v is None])
+    return True
+
+
+def _withdraw_column_tags(g: Gaia, r: Row, stats: PublishStats) -> None:
+    """The tags of a retired meaning, or of an approval that was undone: then the version before it has its own."""
+    want: dict[str, str] = {}
+    if r["status"] != Status.RETIRED.value:
+        older = [
+            h
+            for h in items.history(g.store, "column_meaning", r["meaning_id"])
+            if int(h["version"]) < int(r["version"])
+        ]
+        if not older or not older[-1].get("published_hash"):
+            return  # what was undone never got there
+        before = next((h for h in reversed(older[:-1]) if h.get("published_hash")), None)
+        want = items.loads((before or {}).get("published_tags_json"), {}) or {}
+    try:
+        if not _take_back_tags(g, r, want):
+            return
+    except Exception as e:
+        stats.errors.append(f"{r['asset_id']}.{r['column_name']} tags: {scrub_error(e)}")
+        return
+    items.set_fields(
+        g.store,
+        "column_meaning",
+        r,
+        items.existing(g.store, "gaia_column_meanings", {"published_tags_json": items.dumps(want)}),
+        actor=PUBLISHER,
+        action="withdrawn",
     )
     stats.withdrawn += 1
 
@@ -892,6 +1015,8 @@ def _withdraw_table_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
     )
     if earlier := _before_undone(g, "table_description", r, last):
         before = str(earlier.get("description") or "").strip()
+    if not items.unchanged(g.store, "table_description", r):
+        return
     try:
         with platform_write(
             g.store,

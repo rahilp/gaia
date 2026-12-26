@@ -286,6 +286,17 @@ def test_when_everything_is_answered_the_page_says_so(g, monkeypatch) -> None:
     ) and "Answered for 7 of 7 columns" in _words(at)
 
 
+def test_what_gaia_only_guesses_is_said_when_no_question_is_left(g, monkeypatch) -> None:
+    """The page said that every question was answered above drafts Gaia was 60% sure of."""
+    g.store.update("gaia_column_meanings", {"status": "approved"}, {"asset_id": T, "status": "needs_owner"})
+    g.store.update("gaia_column_meanings", {"confidence": 0.6}, {"asset_id": T, "column_name": "city"})
+    words = _words(_app(g, monkeypatch, g.admin_principal()))
+    assert "Every question about your columns is answered" not in words
+    assert "Gaia has no more questions, but it isn't sure about one column meaning" in words
+    assert "Its best guess stands in each draft below, for you to approve or change" in words
+    assert "This is Gaia's best guess" in words and "Gaia recommends approving it if" in words
+
+
 def test_each_question_says_what_is_wrong_why_it_matters_and_what_to_do(g, monkeypatch) -> None:
     words = _words(_app(g, monkeypatch, OWNER))
     for said in ("The problem", "Why it matters", "What to do"):

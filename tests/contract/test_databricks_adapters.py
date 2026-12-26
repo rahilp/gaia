@@ -597,3 +597,68 @@ def test_column_comments_go_in_one_statement_and_one_by_one_where_databricks_ref
     )
     failed = DatabricksPublisher(r).set_column_comments(asset, {"a": "One", "b": "Two"})
     assert list(failed) == ["b"] and len(r.log) == 3
+
+
+def test_tags_are_taken_off_by_name() -> None:
+    r = FakeRunner()
+    p = DatabricksPublisher(r)
+    p.unset_column_tags(ASSET, "ZIP", ["gaia_pii", "gaia_semantic_type"])
+    p.unset_column_tags(ASSET, "ZIP", [])
+    (one,) = [sql for sql, *_ in r.log]
+    assert one.endswith("ALTER COLUMN `ZIP` UNSET TAGS ('gaia_pii', 'gaia_semantic_type')")
+
+
+def test_a_rebuild_asks_for_the_table_and_the_one_with_its_failing_rows() -> None:
+    """The request itself, as the SDK sends it: plain table names, like "full_refresh_selection": ["sales_orders"]."""
+    from databricks.sdk.service.pipelines import PipelinesAPI
+
+    from gaia.adapters.databricks.pipelines import DatabricksPipelineOps
+    from gaia.domain.pipelines import Dataset, DeployedRef, Expectation, Flow, PipelineSpec
+
+    sent: list[Any] = []
+
+    def do(method: str, path: str, **kw: Any) -> dict[str, Any]:
+        sent.append((method, path.split("/api/")[-1], kw.get("body")))
+        return {"update_id": "u1"}
+
+    check = Expectation(name="there", expr="a IS NOT NULL", action="quarantine")
+    flow = [Flow(name="f", sql="SELECT * FROM {{stream:stg_b}}")]
+    spec = PipelineSpec(
+        pipeline_id="pl:x", name="x", subject_area="X", catalog="c", schema="s",
+        datasets=[
+            Dataset(name="a", layer="silver", kind="streaming_table", sql="SELECT 1 AS a", expectations=[check]),
+            # a table filled by AUTO CDC has its checks on the view it reads
+            Dataset(name="stg_b", layer="staging", kind="temp_view", sql="SELECT 1", expectations=[check],
+                    quarantine="b_quarantine"),
+            Dataset(name="b", layer="silver", kind="auto_cdc", keys=["a"], sequence_by="a", flows=flow),
+            Dataset(name="plain", layer="silver", kind="streaming_table", sql="SELECT 1 AS a FROM {{a}}"),
+        ],
+    )  # fmt: skip
+    client = SimpleNamespace(do=do, _cfg=SimpleNamespace(workspace_id=None))
+    ops = DatabricksPipelineOps(SimpleNamespace(pipelines=PipelinesAPI(client)), "/x")
+    ops.current_spec = lambda ref: (spec, {})  # type: ignore[method-assign]
+    ref = DeployedRef(pipeline_id="pl:x", env="prod", platform_id="p1")
+    for picked in (["a"], ["b"], ["plain"], ["*"]):
+        assert ops.start_update(ref, full_refresh=picked) == "u1"
+    assert [m for m, *_ in sent] == ["POST"] * 4 and sent[0][1].endswith("pipelines/p1/updates")
+    assert [b["full_refresh_selection"] for *_, b in sent] == [
+        ["a", "a_quarantine"],
+        ["b", "b_quarantine"],
+        ["plain"],
+        ["a", "b", "plain", "a_quarantine", "b_quarantine"],
+    ]
+
+
+def test_the_files_of_a_folder_are_listed_with_the_ones_below_it() -> None:
+    from gaia.adapters.databricks.pipelines import DatabricksPipelineOps
+
+    def entry(path: str, folder: bool = False) -> Any:
+        return SimpleNamespace(path=path, is_directory=folder)
+
+    there = {
+        "/Volumes/c/s/v": [entry("/Volumes/c/s/v/a.csv"), entry("/Volumes/c/s/v/old", True)],
+        "/Volumes/c/s/v/old": [entry("/Volumes/c/s/v/old/b.csv")],
+    }
+    files = SimpleNamespace(list_directory_contents=lambda p: there[p])
+    ops = DatabricksPipelineOps(SimpleNamespace(files=files), "/x")
+    assert ops.files("/Volumes/c/s/v/") == ["a.csv", "old/b.csv"]

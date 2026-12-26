@@ -126,7 +126,36 @@ def unclear(row: Row, kept: list[Row]) -> int:
         r["status"] in DECIDED and r["kind"] == "ask" and (canonical_time(r.get("decided_at")) or "") > since
         for r in kept
     )
-    return max(int(checks.get("unclear") or 0) - answered, sum(r["status"] == OPEN for r in kept))
+    # answered before that count, which left it out, and taken back after it
+    again = sum(r["status"] == OPEN and taken_back(r, since) for r in kept)
+    return max(int(checks.get("unclear") or 0) - answered + again, sum(r["status"] == OPEN for r in kept))
+
+
+def taken_back(pair: Row, since: str) -> bool:
+    """Whether an answer that was there at ``since`` was taken back after it. A count stores the pairs without an answer
+    again, so one it knew as answered is older than the count."""
+    return (
+        pair["status"] not in DECIDED
+        and (canonical_time(pair.get("decided_at")) or "") > since
+        and (canonical_time(pair.get("found_at")) or since) < since
+    )
+
+
+def in_the_table(g: Gaia, pairs: list[Row], written: str) -> dict[str, str]:
+    """Pair -> the answer it had when the table was written, for pairs taken back since. One that was given and taken
+    back after that was never in the table. The audit log knows: the first change since says what was there."""
+    ids = [str(r["pair_id"]) for r in pairs if taken_back(r, written)]
+    if not ids:
+        return {}
+    log = g.store.select(
+        "gaia_audit_log", {"entity_type": "match_pair", "entity_id": ids}, order_by="event_at"
+    )
+    first: dict[str, str] = {}
+    for e in log:
+        if (canonical_time(e.get("event_at")) or "") > written and str(e["action"]).startswith("match:"):
+            had = json.loads(e.get("before_json") or "{}") or {}
+            first.setdefault(str(e["entity_id"]), str(had.get("status") or ""))
+    return {k: v for k, v in first.items() if v in DECIDED}
 
 
 def may_decide(review: ReviewService, actor: Actor, assets: list[str]) -> bool:

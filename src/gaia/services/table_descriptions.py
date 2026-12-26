@@ -1,6 +1,7 @@
 """Table descriptions (D-140): the AI drafts what a table is, people approve it, Gaia writes the table comment.
 
-The model sees names, approved or draft meanings and profile stats only: never a data value. Text that came
+The model sees names, approved or draft meanings and profile stats only: never a data value, but for the name of a
+kind of row it left out ("the table also has pickups"), where samples may be sent. Text that came
 from elsewhere (meaning descriptions, the existing comment) goes through the same value masking as samples.
 """
 
@@ -18,14 +19,15 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.keys import broken_key
 from gaia.domain.meanings import TableDescriptionResponse
 from gaia.domain.review import Actor, route_proposal
-from gaia.domain.unfamiliar import shares_a_word
+from gaia.domain.stated import without_today
+from gaia.domain.unfamiliar import shares_a_word, words
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.history import profile_evidence
-from gaia.services.masking import column_is_sensitive, prompt_value
+from gaia.services.masking import Sensitivity, column_is_sensitive, prompt_value
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
 
@@ -201,6 +203,43 @@ def grain_doubt(
     return None
 
 
+def kinds_left_out(text: str, kinds: dict[str, list[str]]) -> str | None:
+    """ "One row per delivery" for a table that also has pickups. ``kinds``: the values of each column with a few."""
+    said = _ONE_ROW.search(text)
+    if said is None:
+        return None
+    thing = {w.rstrip("s") for w in words(_ABOUT_IT.split(said[1].strip(), maxsplit=1)[0])}
+    whole = {w.rstrip("s") for w in words(text)}
+    for column, values in kinds.items():
+        names = {v: {w.rstrip("s") for w in words(v)} for v in values}
+        hit = next((v for v, w in names.items() if w and w <= thing), None)
+        others = [v for v, w in names.items() if w and not w <= whole]
+        if hit and others:
+            return f"{column} is also {', '.join(others[:3])}, so not every row is one {hit.lower()}"
+    return None
+
+
+def _kinds(
+    g: Gaia, asset_id: str, cols: list[dict[str, Any]], profile: TableProfile | None
+) -> dict[str, list[str]]:
+    """The values of the columns that hold two to six words, such as a kind of event: the only values that may reach
+    a description, and only where samples are sent and the column isn't personal."""
+    out: dict[str, list[str]] = {}
+    if not g.cfg.privacy.send_samples or profile is None:
+        return out
+    sens = Sensitivity(g, describe=False)
+    for c in cols:
+        p = profile.column(str(c["name"]))
+        if p is None or c["sensitive"] or p.sensitive or p.values_masked or not 2 <= p.distinct_count <= 6:
+            continue
+        values = [str(v.value) for v in p.top_values if v.value is not None]
+        if len(values) < 2 or not all(re.fullmatch(r"[^\W\d_][\w \-]{2,30}", v) for v in values):
+            continue
+        if not sens.verdict(asset_id, str(c["name"]), stored=p.sensitive).sensitive:
+            out[str(c["name"])] = values
+    return out
+
+
 def _repeats(cols: list[dict[str, Any]], profile: TableProfile | None) -> dict[str, str]:
     """The identifiers whose values come back in many rows, by name and by business name."""
     out: dict[str, str] = {}
@@ -222,18 +261,18 @@ def _repeats(cols: list[dict[str, Any]], profile: TableProfile | None) -> dict[s
 
 _BY_KEY = re.compile(
     r",?\s+(?:and\s+)?(?:(?:is|are|uniquely)\s+)*(?:identified|keyed)\s+(?:uniquely\s+)?by\s+(.+?)"
-    r"(?=,\s+(?:with|which|that|where|holding|covering|including|from|and (?:holds|has))\b|[.;]?\s*$)",
+    r"(?=,\s+(?:with|which|that|where|from|and (?:holds|has)|[a-z]{3,}ing)\b|\s+from\b|[.;]?\s*$)",
     re.I,
 )
-_TODAY_ONLY = re.compile(
-    r"\d\s?(?:%|percent)|\b(?:columns?|definitions?|meanings?)\b[^.]*\b(?:still|are|is)\b[^.]*\bdrafts?\b",
-    re.I,
-)
+_TODAY_ONLY = re.compile(r"\d\s?(?:%|percent)", re.I)
 
 
-def lasting(text: str, cols: list[dict[str, Any]], profile: TableProfile | None) -> str:
+def lasting(
+    text: str, cols: list[dict[str, Any]], profile: TableProfile | None, keys: list[str] | None = None
+) -> str:
     """The description without what the profile contradicts or what is only true today: "identified by" a column with
-    blanks or repeats, a share of the rows, or that the meanings are drafts. It goes in the catalog, and stays."""
+    blanks or repeats or by others than the known ``keys``, a share of the rows, a second "one row per", the date of
+    the last load, or that the meanings are drafts. It goes in the catalog, and stays."""
 
     def named(words: str) -> list[str]:
         low = words.lower()
@@ -246,12 +285,29 @@ def lasting(text: str, cols: list[dict[str, Any]], profile: TableProfile | None)
             )
         ]
 
-    out = []
-    for sentence in re.split(r"(?<=[.!?])\s+", text):
+    def not_the_key(said: list[str]) -> bool:
+        if broken_key(said, profile):
+            return True
+        if not (said and keys) or {x.lower() for x in keys} <= {x.lower() for x in said}:
+            return False
+        alone = profile.column(said[0]) if profile and len(said) == 1 else None
+        return (
+            alone is None or alone.distinct_count < alone.row_count
+        )  # another column that is also unique is fine
+
+    about = " ".join(f"{c['name']} {c.get('business_name') or ''} {c.get('meaning') or ''}" for c in cols)
+    out: list[str] = []
+    grain: set[str] = set()
+    for sentence in re.split(r"(?<=[.!?])\s+", without_today(text, about)):
         if _TODAY_ONLY.search(sentence):
             continue
+        if one := _ONE_ROW.search(sentence):
+            stems = {w[:5] for w in words(one[1]) if len(w) > 2}
+            if grain and one.start() < 3 and (stems <= grain or not stems):
+                continue  # says a second time what one row is
+            grain |= stems
         m = _BY_KEY.search(sentence)
-        if m and broken_key(named(m[1]), profile):
+        if m and not_the_key(named(m[1])):
             sentence = sentence[: m.start()] + sentence[m.end() :]
             if len(sentence.split()) < 4:  # "Each row." is left of "Each row is identified by ..."
                 continue
@@ -356,10 +412,11 @@ def draft_description(
         AssetRef.parse(asset_id), g.store.select("gaia_profiles", {"asset_id": asset_id})
     )
     repeats = _repeats(context["columns"], profile)
+    kinds = _kinds(g, asset_id, context["columns"], profile)
 
     def doubt_of(r: TableDescriptionResponse) -> str | None:
         said = (grain_doubt(t, context["keys"], stacked(profile), repeats) for t in (r.grain, r.description))
-        return next((d for d in said if d), None)
+        return next((d for d in said if d), None) or kinds_left_out(r.description, kinds)
 
     prompt = render(PURPOSE, context, manifest_extra=profile_evidence(g, [asset_id]))
     try:
@@ -389,12 +446,16 @@ def draft_description(
         except (BudgetExceeded, AIFailed) as e:
             log.info("no second answer for %s: %s", asset_id, e)
     resp = resp.model_copy(
-        update={"description": lasting(_clean(resp.description), context["columns"], profile)}
+        update={
+            "description": lasting(_clean(resp.description), context["columns"], profile, context["keys"])
+        }
     )
     known = {c.name.lower(): c.name for c in g.collector.describe(AssetRef.parse(asset_id)).columns}
     keys = [known[k.lower()] for k in resp.key_columns if k.lower() in known]  # never invent columns
-    if broken_key(keys, profile):
-        keys = list(context["keys"])
+    if context["keys"] and {k.lower() for k in keys} != {str(k).lower() for k in context["keys"]}:
+        keys = list(context["keys"])  # what the data bears out, not what the model made of the names
+    elif broken_key(keys, profile):
+        keys = []
     conf = round(float(resp.confidence), 2)
     if doubt:  # below "approve all", wherever an admin has set it
         conf = min(conf, 0.6, round(max(0.0, g.cfg.review.bulk_approve_min_confidence - 0.01), 2))

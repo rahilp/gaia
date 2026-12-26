@@ -208,7 +208,7 @@ def test_row_filter_from_plain_words(base):
     p = _project(base, "words")
     row = m.draft_row_filter(p.project_id, HDR, "Leave out test customers")
     assert row["filter_sql"] == "COALESCE(cust_hdr.IS_TEST, 'N') <> 'Y'" and row["rows_removed"] > 0
-    assert row["status"] == "proposed" and row["proposed_by"] == "ai:fake:row_filter_draft.v1"
+    assert row["status"] == "proposed" and row["proposed_by"] == "ai:fake:row_filter_draft.v2"
     assert row["confidence"] == 0.8  # the model's, so it isn't bulk approved as a person's own would be
     with pytest.raises(ValueError, match="Which column"):
         m.draft_row_filter(p.project_id, HDR, "Leave out the unhappy ones")

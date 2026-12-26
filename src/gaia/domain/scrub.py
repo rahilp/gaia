@@ -118,6 +118,23 @@ def error_of_trace(trace: str) -> str:
 _CODE_LITERAL = re.compile(r"'(?:[^'\\\n]|\\.|'')*'|\"(?:[^\"\\\n]|\\.)*\"")
 
 
+_SAID_QUOTED = re.compile(r"(?<!\w)(['\"])(.+?)\1(?!\w)")
+
+
+def readable_question(said: str, *own: str) -> str:
+    """A model's question to a person, as a sentence. What it quotes from ``own`` (what this person typed, the names
+    of the columns) stays readable: in plain quotes it looks like a data value, which errors never show. Any other
+    quote can be a value of the data, so it is said to be hidden."""
+    known = {w.lower() for text in own for w in re.findall(r"\w+", text)}
+
+    def one(m: re.Match[str]) -> str:
+        words = {w.lower() for w in re.findall(r"\w+", m[2])}
+        personal = any(p.search(m[2]) for p in SENSITIVE_VALUE_PATTERNS.values())
+        return f"“{m[2]}”" if words and words <= known and not personal else "(a value Gaia hides here)"
+
+    return _SAID_QUOTED.sub(one, said)
+
+
 def redact_code_literals(code: str) -> str:
     """Generated code with its quoted values (CODE_MAP CASE lists, accepted-values IN lists) replaced, for
     people who may not see customer values (D-125). Structure, names and numbers stay."""

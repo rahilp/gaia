@@ -185,11 +185,13 @@ def test_full_refresh_from_the_app_needs_the_owner_for_history(app) -> None:
     with pytest.raises(SystemExit, match="history"):
         job_act(g, pipeline=PID)
     assert requests.recent(g, PID)[0]["status"] == "failed"
-    (seen,) = owner.history_lost(PID, [TABLE], "dev")  # the rows themselves, before anyone accepts it
+    (lost,) = owner.rebuild_loses(PID, [TABLE], "dev")  # the rows themselves, before anyone accepts it
     spec = load_spec(g, PID)
     here = g.engine.table_name(AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=TABLE))
     ended = g.engine.sql(f"SELECT COUNT(*) AS n FROM {here} WHERE __END_AT IS NOT NULL")[0]["n"]
-    assert seen.rows is not None and seen.total == ended and TABLE in seen.why
+    assert not lost["unread"] and sum(p.total for p in lost["seen"]) == ended
+    assert all(p.rows is not None and TABLE in p.why for p in lost["seen"])
+    assert ended or "loses no rows" in lost["said"]
     owner.approve_refresh_history(PID, [TABLE], "snapshot restored")
     eng.request_pipeline_action(PID, "full_refresh", {"datasets": [TABLE], "note": "rebuild"})
     assert job_act(g, pipeline=PID).done

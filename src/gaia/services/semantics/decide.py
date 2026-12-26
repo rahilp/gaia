@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from gaia.adapters.base import Row
+from gaia.adapters.base import Row, StateStore
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
@@ -68,6 +68,36 @@ def unit_after(g: Gaia, row: Row, sql: str, said: str | None = None) -> Row:
 
 def kpi_id(source_asset: str, name: str) -> str:
     return f"{source_asset}:{slug(name)}"
+
+
+def name_is_free(
+    store: StateStore, source_asset: str, kpi: str, name: str, *, official: bool = False
+) -> None:
+    """A KPI's name is its measure's name in the metric view of its table, so two KPIs there can't have the same.
+    A KPI whose change waits still has its official name there. ``official``: only names in use there count."""
+    from gaia.services.semantics.metricview import measure_name
+
+    if not measure_name(name):
+        raise ValueError("give the KPI a name")
+    for k in store.select("gaia_kpis", {"source_asset": source_asset, "is_current": True}):
+        if k["kpi_id"] == kpi or k["status"] in (Status.REJECTED.value, Status.RETIRED.value):
+            continue
+        used = [k] if not official or k["status"] not in items.WAITING else []
+        if (standing := items.standing_version(store, "kpi", k)) is not None:
+            used.append(standing)
+        for u in used:
+            if measure_name(str(u["name"])) == measure_name(name):
+                raise ValueError(f"{u['name']} already exists on this table. Give this KPI another name.")
+
+
+def _new_name(g: Gaia, source_asset: str, name: str) -> None:
+    """The same for a name that a KPI gets when it is made. One that was renamed keeps the ID of its first name."""
+    kid = kpi_id(source_asset, name)
+    name_is_free(g.store, source_asset, kid, name)
+    had = items.get_current(g.store, "kpi", kid)
+    over = had is None or had["status"] in (Status.REJECTED.value, Status.RETIRED.value)
+    if had is not None and not over and slug(str(had["name"])) != slug(name):
+        raise ValueError(f"{had['name']} was called {name} before. Give this KPI another name.")
 
 
 def _dimension(g: Gaia, asset: str, d: Any) -> dict[str, str] | None:
@@ -296,6 +326,7 @@ def certify(
     # Check everything before anything changes.
     resolved: list[tuple[KPIChoice, str, list[dict[str, str]], str | None]] = []
     for c in choices:
+        _new_name(g, asset, c.name)
         found: str | None = c.variant
         if c.expression_sql:
             sql = c.expression_sql
@@ -487,6 +518,7 @@ def fix_kpi(
     definition: str,
     note: str = "",
     unit: str | None = None,
+    name: str | None = None,
 ) -> Row:
     """Correct a certified KPI (often one that couldn't publish) as a new version; it publishes again.
 
@@ -502,6 +534,9 @@ def fix_kpi(
         raise ValueError("This KPI was removed. Reopen it first.")
     rv._require(actor, current, "kpi", action="approve")
     asset = str(current["source_asset"])
+    name = str(current["name"]) if name is None else name.strip()
+    if name != current["name"]:
+        name_is_free(g.store, asset, kpi, name)
     # words and breakdowns alone don't have to wait for a table that gives nothing today
     same = same_formula(expression_sql, current["expression_sql"])
     sql = (check_measure if same else checked_formula)(g, asset, expression_sql)
@@ -515,6 +550,7 @@ def fix_kpi(
             current,
             actor,
             {
+                "name": name,
                 "expression_sql": sql,
                 "dimensions_json": items.dumps(dims),
                 "business_definition": meaning,
@@ -525,6 +561,7 @@ def fix_kpi(
     approval = rv._approval(actor, current, "kpi", "fix")
     row: Row = {
         **current,
+        "name": name,
         "expression_sql": sql,
         "dimensions_json": items.dumps(dims),
         "business_definition": meaning,
@@ -664,6 +701,7 @@ def define_kpi(
     if not g.store.select("gaia_assets", {"asset_id": source_asset}):
         raise ValueError(f"{source_asset} isn't a table Gaia knows; pick one from the list")
     kid = kpi_id(source_asset, name)
+    _new_name(g, source_asset, name)
     current = items.get_current(g.store, "kpi", kid)
     replaceable = (Status.REJECTED.value, Status.RETIRED.value)
     own_draft = (

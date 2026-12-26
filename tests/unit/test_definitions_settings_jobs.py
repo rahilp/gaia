@@ -38,6 +38,9 @@ class Collector:
 def g(store: Any) -> Any:
     gg = gaia(store)
     job_setup(gg, "core")
+    # a rule's formula is tried on the table before it is approved
+    ran = [{"n": 10, "v": 4} | {f"{k}{i}": 0 for k in "pb" for i in range(4)}]
+    gg.engine = SimpleNamespace(table_name=lambda ref: ref.asset_id, sql=lambda q: ran)
     return gg
 
 

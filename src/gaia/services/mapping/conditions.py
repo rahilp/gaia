@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from gaia.domain import ai_lineage
+from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import PurposeCondition, PurposeConditionsResponse
 from gaia.domain.enums import ActorType, Status
 from gaia.domain.scrub import scrub_error
@@ -39,6 +40,15 @@ PLAIN = {"leave", "leaves", "leaving", "exclude", "excluded", "excluding", "with
          "want", "please", "should", "each", "every", "them", "they", "which", "used"}  # fmt: skip
 
 
+# "Keep receipts whose store is not in the store list" takes no row out: it asks for a join that keeps them
+STAYS = re.compile(
+    r"^\W*(?:and |also |always |still |but )*(?:keep|include|show|count)\b(?!.*\bonly\b).*\b(?:"
+    r"even (?:if|when|without|those)|(?:no|without a|without any) match|"
+    r"not (?:in|on|found in|listed in|known in) (?:the|our|your|a|any) (?P<list>(?:\w+ ){0,2})"
+    r"(?:list|table|master|file|data))\b",
+    re.I,
+)
+EITHER = "It can mean: keep these rows too, or use only these. For only these, add a filter."
 YEAR = r"\b(?:19|20)\d\d\b"
 SETS_DATES = re.compile(
     rf"\b(?:since|after|before|until|from|between|in|during)\b[^,;.]*{YEAR}|"
@@ -84,6 +94,16 @@ def split(text: str) -> list[str]:
         else:
             parts[-1] = last + sep + x
     return parts or [text]
+
+
+def _keeps_rows(project: Project, words: str) -> bool:
+    """Whether the words ask to keep rows that a join would lose. "Not on the blocked list" does so only when that list
+    is one of the source tables. Otherwise it says which rows count."""
+    found = STAYS.search(words)
+    if found is None or not (named := (found["list"] or "").lower().split()):
+        return found is not None
+    tables = {w[:4] for a in project.sources for w in AssetRef.parse(a).table.lower().split("_")}
+    return any(w[:4] in tables for w in named)
 
 
 def _answers(part: str, sql: str) -> bool:
@@ -168,12 +188,21 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
         ai_lineage.adopt(getattr(gateway, "last_call", None))
         by_id = {h["id"]: h for h in have}
         for c in resp.conditions:
+            if _keeps_rows(project, c.words):  # said below: no filter keeps rows
+                if c.filter_sql and STAYS.search(c.words)["list"]:  # type: ignore[index]
+                    said.append(c.words)
+                    left.append({"words": c.words, "why": EITHER})
+                continue
             there = by_id.get(c.covered_by or "")
             sql, parts = there["keeps"] if there else c.filter_sql or "", split(c.words)
             said += parts
-            why = "" if there else _draft(g, project, c, stats)
-            if there:
-                _leaves_them_out(g, project, there["id"], stats)
+            try:
+                why = "" if there else _draft(g, project, c, stats)
+                if there:
+                    _leaves_them_out(g, project, there["id"], stats)
+            except Exception as e:  # the other conditions go on, and this one stays in sight
+                log.warning("a condition of %s: %s", project.name, scrub_error(e, 200))
+                why = "Gaia couldn't measure a filter for it."
             if why:
                 left += [{"words": x, "why": why} for x in parts]
             elif len(parts) > 1:
@@ -183,12 +212,23 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
         stats.errors.append(f"{project.name}: the conditions in the purpose were not checked: {e}")
         said = [f"{h['says']} {h['keeps']}" for h in have]
         left = list(was)  # nobody answered them, and the model didn't look
+    inner = [str(j["right_asset"]) for j in current_joins(g, project) if j["join_type"] == "inner"]
     for x in clauses(purpose):
+        if _keeps_rows(project, x):
+            said.append(x)
+            if inner:
+                table = AssetRef.parse(inner[0]).table
+                why = f"The join with {table} leaves out the rows that find no match there. Use Change the join to keep them."
+                left.append({"words": x, "why": why})
+            continue
         if not _spoken_for(x, said) and not any(same(x, k["words"]) for k in left):
             left.append({"words": x, "why": "Gaia found no column that marks these rows."})
     known = [*said, *(x["words"] for x in left)]
     left += [
-        x for x in was if not any(same(x["words"], k) for k in known)
+        x
+        for x in was
+        if not any(same(x["words"], k) for k in known)
+        and (x["why"] == EITHER or not _keeps_rows(project, x["words"]))
     ]  # it stays until a person answers it
     if left or read(g, project.project_id, purpose, settled=True):
         items.audit(
@@ -222,10 +262,10 @@ def _draft(g: Gaia, project: Project, c: PurposeCondition, stats: Any) -> str:
     except Exception as e:
         log.info("condition of %s doesn't run: %s", project.name, scrub_error(str(e).splitlines()[0], 200))
         return "Gaia wrote a filter for it, but the filter doesn't run on this data."
-    if total and removed == total:
+    key = filters._joined_key(g, project, aid)
+    if total and removed == total and not (key and filters.asks_for_none(q)):
         return "Gaia's filter for it would leave out every row."
     prior = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
-    key = filters._joined_key(g, project, aid)
     twins = [
         r
         for r in prior

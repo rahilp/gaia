@@ -14,7 +14,7 @@ import pytest
 
 from gaia.domain import Actor
 from gaia.domain.assets import AssetRef, ColumnEdge, Lineage
-from gaia.domain.config import load_config
+from gaia.domain.config import Domain, load_config
 from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_setup
 from gaia.jobs.quality import job_run
@@ -569,6 +569,10 @@ def test_the_corrections_own_page_and_who_may_see_the_values(world, monkeypatch)
     assert "Everyone who can read that schema sees it" in _words(at) and not any(
         b.label == "Edit and approve" for b in at.button
     )
+    # the person the table's own page names, not the group that helps with it
+    area = Domain(name="Sales", tables=[t], stewards=["admins"], owner="Ana Diaz, CFO")
+    monkeypatch.setattr(m.g.cfg.ownership, "domains", [area])
+    assert m.dq_corrections([rid])[rid]["owner"] == "Ana Diaz, CFO"
     seen = AppModel(m.g, VIEWER).dq_corrections([rid])[rid]
     assert "Calif" not in json.dumps(seen, default=str) and seen["waiting"][0]["preview"] == []
     assert "Calif" in json.dumps(m.dq_corrections([rid]), default=str)

@@ -286,6 +286,50 @@ class Matcher:
             f"FROM ({self.shares('same')}) GROUP BY rule"
         )
 
+    def _used(self) -> str:
+        """(rule, rid, lbl, two, across): the links that hold in the groups as they end up, so without the pairs that
+        are kept apart. ``across``: the value is shared with a record of another table in the same group."""
+        return (
+            "SELECT k.rule, k.rid, l.lbl, min(l.rid) OVER w <> max(l.rid) OVER w AS two, "
+            "min(l.src) OVER w <> max(l.src) OVER w AS across FROM links k JOIN lab l ON l.rid = k.rid "
+            "WINDOW w AS (PARTITION BY k.tok, l.lbl)"
+        )
+
+    def rule_records(self, rounds: int, overrides: Mapping[str, str] | None) -> str:
+        """How many records each rule matches in another table once the pairs kept apart are apart."""
+        return (
+            f"{self.base(rounds, overrides)} SELECT rule, count(DISTINCT rid) AS n FROM ({self._used()}) "
+            "WHERE across GROUP BY rule"
+        )
+
+    def groups(self, rounds: int, overrides: Mapping[str, str] | None, most: int, skip: int) -> str:
+        """One row per record of every group of two or more, ``most`` groups after ``skip``: the largest first, and of
+        those the ones whose records differ most.
+        For each field ``v`` says whether all records of the group that have a value share one. No value is read."""
+        n = len(self.plan.fields)
+        lists = "".join(
+            f", collect_list(CASE WHEN size(r.f{j}) > 0 THEN r.f{j} END) AS c{j}" for j in range(n)
+        )
+        said = "".join(
+            f", CASE WHEN size(c{j}) < 2 THEN 'missing' WHEN exists(flatten(c{j}), v -> "
+            f"forall(c{j}, x -> array_contains(x, v))) THEN 'same' ELSE 'different' END AS v{j}"
+            for j in range(n)
+        )
+        off = " + ".join(f"CASE WHEN v{j} = 'different' THEN 1 ELSE 0 END" for j in range(n)) or "0"
+        return (
+            f"{self.base(rounds, overrides)}, "
+            f"agree AS (SELECT lbl, n{said} FROM (SELECT l.lbl, count(*) AS n{lists} FROM lab l "
+            "JOIN recs r ON r.rid = l.rid GROUP BY l.lbl HAVING count(*) > 1)), "
+            "page AS (SELECT * FROM (SELECT *, count(*) OVER () AS total, "
+            f"row_number() OVER (ORDER BY n DESC, {off} DESC, lbl) AS at FROM agree) "
+            f"WHERE at > {skip} AND at <= {skip + most}), "
+            "why AS (SELECT lbl, array_join(array_sort(collect_set(CAST(rule AS STRING))), ',') AS rules FROM "
+            f"({self._used()}) WHERE two GROUP BY lbl) "
+            f"SELECT p.at, p.total, l.src, l.rid, w.rules{''.join(f', p.v{j}' for j in range(n))} FROM page p "
+            "JOIN lab l ON l.lbl = p.lbl LEFT JOIN why w ON w.lbl = p.lbl "
+            "ORDER BY p.at, l.src, l.source_key, l.rid"
+        )
+
     def _alike(self, j: int) -> str:
         f = self.plan.fields[j]
         if f.kind not in ("name", "text"):

@@ -130,9 +130,16 @@ def test_notes_become_rules_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
     good = _rule("Active customer")
     unknown = _rule("Made up", inputs=[{"name": "x", "column": "c.s.nope.X"}])
     g = SimpleNamespace(
-        store=SimpleNamespace(select=lambda *a, **k: [], insert=lambda *a, **k: None),
-        gateway=lambda **_: _gateway({"rules": [good, unknown]}),
+        store=SimpleNamespace(
+            select=lambda *a, **k: [], insert=lambda *a, **k: None, table_exists=lambda *_: False
+        ),
+        # asked once more about the made-up column, it makes the same one up again
+        gateway=lambda **_: _gateway({"rules": [good, unknown]}, {"rules": [unknown]}),
         llm_backend=SimpleNamespace(name="fake"),
+        engine=SimpleNamespace(
+            table_name=lambda ref: str(ref), sql=lambda q: [{"n": 10, "v": 4, "p0": 4, "b0": 0}]
+        ),
+        cfg=SimpleNamespace(review=SimpleNamespace(second_opinion=False)),
     )
     saved: list[BusinessRule] = []
     monkeypatch.setattr(rd, "_columns", lambda *_: [{"ref": "c.s.cust.STATUS"}])

@@ -349,6 +349,18 @@ def test_what_a_page_just_learned_it_needs_is_fetched_side_by_side(inner: Counti
         assert len(inner.asked) == 2
 
 
+def test_what_was_fetched_side_by_side_comes_first_the_next_time() -> None:
+    """One wide read instead of one for each pipeline: the next drawing asks for the wide one only."""
+    inner = Wide()
+    s = SnapshotStore(inner, workers=2)
+    for asked in (1, 2):
+        with s.page("Pipelines", "ann"):
+            s.together([read("m", {"is_current": True})])
+            assert s.select("m", {"is_current": True, "meaning_id": "a"})
+            assert s.select("m", {"is_current": True, "meaning_id": "B"})
+        assert inner.times("m") == asked
+
+
 # -- a narrower question, what a decision keeps, and the log beside it --------------------------------------
 class Wide(Counting):
     def __init__(self) -> None:

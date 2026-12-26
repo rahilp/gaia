@@ -102,7 +102,8 @@ def test_match_scores_are_not_shown_to_a_person() -> None:
         "By name and type alone, 1 of the 5 closest source columns fits better."
     )
     assert (
-        evidence_words.said("name match 0.45") == "Its name agrees with the new column's name only in part."
+        evidence_words.said("name match 0.45")
+        == "Its name fits the new column's name or description only in part."
     )
 
 

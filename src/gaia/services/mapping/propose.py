@@ -31,6 +31,7 @@ from gaia.services.mapping.candidates import (
     family,
     load_sources,
     retrieve,
+    tokens,
     type_fit,
 )
 from gaia.services.mapping.grain import REPEAT_SHARE, adds_up
@@ -96,6 +97,25 @@ class MapStats:
     schema_changed: list[str] = field(default_factory=list)  # projects whose sources changed (10.8 #17)
     reopened: int = 0
     errors: list[str] = field(default_factory=list)
+
+
+def main_so_far(g: Gaia, project: Project) -> str | None:
+    """The table this project's joins started from until now: every other one is joined to it."""
+    live = [j for j in current_joins(g, project) if j["status"] in (*KEEP, *items.WAITING)]
+    right = {str(j["right_asset"]).lower() for j in live}
+    starts = {str(j["left_asset"]).lower() for j in live} - right
+    return next((a for a in project.sources if a.lower() in starts), None) if len(starts) == 1 else None
+
+
+def said_error(e: Exception) -> str:
+    """The first line of an error, without values from the data."""
+    return scrub_error(str(e).splitlines()[0] if str(e) else type(e).__name__, 300)
+
+
+def not_done(stats: MapStats, project: Project, what: str, e: Exception) -> None:
+    """One part of a proposal that failed. The run says so, and the other parts go on."""
+    log.warning("%s of %s failed", what, project.name, exc_info=e)
+    stats.errors.append(f"{project.name}: {what}: {said_error(e)}")
 
 
 def mapping_id(project_id: str, column: str) -> str:
@@ -619,6 +639,41 @@ def named_alike(t: TargetColumn, d: MappingDecision, cands: list[Candidate], dri
     )
 
 
+def meant_alike(t: TargetColumn, d: MappingDecision, sources: list[SourceColumn]) -> MappingDecision:
+    """An amount or a quantity the model found nothing for, while the approved meaning of one source column says it:
+    ``total_units`` beside "Number of units of the product on this line". It is a question; when several lines make
+    one row, the grouping adds them up."""
+    from gaia.services.mapping.grain import NUMERIC
+
+    if d.transform_type != "unmapped" or t.business_key or not t.type.lower().startswith(NUMERIC):
+        return d
+    wanted = tokens(
+        re.sub(r"(?<![a-z])(total|sum|tot|overall)(?![a-z])", " ", t.name.lower().replace("_", " "))
+    )
+    fits = [
+        s
+        for s in sources
+        if wanted
+        and (s.meaning or {}).get("status") in KEEP
+        and (s.meaning or {}).get("semantic_type") in ("quantity", "amount")
+        and s.data_type.lower().startswith(NUMERIC)
+        and wanted <= tokens(s.text.replace("_", " "))
+    ]
+    if len(fits) != 1:
+        return d
+    s = fits[0]
+    said = str((s.meaning or {}).get("description") or s.label).strip().rstrip(".")
+    return MappingDecision(
+        target_column=t.name,
+        source_refs=[s.ref],
+        transform_type="direct",
+        transform_expr=s.alias_ref,
+        rationale=f"The approved meaning of {s.alias_ref} is “{said}”.",
+        confidence=0.6,
+        question_for_owner=f"{s.alias_ref} means “{said}”. Is it the right source for {t.name}?",
+    )
+
+
 def settled(d: MappingDecision, val: dict[str, Any], sources: list[SourceColumn]) -> MappingDecision:
     """The decision with the sources its SQL really reads (``reads``). Naming one column and copying another is
     left for a person: nothing says which of the two the model meant."""
@@ -638,6 +693,54 @@ def settled(d: MappingDecision, val: dict[str, Any], sources: list[SourceColumn]
 
 def _short(refs: list[str]) -> str:
     return ", ".join(".".join(parts_of(r)[2:]) for r in refs)
+
+
+_DATE_WORDS = {"date", "day", "dt", "time", "timestamp", "ts", "datetime", "at", "on"}
+_CHANGED = {
+    "load",
+    "loaded",
+    "ingest",
+    "ingested",
+    "updated",
+    "modified",
+    "changed",
+    "created",
+    "etl",
+    "sync",
+}
+
+
+def _other_dates(t: TargetColumn, d: MappingDecision, cands: list[Candidate]) -> str | None:
+    """A date taken from one of several dates of a table, when neither its name nor what it means says it is the one
+    asked for: "sale_date" from an invoice date, beside the date the order was closed."""
+    asked = set(name_words(t.name)) - _DATE_WORDS
+    if t.type not in ("date", "timestamp") or not asked or len(d.source_refs) != 1:
+        return None
+    took = next((c.source for c in cands if c.source.ref == d.source_refs[0]), None)
+    if took is None or took.path or not took.data_type.lower().startswith(("date", "timestamp")):
+        return None
+    if asked & {*name_words(took.column), *name_words(took.label)}:
+        return None
+    others = [
+        c.source
+        for c in cands
+        if c.source.asset_id == took.asset_id
+        and c.source.ref != took.ref
+        and not c.source.path
+        and c.source.data_type.lower().startswith(("date", "timestamp"))
+        and not _CHANGED & {*name_words(c.source.column), *name_words(c.source.label)}
+    ]
+    if not others:
+        return None
+
+    def said(s: Any) -> str:
+        return s.column if s.label == s.column else f"{s.column} ({s.label})"
+
+    table = AssetRef.parse(took.asset_id).table
+    return (
+        f"{table} has more than one date: {', '.join(said(s) for s in (took, *others[:3]))}. "
+        f"The draft uses {took.column}. Is that the right one for {t.name}?"
+    )
 
 
 def doubt(t: TargetColumn, d: MappingDecision, val: dict[str, Any], cands: list[Candidate]) -> str | None:
@@ -675,6 +778,8 @@ def doubt(t: TargetColumn, d: MappingDecision, val: dict[str, Any], cands: list[
         return str(val["one_of_many"])
     if val.get("blank_amounts"):
         return str(val["blank_amounts"])
+    if dates := _other_dates(t, d, cands):
+        return dates
     if t.required and val.get("sample_rows") and float(val.get("null_rate") or 0) >= 0.2:
         return (
             f"{t.name} is required, and it would be empty in {val['null_rate']:.0%} of the rows Gaia tried. "
@@ -894,8 +999,14 @@ def propose_project(
         propose_union(g, gateway, project, systems, stats, run_id)
     else:
         propose_branch(g, gateway, project, stats, cands, sources)
-    conditions.follow_up(g, gateway, project, stats)
-    impact.record(g, project)
+    try:
+        conditions.follow_up(g, gateway, project, stats)
+    except Exception as e:
+        not_done(stats, project, "the conditions in the purpose were not checked", e)
+    try:
+        impact.record(g, project)
+    except Exception as e:
+        not_done(stats, project, "the sources' columns were not noted, so a change in them isn't seen", e)
 
 
 @ai_lineage.scoped
@@ -921,12 +1032,27 @@ def propose_branch(
         else branch_list(g, project) or driving_source(project, cands, candidate_edges(g, project))
     )
     owner = reviewer_for(g, driving)
-    before = affected.plan_now(g, project) if affected.approved_over_rows(g, project) else None
-    edges, unjoined = plan(g, project, driving)
-    collapse_join_keys(cands, edges, driving)
-    edges = fix_edges(g, gateway, project, edges, stats)
-    stats.unjoined += unjoined
-    drop_unplanned(g, project, write_joins(g, project, edges, owner, stats))
+    before = None
+    try:
+        before = affected.plan_now(g, project) if affected.approved_over_rows(g, project) else None
+    except Exception as e:
+        not_done(stats, project, "what is approved already was not compared with the new joins", e)
+    edges: list[JoinEdge] = []
+    try:
+        edges, unjoined = plan(g, project, driving)
+        was = main_so_far(g, project)
+        if unjoined and was and was != driving and not rows and not branch_list(g, project):
+            # a table that joins to nothing is a worse start than the one whose joins reach the others
+            kept, still = plan(g, project, was)
+            if len(still) < len(unjoined):
+                driving, edges, unjoined = was, kept, still
+                owner = reviewer_for(g, driving)
+        collapse_join_keys(cands, edges, driving)
+        edges = fix_edges(g, gateway, project, edges, stats)
+        stats.unjoined += unjoined
+        drop_unplanned(g, project, write_joins(g, project, edges, owner, stats), unjoined)
+    except Exception as e:  # the columns of a table that isn't joined say so
+        not_done(stats, project, "not every join was worked out", e)
     joins = current_joins(g, project)
     try:
         resp = gateway.complete_json(
@@ -968,10 +1094,14 @@ def propose_branch(
         d = fill_direct_expr(d, sources, t.type)
         if d.transform_type == "unmapped":
             return d, {}
-        val = validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
-        if val.get("compiled") and (got := blanks.fill(d.transform_expr or "", sources)):
-            val["blank_amounts"] = blanks.asks(t.name, *got)
-        return settled(d, val, sources), val
+        try:
+            val = validate_sample(g, project, driving, joins, sources, t, d.transform_expr)
+            if val.get("compiled") and (got := blanks.fill(d.transform_expr or "", sources)):
+                val["blank_amounts"] = blanks.asks(t.name, *got)
+            return settled(d, val, sources), val
+        except Exception as e:
+            log.warning("trying %s failed", t.name, exc_info=e)
+            return d, {"compiled": False, "error": said_error(e)}
 
     targets = {t.name.lower(): t for t in project.model.columns}
     keyed = {
@@ -997,11 +1127,20 @@ def propose_branch(
                 confidence=0.0,
                 rationale=f"Model referred to unknown columns {bad}.",
             )
-        d = counted(g, project, driving, t, counted_beside(g, project, driving, t, d, joins), keyed)
-        d = named_alike(t, d, cands.get(t.name, []), driving)
-        d = fill_direct_expr(d, sources, t.type)
-        if d.transform_type == "code_map":
-            d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
+        try:
+            d = counted(g, project, driving, t, counted_beside(g, project, driving, t, d, joins), keyed)
+            d = named_alike(t, d, cands.get(t.name, []), driving)
+            d = meant_alike(t, d, sources)
+            d = fill_direct_expr(d, sources, t.type)
+            if d.transform_type == "code_map":
+                d = code_map_table(g, gateway, project, sources, t, d, owner, stats)
+        except Exception as e:
+            log.warning("the source of %s was not worked out", t.name, exc_info=e)
+            asks = (
+                f"Gaia couldn't finish its look for the source of {t.name}, because reading the data failed "
+                f"({said_error(e)}). Where does it come from?"
+            )
+            d = d.model_copy(update={"question_for_owner": asks, "confidence": min(d.confidence, 0.4)})
         d, val = run(t.name.lower(), d)
         attempts[t.name.lower()] = Attempt(d, val, proposed_by, call)
 
@@ -1025,7 +1164,10 @@ def propose_branch(
         def count_again(name: str, d: MappingDecision) -> Attempt:
             return Attempt(*run(name, d), "rule:join-plan")
 
-        _counts_other_rows(g, project, driving, joins, before, attempts, targets, count_again)
+        try:
+            _counts_other_rows(g, project, driving, joins, before, attempts, targets, count_again)
+        except Exception as e:
+            not_done(stats, project, "what is approved already was not compared with the new joins", e)
     for k, a in attempts.items():
         t = targets[k]
         write_attempt(g, project, t, a, cands.get(t.name, []), owner, stats)
@@ -1111,13 +1253,19 @@ def shape_rows(
 
     try:
         stats.filters_proposed += len(propose_filters(g, gateway, project, owner, stats, driving))
+    except Exception as e:
+        not_done(stats, project, "filters were not proposed", e)
+    try:
         if propose_grain(g, gateway, project, driving, owner, stats) is not None:
             stats.grain_mismatches.append(project.name)
-    except (BudgetExceeded, AIFailed) as e:
-        stats.errors.append(f"{project.name}: grain and filters not proposed: {e}")
-    grouped = items.get_current(g.store, "map_aggregation", aggregation_id(project))
-    if copies.counts_twice(project, grouped is not None and grouped["status"] in LIVE):
-        stats.filters_proposed += copies.ask(g, project, driving) is not None
+    except Exception as e:
+        not_done(stats, project, "how the rows are grouped was not proposed", e)
+    try:
+        grouped = items.get_current(g.store, "map_aggregation", aggregation_id(project))
+        if copies.counts_twice(project, grouped is not None and grouped["status"] in LIVE):
+            stats.filters_proposed += copies.ask(g, project, driving) is not None
+    except Exception as e:
+        not_done(stats, project, "repeated rows were not looked for", e)
 
 
 def propose(g: Gaia, projects: list[str] | None = None, *, run_id: str | None = None) -> MapStats:
@@ -1129,7 +1277,7 @@ def propose(g: Gaia, projects: list[str] | None = None, *, run_id: str | None = 
             propose_project(g, gateway, p, stats, run_id)
         except Exception as e:
             log.exception("mapping proposal failed for %s", p.name)
-            stats.errors.append(f"{p.name}: {e}")
+            stats.errors.append(f"{p.name}: {e if isinstance(e, ValueError) else said_error(e)}")
     return stats
 
 

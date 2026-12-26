@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Literal, overload
 
@@ -50,14 +51,34 @@ def run_script(key: str, body: str) -> None:
         st.html(f"<script>{body}</script>", unsafe_allow_javascript=True)
 
 
+def name_address(page: str, parts: dict[str, str] | None) -> None:
+    """Put ``parts`` in the address of the page someone has just come to, so that a reload opens the same thing. Not as
+    ``st.query_params`` does it: that adds a step to the browser's Back that shows nothing. Call it on every draw,
+    with None when there is nothing to name, or what is below it moves."""
+    said = json.dumps(parts).replace(
+        "<", "\\u003c"
+    )  # a table's name can hold anything, also the end of a script
+    run_script(
+        "address",
+        f"/* {time.time()} */ if (location.pathname.endsWith({json.dumps('/' + page)}) && !location.search) "
+        f"history.replaceState(history.state, '', location.pathname + '?' + new URLSearchParams({said}));"
+        if parts
+        else "",
+    )
+
+
 def bring_into_view(key: str, *, phone_only: bool = False) -> None:
     """Scroll to the container ``key`` when the click that changed it left it out of sight."""
+    drawn = re.sub(r"[^\w-]", "-", key, flags=re.ASCII)  # as Streamlit writes a key in the page
     # the time makes each one new to the browser, which runs a script once
     run_script(
         f"view_{key}",
         f"/* {time.time()} */ if ({json.dumps(not phone_only)} || window.innerWidth <= 768) setTimeout(() => {{"
-        f"const el = document.querySelector({json.dumps('.st-key-' + key)}); if (!el) return;"
-        "const at = el.getBoundingClientRect(); if (at.top >= 60 && at.bottom <= window.innerHeight) return;"
+        f"const el = document.querySelector({json.dumps('.st-key-' + drawn)}); if (!el) return;"
+        # a popover or dialog shows only part of itself, so what is inside the window can still be cut off
+        'const box = el.closest(\'[data-testid="stPopoverBody"], [role="dialog"]\')?.getBoundingClientRect();'
+        "const at = el.getBoundingClientRect(); if (at.top >= (box ? box.top : 60) "
+        "&& at.bottom <= Math.min(window.innerHeight, box ? box.bottom : Infinity)) return;"
         "el.scrollIntoView({block: 'start', behavior: 'smooth'});"
         # a page that is still being drawn stops a smooth scroll: then go there at once
         "setTimeout(() => { if (Math.abs(el.getBoundingClientRect().top - at.top) < 5) "

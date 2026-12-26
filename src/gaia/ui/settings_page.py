@@ -323,7 +323,12 @@ def page() -> None:
         ui._header(name, says, leaf=name)
         journey.back(m)
         left_open, ss["_set_unsaved"] = ss.get("_set_unsaved"), None
-        if left_open in PAGES and left_open != here:
+        # its picks outlive the page, and the next Save took the ones along that nobody saved
+        left_tables = ss.get("_scope_here") and (here != "tables" or "scope_adv" not in ss)
+        if left_tables:
+            for k in ("_scope_here", *(k for k in ui._SCOPE_KEYS if k not in ("scope_tree", "scope_built"))):
+                ss.pop(k, None)
+        if left_open in PAGES and (left_open != here or left_tables):
             ss["_set_lost"] = (here, PAGES[left_open][0])
         lost = ss.get("_set_lost")
         if lost and lost[0] == here:
@@ -885,6 +890,8 @@ def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     if st.session_state.pop("_scope_from_goal", False):
         strip("scope_goal", "Your goal's tables are selected below. Save to apply.", "notestrip")
     inc, exc = ui._scope_picker(m, d.cfg, None)
+    st.session_state["_scope_here"] = True
+    st.session_state["_set_unsaved"] = "tables" if ui._scope_changed(d.cfg, inc, exc) else None
     preview, note = None, ""
     if not ui._scope_changed(d.cfg, inc, exc):
         ui._not_there(m, inc)
@@ -906,6 +913,7 @@ def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             else "Select a table or schema first."
         )
     elif go and preview is not None:
+        st.session_state.pop("_set_lost", None)
         ui._commit_scope(m, inc, exc, preview, note)
 
 
@@ -937,14 +945,18 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     if "core" in pending:  # it goes first, which only the Updates page does
         pending = set()
         strip("core_first", "An update of Gaia is ready. Start it on the <b>Updates</b> page.", "notestrip")
+    m.modules_ahead()
     todo: list[tuple[str, str, bool, str, str]] = []
     ready = True
+    going: dict[str, None] = {}
     with st.container(key="panel_set_modules"):
         for mod, (label, says) in MODULES.items():
             run = m.last_module_action(mod) or {}
             busy = run.get("state") in BUSY_STATES
             line = says
             if busy:
+                job = "teardown" if run["action"] == "uninstall" else "setup"
+                going[f"gaia-{run['after'] or mod}-{job}"] = None
                 line += " · " + (
                     f"Turns on when {MODULES[run['after']][0]} is ready"
                     if run["state"] == module_setup.WAITING
@@ -980,6 +992,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "If one of these schemas isn't there yet, a Databricks admin makes it with the script in Settings, under "
             "<b>Grants</b>."
         )
+    if going:  # the page and the menu follow by themselves
+        job_status.watch(m, going)
     st.markdown('<div class="gaia-section">Settings for each module</div>', unsafe_allow_html=True)
     # open while Gaia waits for it: corrections can't be approved before corrected tables have a place
     with st.expander("Data quality", expanded="quality" in on and not d.cfg.quality.corrected_schema):
@@ -1092,6 +1106,17 @@ def _turn_off(m: AppModel, mod: str, label: str) -> tuple[bool, bool, str, str]:
             st.checkbox("Also delete its tables and history", key=f"purge_{mod}", disabled=hold) and not hold
         )
         expected = f"purge {mod}" if purge else mod
+        if n := m.waiting_in(mod):
+            one = n == 1
+            meta(
+                f"<b>{n:,} draft{' waits' if one else 's wait'} for a decision.</b> "
+                + (
+                    f"{'It is' if one else 'They are'} deleted too."
+                    if purge
+                    else f"{'It leaves' if one else 'They leave'} To review and {'comes' if one else 'come'} back when you "
+                    f"turn {e(label)} on again."
+                )
+            )
         meta(
             f"The jobs of {e(label)} stop and its screens go away. "
             + (
@@ -2931,6 +2956,24 @@ def _older(d: Draft, rows: list[dict[str, Any]], full: Callable[..., dict[str, A
     return sorted(out, key=lambda v: str(v["until"]), reverse=True)
 
 
+def _went_back(rows: list[dict[str, Any]], v: dict[str, Any], full: Callable[..., dict[str, Any]]) -> bool:
+    """The change after ``v`` only put back what was in force before it."""
+    sec = str(v["section"])
+    mine = [{"version": 0, "values": {}}, *(r for r in reversed(rows) if r["section"] == sec)]
+    at = next((i for i, r in enumerate(mine) if r["version"] == v["version"]), 0)
+    if not at or at + 1 >= len(mine):
+        return False
+    return full(sec, mine[at + 1]["values"]) == full(sec, mine[at - 1]["values"])
+
+
+def _does(sec: str, changes: list[dict[str, Any]]) -> str:
+    """What the button would do, by name when it is one short change."""
+    if len(changes) != 1:
+        return f"Change these {len(changes)} settings"
+    to = _change({"section": sec, **changes[0]})[1]
+    return f"Set {field_name(sec, changes[0]['field'])} to {to}" if len(to) <= 40 else "Change this setting"
+
+
 def _go_back(m: AppModel, d: Draft, section: str) -> None:
     if section == "module":
         meta("Modules are turned on and off on the Modules page.")
@@ -2968,8 +3011,10 @@ def _go_back(m: AppModel, d: Draft, section: str) -> None:
         ),
         unsafe_allow_html=True,
     )
+    if _went_back(rows, v, full):
+        meta("You already went back from this version. The button restores it.")
     note = st.text_input("Reason", key="note_revert", placeholder="Saved in the audit log")
-    if st.button("Go back to this version", type="primary", key="hist_revert") and ui._guard(
+    if st.button(_does(sec, changes), type="primary", key="hist_revert") and ui._guard(
         m.revert_settings, sec, v["version"], note
     ):
         _saved(f"{SECTION.get(sec, sec)} restored to that version.", *ALL_KEYS)
