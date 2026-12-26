@@ -1891,9 +1891,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 st.caption(
                     "Saving makes a new approved version and publishes it again. The old one stays in History."
                     + (
-                        f" If you change the formula, {_who_checks(m)} approve{'' if m.alone() else 's'} it first, and "
-                        "this one stays in use until then."
-                        if item_type == "kpi"
+                        " If you change the formula, someone else approves it first, and this one stays in use until "
+                        "then."
+                        if item_type == "kpi" and not m.alone()
                         else ""
                     )
                 )
@@ -1944,7 +1944,7 @@ RETIRE_EFFECT = {
     "table_key": "Gaia removes the key from Unity Catalog, and columns it stopped from being blank accept blanks again.",
     "dq_rule": "The rule stops running and isn't drafted again.",
     "dq_correction": "The corrected table shows these values as they were loaded again. Gaia doesn't draft this correction again.",
-    "kpi": "The KPI leaves its metric view. If it was the last KPI on the view, the view is dropped.",
+    "kpi": "Dashboards and Genie can't use this KPI any more. You can reopen it later.",
     "match_set": "If you retire the rules, Gaia stops updating the table. It stays as it is, and your answers are kept.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
 }
@@ -2509,16 +2509,10 @@ def _waits(row: Any) -> bool:
     return isinstance(row, dict) and "kpi_id" in row and row.get("status") in WAITING
 
 
-def _who_checks(m: AppModel) -> str:
-    """Who approves a formula this person writes: an admin may do it too, as its own step (D-255)."""
-    return "you" if m.alone() else "someone else"
-
-
 def _formula_said() -> str:
     from gaia.services.review import FORMULA_WAITS
 
-    mine = "Saved. Because you changed the formula, it waits for your approval before it is used."
-    return mine if _model().alone() else FORMULA_WAITS
+    return FORMULA_WAITS
 
 
 def _formula_waits(row: Any) -> None:
@@ -2709,7 +2703,7 @@ def _decide(
             if item_type == "kpi":
                 st.caption(
                     "If you change the formula, it is saved and "
-                    + ("waits here for your approval." if m.alone() else "someone else approves it.")
+                    + ("approved in one step." if m.alone() else "someone else approves it.")
                 )
             if (
                 st.button("Save and approve", type="primary", disabled=edits is None or on_behalf is False)
@@ -4055,6 +4049,12 @@ def _remember_rejected(key: str, r: dict[str, Any], said: str = "Rejected.") -> 
     st.session_state[f"{key}_undo"]["rejected"] = True
 
 
+def _how_to_retire(decided: list[tuple[str, str, int]]) -> str:
+    if all(d[0] == "kpi" for d in decided):  # certified ones are in the list on the same page
+        return "press Retire next to it in the list"
+    return "open it from the table and retire it"
+
+
 def _undo_strip(m: AppModel, key: str) -> None:
     """What was just decided here, with Undo. It stays until the next decision, or until it's undone."""
     from gaia.services.review import RETIRED_TO_UNDO, TAKEN_BACK, UNDOABLE
@@ -4070,7 +4070,7 @@ def _undo_strip(m: AppModel, key: str) -> None:
         st.markdown(
             f'<span class="gmi" aria-hidden="true">check</span>&ensp;{html.escape(last["text"])}'
             + (  # one text, which wraps in a narrow panel
-                ' <span class="gaia-meta">To take it back, open it from the table and retire it.</span>'
+                f' <span class="gaia-meta">To take it back, {_how_to_retire(last["decided"])}.</span>'
                 if last["decided"] and not decided and not retired
                 else ""
             ),
@@ -4484,7 +4484,7 @@ def _review_list(
                     _recheck_due(t)
                     _remember(key, f"Approved: {r.get('title') or iid}.", [(t, str(iid), int(r["version"]))])
                     st.rerun()
-                with act.popover("Reject"):
+                with act.popover("Reject", key=f"{key}_rej_{iid}"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
                     if need.button("Reject", key=f"{key}_no_{iid}", needs=reason) and _guard(
                         m.reject, t, iid, reason
@@ -5501,7 +5501,7 @@ def _failed_kpi(m: AppModel, k: dict[str, Any], view: str) -> None:
         fix, remove = st.tabs(["Change it yourself", "Remove from the library"])
         with fix:
             st.caption(
-                "A calculation you change waits for your approval before it publishes."
+                "Saving approves it and publishes it again."
                 if m.alone()
                 else "A calculation you change is approved by someone else before it publishes."
             )

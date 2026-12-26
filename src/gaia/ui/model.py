@@ -358,6 +358,13 @@ def _version(v: str) -> tuple[int, ...]:
 
 PIPELINE_INCIDENTS = {"pipeline_failed", "cost_cap", "schema_change_blocked"}
 WAITING = ("proposed", "needs_owner")
+YES_NO = {"y", "n", "yes", "no", "true", "false", "t", "f", "1", "0", "1.0", "0.0"}
+# Words that say how a KPI is calculated, not what it is about
+_CALCULATING = """a an the of per and or in on by for from to with over is are it that which this our we all every
+each any total average avg mean median number count counted sum add adds added up amount value share rate ratio percent
+percentage divided divide minus plus times multiplied calculated how many much where when only than rows row
+year month week day yearly monthly weekly daily today last highest lowest max min"""
+CALCULATING = frozenset(_CALCULATING.split())
 DONE = ("approved", "published")
 # Items approved straight from a list. Generated code and KPI versions need their full page (code to read,
 # versions to choose between), so lists only link to them.
@@ -1095,7 +1102,9 @@ READ_ACTIONS = frozenset(
         "kpis_in_use",
         "kpi_tables",
         "suggest_kpis",
-        "kpi_table_for",
+        "column_names",
+        "kpi_fit",
+        "kpi_value",
         "rule_table_for",
         "last_run",
         "last_finished",
@@ -2948,11 +2957,25 @@ class AppModel:
             regroup.save(
                 self.g, self.review, self.actor, fix, f"Follows the change of {out['target_column']}"
             )
+        if item_type == "kpi":
+            out = self._own_formula_too(out, note, ob)
         if before is not None:
             self._regenerate(before)
         self._redraft(item_type, out)
         self.after_note = self._what_came_of_it(item_type, item_id, edits, out)
         return out
+
+    def _own_formula_too(self, row: Row, note: str | None = None, on_behalf: Any = None) -> Row:
+        """An admin who may do every step alone and presses Save and approve gets both: their formula is saved, then
+        approved, and the approval is flagged as one person's (D-255). For anyone else it waits (D-198)."""
+        if (
+            row.get("status") not in items.WAITING
+            or str(row.get("proposed_by")) != f"user:{self.actor.name}"
+            or not self.alone()
+        ):
+            return row
+        self.review.approve("kpi", str(row["kpi_id"]), self.actor, note=note or None, on_behalf=on_behalf)
+        return items.get_current(self.g.store, "kpi", str(row["kpi_id"])) or row
 
     def _can_apply(self, control_id: str) -> None:
         """An access change that can't be carried out until something is chosen isn't approved: the approval would
@@ -3184,6 +3207,7 @@ class AppModel:
                 "column_meaning",
                 "table_description",
                 "dq_correction",
+                "table_key",
             ):
                 last = (item_type, row)
         if last is not None:
@@ -5310,6 +5334,15 @@ class AppModel:
         stored = items.loads(k.get("dimensions_json"), []) or []
         return [d["expr"] for d in clean_dimensions(self.g, str(k["source_asset"]), stored)]
 
+    def column_names(self, asset: str) -> dict[str, str]:
+        """Column, in lower case -> what people call it, for a table's columns that have a name."""
+        rows = self.g.store.select("gaia_column_meanings", {"asset_id": asset, "is_current": True})
+        return {
+            str(r["column_name"]).lower(): str(r["business_name"])
+            for r in rows
+            if r.get("business_name") and r["status"] not in ("rejected", "retired")
+        }
+
     def kpi_columns(self, asset: str) -> dict[str, str]:
         """Column -> label ("Order Date (C_O_D)") for picking dimensions."""
         from gaia.services.semantics.sql import measure_columns
@@ -5357,7 +5390,7 @@ class AppModel:
     ) -> Row:
         from gaia.services.semantics.decide import fix_kpi
 
-        return fix_kpi(
+        row = fix_kpi(
             self.g,
             self.review,
             kpi_id,
@@ -5367,6 +5400,7 @@ class AppModel:
             definition=definition,
             note=note,
         )
+        return self._own_formula_too(row, note)
 
     def withdraw_kpi(self, kpi_id: str, reason: str) -> Row:
         from gaia.services.semantics.decide import withdraw_kpi
@@ -5410,6 +5444,8 @@ class AppModel:
             ):
                 name, words = f"Total {word}", f"Add up {c['column_name']} over every row."
             elif kind == "flag":
+                if not self._yes_or_no(may[asset], str(c["column_name"])):
+                    continue  # two words such as Open and Closed: "the share that is yes" can't be worked out
                 name, words = (
                     f"{word} Rate",
                     f"The share of rows where {c['column_name']} is yes, of the rows that say.",
@@ -5433,8 +5469,57 @@ class AppModel:
         mixed = [x for some in itertools.zip_longest(*kinds.values()) for x in some if x]
         return mixed[:limit]
 
-    def kpi_table_for(self, text: str) -> str | None:
-        return self._table_said(text, self.kpi_tables())
+    def _yes_or_no(self, asset: str, column: str) -> bool:
+        """Whether a column called a flag really says yes or no, by its type or by the values it has."""
+        from gaia.services.profiling import profile_from_rows
+
+        rows = self.g.store.select("gaia_profiles", {"asset_id": asset})
+        prof = profile_from_rows(AssetRef.parse(asset), rows)
+        p = prof.column(column) if prof else None
+        if p is None:
+            return False
+        top = {str(v.value).strip().lower() for v in p.top_values if v.value not in (None, "")}
+        return p.data_type.lower().startswith("bool") or (bool(top) and top <= YES_NO)
+
+    def kpi_fit(self, text: str, asset: str | None = None) -> dict[str, Any]:
+        """Which table a KPI described like this belongs to, before anything is calculated. ``tables``: the ones that
+        fit, the likeliest first, each with the words it ``has``; Gaia recommends the first and names the others.
+        ``missing``: what the text asks for that ``asset`` has nothing about and the likeliest table has."""
+        from gaia.domain.unfamiliar import words as name_words_of
+
+        def stems(s: str) -> set[str]:
+            return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in name_words_of(s)}  # fmt: skip
+
+        order = list(dict.fromkeys(name_words_of(text)))
+        said = stems(text) - {next(iter(stems(w)), w) for w in CALCULATING}
+        columns: dict[str, set[str]] = {}
+        for c in self.g.store.select("gaia_column_meanings", {"is_current": True}):
+            if c["status"] != "rejected":
+                columns.setdefault(str(c["asset_id"]).lower(), set()).update(
+                    stems(f"{c['column_name']} {c.get('business_name') or ''}")
+                )
+        size = {
+            str(a["asset_id"]): int(a.get("row_count_est") or 0) for a in self.g.store.select("gaia_assets")
+        }
+        named = self.table_names()
+        found = []
+        for a in self.kpi_tables():
+            by_name = said & stems(f"{a.rsplit('.', 1)[-1]} {named.get(a, '')}")
+            held = said & columns.get(a.lower(), set())
+            if held or by_name:
+                found.append((-2 * len(held) - len(by_name), -len(held | by_name), -size.get(a, 0), a, held | by_name))  # fmt: skip
+        found.sort(key=lambda x: x[:4])
+        has = {a: h for *_, a, h in found}
+
+        def spoken(stemmed: set[str]) -> list[str]:
+            return [w for w in order if stems(w) & stemmed]
+
+        best = found[0][3] if found else None
+        missing: list[str] = []
+        if asset and best and best != asset and len(has[best]) > len(has.get(asset, set())):
+            missing = spoken(has[best] - has.get(asset, set()))
+        near = [a for a in has if best and len(has[a]) >= max(1, len(has[best]) - 1)]
+        return {"tables": [{"asset": a, "has": spoken(has[a])} for a in near[:4]], "missing": missing}
 
     def rule_table_for(self, text: str) -> str | None:
         return self._table_said(text, self.assets())
@@ -5488,6 +5573,20 @@ class AppModel:
         except AIFailed as e:
             raise ValueError("Gaia's AI didn't answer. Try again, or write the calculation yourself.") from e
 
+    def kpi_value(self, asset: str, sql: str) -> float | None:
+        """What a formula someone wrote comes to today, so they can check it before they add it. Saves nothing."""
+        from gaia.services.semantics.draft import value_today
+        from gaia.services.semantics.sql import check_measure, not_a_number
+
+        if not self.can_define_kpi(asset) or not self.can_view_values(asset):
+            raise self._deny(
+                "kpi_value", access.VALUES_REQUIRED, f"You can't see what this comes to: the values of {asset} are hidden."
+            )  # fmt: skip
+        sql = check_measure(self.g, asset, sql)
+        if why := not_a_number(self.g, asset, sql):
+            raise ValueError(why)
+        return value_today(self.g, asset, sql)
+
     def define_kpi(
         self,
         name: str,
@@ -5528,9 +5627,9 @@ class AppModel:
     ) -> list[Row]:
         from gaia.services.semantics.decide import certify
 
-        return certify(
-            self.g, self.review, candidate_id, self.actor, choices, note=note, on_behalf=_on_behalf(on_behalf)
-        )
+        ob = _on_behalf(on_behalf)
+        rows = certify(self.g, self.review, candidate_id, self.actor, choices, note=note, on_behalf=ob)
+        return [self._own_formula_too(r, note, ob) for r in rows]
 
     # -- the one-page brief for a KPI with several versions (D-207) -----------------------------------
     def _candidate(self, candidate_id: str) -> Row:

@@ -186,14 +186,14 @@ def test_a_key_just_approved_can_be_taken_back(core) -> None:
     m.approve("table_key", pk_id(LOC))
     job_publish(g)
     assert g.collector.primary_key(AssetRef.parse(LOC)) == ["LOC_NO"]
-    with pytest.raises(ValueError, match="changed since"):
-        AppModel(g, Actor(name="other@x.example", groups=ENGINEER.groups)).take_back(
-            [("table_key", pk_id(LOC), before)]
-        )
-    m.take_back([("table_key", pk_id(LOC), before)])
-    assert _key(g, pk_id(LOC))["status"] == "retired"
+    other = AppModel(g, Actor(name="other@x.example", groups=ENGINEER.groups))
+    said = other.undo_decisions([("table_key", pk_id(LOC), before)])
+    assert said["undone"] == 0 and "Only the person" in said["kept"][0]
+    assert m.undo_decisions([("table_key", pk_id(LOC), before)]) == {"undone": 1, "kept": []}
+    # it waits for a decision again, and the catalog no longer has it
+    assert _key(g, pk_id(LOC))["status"] in ("proposed", "needs_owner")
+    assert pk_id(LOC) in {str(r["item_id"]) for r in m.waiting(["table_key"])}
     assert g.collector.primary_key(AssetRef.parse(LOC)) == []
-    assert m.reopen_item("table_key", pk_id(LOC))["status"] in ("proposed", "needs_owner")
 
 
 def _keys_list() -> None:
@@ -234,3 +234,5 @@ def test_the_sure_keys_are_all_shown_before_one_approval(core, monkeypatch) -> N
         time.sleep(1)
     assert _key(core, pk_id(LOC))["status"] in ("approved", "published")
     assert _key(core, pk_id(MBR))["status"] == "proposed"  # its rows have blanks, so it waits
+    job_publish(core)  # a key that was taken back and approved again is in the catalog again
+    assert core.collector.primary_key(AssetRef.parse(LOC)) == ["LOC_NO"]

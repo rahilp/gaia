@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -79,6 +80,16 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ('e2', '158 1234 5678', '001a000001abcde', '1.5', '08', CAST(421 AS DOUBLE)),
         ('e3', '+49 30 1234567', '001c', 'ab123', '9', CAST(9.5 AS DOUBLE))
         AS t(id, phone, sfid, code, num, amt)""",
+    )
+    # a number carried over from the old system, and one that was given to somebody else
+    put(
+        "h_old.people",
+        """SELECT id, concat('Member ', id * 7) AS name, concat('Town ', id % 9) AS town FROM range(1, 40)""",
+    )
+    put(
+        "h_new.people",
+        """SELECT 500 + id AS nr, id AS old_id, CASE WHEN id = 3 THEN 'Quite Another' ELSE concat('Member ', id * 7) END
+        AS name, CASE WHEN id = 3 THEN 'Elsewhere' ELSE concat('Town ', id % 9) END AS town FROM range(1, 40)""",
     )
     # every record shares its email with one and its phone with the next: a chain of 60
     for name, step in (("c_a.p", 100), ("c_b.p", 101)):
@@ -193,6 +204,51 @@ def test_numbers_that_two_systems_reuse_are_not_a_match(g):
     assert "reuse" in r.checks["problems"][0]
     row = {"plan_json": p.model_dump_json(), "checks_json": json.dumps(r.checks)}
     assert "reuse" in approval_problem(row)
+
+
+def test_two_that_share_only_a_number_wait_for_a_person(g):
+    """39 numbers are the same and one of them is of somebody else: name and town both say so."""
+    p = plan(
+        [("h_old.people", ["id"]), ("h_new.people", ["nr"])],
+        [
+            ("number", "id", {"h_old.people": ["id"], "h_new.people": ["old_id"]}),
+            ("name", "name", {"h_old.people": ["name"], "h_new.people": ["name"]}),
+            ("town", "text", {"h_old.people": ["town"], "h_new.people": ["town"]}),
+        ],
+        [(["number"], "same")],
+    )
+    r = measure(g, "hp", p)
+    assert r.checks["problems"] == [] and r.checks["groups"]["across"] == 38
+    assert r.checks["unclear"] == 1 and r.checks["rules"][0]["set_aside"] == 1
+    (one,) = asked(r)
+    assert (
+        one["verdicts"] == {"number": "same", "name": "different", "town": "different"} and one["score"] == 0
+    )
+    pair = (one["left_rid"], one["right_rid"])
+    assert pair not in {(x["left_rid"], x["right_rid"]) for x in r.unclear if x["kind"] == "joined"}
+    assert set(r.overrides) == set(pair)  # what the table is written with
+    said = measure(g, "hp", p, same=[pair])
+    assert said.checks["groups"]["across"] == 39 and asked(said) == []
+    kept = measure(g, "hp", p, apart=[pair])
+    assert kept.checks["groups"]["across"] == 38 and asked(kept) == []
+
+
+def test_the_rows_of_sales_are_not_a_list_of_products():
+    from types import SimpleNamespace
+
+    from gaia.services.matching.fromdata import events_key
+
+    ratios = {"item": 0.02, "line": 1.0, "old_no": 1.0}
+    t: Any = SimpleNamespace(
+        ratio=lambda aid, c: ratios.get(c), unique=lambda aid, c: ratios.get(c, 0) >= 0.9
+    )
+    sales = {"table": "c.s.sales", "by": ["item"], "list": False}
+    assert events_key(t, sales, ["receipt", "line"], set()) == ["item"]
+    assert events_key(t, sales, ["line"], set()) == ["item"]
+    assert events_key(t, sales, ["item"], {"item"}) is None
+    assert events_key(t, sales, ["old_no"], {"old_no"}) is None  # the tables are compared by it
+    assert events_key(t, {**sales, "by": ["line"]}, ["old_no"], set()) is None  # a list of them
+    assert events_key(t, {"table": "c.s.sales"}, ["line"], set()) is None  # nobody said what a row is about
 
 
 def test_the_table_keeps_its_ids(g):

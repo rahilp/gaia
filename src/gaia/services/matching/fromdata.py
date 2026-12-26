@@ -185,6 +185,24 @@ def is_list(t: Tables, entry: dict[str, Any]) -> bool:
     return bool(entry.get("list"))
 
 
+REPEATS = 0.5  # distinct values per row: below it, a row is something that happened to the thing
+
+
+def events_key(t: Tables, entry: dict[str, Any], key: list[str], compared: set[str]) -> list[str] | None:
+    """What a record of this table is when its rows are events or lines, as sales are of products: one different ID
+    of the thing, not one row. None when ``key`` can stay: it is that ID, or a number the tables are ``compared`` by."""
+    by = [str(c) for c in entry.get("by") or []]
+    if len(by) != 1 or entry.get("why") or entry.get("made") or is_list(t, entry):
+        return None
+    ratio = t.ratio(entry["table"], by[0])
+    if ratio is None or ratio >= REPEATS or by == key or (len(key) == 1 and key[0] in compared):
+        return None
+    own = (
+        t.unique(entry["table"], key[0]) if len(key) == 1 else True
+    )  # it tells the rows apart, not the things
+    return by if own else None
+
+
 # --- things that go by several names -----------------------------------------------------------------------
 def connect(
     g: Gaia,
@@ -337,6 +355,13 @@ def _sources(
         if entry.get("why") or entry.get("made"):
             by = []  # what connects it to the others, which needn't be its own number
         first = said or (MatchSource(asset=aid, system=entry["system"], key=by) if by else None)
+        same = {c for f in out.plan.fields if f.kind == "id" for c in f.columns.get(aid, [])} | tied
+        if said and first and (ids := events_key(t, entry, said.key, same)):
+            out.notes.append(
+                f"The rows of {short(aid)} are not a list of {thing['name']}, so Gaia compares the different values of "
+                f"{', '.join(ids)} in it"
+            )
+            first = said = said.model_copy(update={"key": ids})
         size = _tell_apart(g, first) if first else None
         if size is None:
             first = None  # it can't be a key

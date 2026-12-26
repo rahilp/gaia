@@ -1375,10 +1375,13 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
         ],
         key=lambda k: str(k["name"]).lower(),
     )
+    gone = [k for k in lib["kpis"] if k["status"] in ("retired", "rejected")]
     left, right = st.columns([2, 1], gap="medium")
     with left:
         if any(k["status"] in WAITING for k in lib["kpis"]):
             ui._review_list(m, ["kpi"], "wiz_kpi")
+        else:  # the last one was just decided: its message and its Undo still belong here
+            ui._undo_strip(m, "wiz_kpi")
         with st.container(key="panel_rows_kpis"):
             head = panel_head("kpis", f"{len(live)} certified KPI{'' if len(live) == 1 else 's'}")
             find = _filter(head, "kpi_find") if len(live) > 1 else ""
@@ -1388,7 +1391,9 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
                     "kpis", "No certified KPIs yet. Pick a version in the step before, or add one yourself."
                 )
             elif not shown:
-                nothing("kpis", "No KPI matches.")
+                old = sum(find in str(k["name"]).lower() for k in gone)
+                more = f" {old} under Retired or removed {'does' if old == 1 else 'do'}." if old else ""
+                nothing("kpis", f"No certified KPI matches.{more}")
             limit = int(ss.get("kpis_shown", 20))
             for k in shown[:limit]:
                 _kpi_row(m, k, lib["publishing"]["views"].get(str(k["source_asset"]), ""))
@@ -1397,7 +1402,6 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
                     if st.button(f"Show {len(shown) - limit} more", key="kpis_more", type="tertiary"):
                         ss["kpis_shown"] = limit + 20
                         st.rerun()
-        gone = [k for k in lib["kpis"] if k["status"] in ("retired", "rejected")]
         if gone:
             with st.expander(f"Retired or removed ({len(gone)})"):
                 for k in gone:
@@ -1454,8 +1458,13 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
         elif not m.read_only() and m.review.may(m.actor, k, "kpi", "approve"):
             with bar.popover("Edit"):
                 meta(
-                    "Saving makes a new version and publishes it again. If you change the calculation, "
-                    f"{ui._who_checks(m)} approve{'' if m.alone() else 's'} it first, and this one stays in use until then."
+                    "Saving makes a new version and publishes it again."
+                    + (
+                        ""
+                        if m.alone()
+                        else " If you change the calculation, someone else approves it first, and this one stays in "
+                        "use until then."
+                    )
                 )
                 ui._kpi_form(m, k, "edit", "Save changes")
             with bar.popover("Retire"):
@@ -1466,7 +1475,8 @@ def _kpi_row(m: AppModel, k: dict[str, Any], view: str) -> None:
                     and ui._guard(m.retire_item, "kpi", kid, why) is not None
                 ):
                     ui._forget_undo()
-                    refresh()
+                    ui._run().clear()
+                    ui._done(f"{k['name']} is retired. You can reopen it under Retired or removed.")
         if agreed := _agreed(k):
             meta(agreed)
         st.code(str(k["expression_sql"]), language="sql", wrap_lines=True)
@@ -1495,7 +1505,7 @@ def _by_hand(m: AppModel) -> None:
         if k not in ss:
             ss[k] = v
     _new_kpi(m)
-    ss["nkpi_kept"] = {k: ss[k] for k in NEW_KPI if ss.get(k)}
+    ss["nkpi_kept"] = {} if ss.pop("nkpi_added", False) else {k: ss[k] for k in NEW_KPI if ss.get(k)}
 
 
 def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[str, Any]]:
@@ -1515,10 +1525,15 @@ def _new_kpi(m: AppModel) -> None:
         ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = named, table_, words_
         ss["nkpi_sql"], ss["nkpi_def"] = draft["expression_sql"], draft["definition"]
         ss["nkpi_dims"], ss["nkpi_open"] = draft["dimensions"], table_
+        ss["nkpi_guess"] = None
         ss["nkpi_value"] = (draft["expression_sql"], draft.get("value"))
 
     desk.take(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
+    described = " ".join(str(ss.get(k) or "") for k in ("nkpi_name", "nkpi_words")).strip()
+    fit: dict[str, Any] = {"tables": [], "missing": []}
+    fresh = False  # Gaia chose the table just now, so nobody has seen it yet
     if not any(ss.get(k) for k in ("nkpi_name", "nkpi_words", "nkpi_asset")):
+        ss.pop("nkpi_guess", None)
         ideas = m.suggest_kpis()
         if ideas:
             meta(
@@ -1527,43 +1542,69 @@ def _new_kpi(m: AppModel) -> None:
         for n, x in enumerate(ideas):
             if st.button(f"{x['name']} · {ui._short(x['asset'])}", key=f"nkpi_idea_{n}", type="tertiary"):
                 ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = x["name"], x["asset"], x["words"]
+                ss["nkpi_asked"] = (x["name"], x["asset"], x["words"])
                 desk.start(
                     m, "draft_kpi", "Writing the formula and trying it on the table…", partial(_idea, m, x)
                 )
                 st.rerun()
-    elif not ss.get("nkpi_asset") and ss.get("nkpi_words"):
-        guess = m.kpi_table_for(f"{ss.get('nkpi_name') or ''} {ss['nkpi_words']}")
-        if guess in tables:
-            ss["nkpi_asset"] = guess
+    elif ss.get("nkpi_words"):
+        fit = m.kpi_fit(described, ss.get("nkpi_asset"))
+        best = next((x["asset"] for x in fit["tables"] if x["asset"] in tables), None)
+        mine = ss.get("nkpi_asset") and ss["nkpi_asset"] != ss.get("nkpi_guess")
+        if best and not mine and ss.get("nkpi_asset") != best and not ss.get("nkpi_open"):
+            ss["nkpi_asset"] = ss["nkpi_guess"] = best
+            fit, fresh = m.kpi_fit(described, best), True
     name = st.text_input("Name", key="nkpi_name", placeholder="Average order value")
-    called = m.table_names()
-    asset = st.selectbox(
-        "Table",
-        tables,
-        index=None,
-        format_func=lambda a: f"{called[a]} ({ui._short(a)})" if called.get(a) else ui._short(a),
-        key="nkpi_asset",
-        placeholder="The table it is calculated from",
-    )
     words = st.text_area(
         "How it is calculated",
         key="nkpi_words",
         height=90,
         placeholder="Total amount divided by number of orders",
     )
+    called = m.table_names()
+
+    def table_name(a: str) -> str:
+        return f"{called[a]} ({ui._short(a)})" if called.get(a) else ui._short(a)
+
+    asset = st.selectbox(
+        "Table",
+        tables,
+        index=None,
+        format_func=table_name,
+        key="nkpi_asset",
+        placeholder="Gaia recommends one when you say how it is calculated",
+    )
+    fits = _table_fits(m, asset, fit, table_name)
     opened = bool(asset) and ss.get("nkpi_open") == asset
     row = st.container(horizontal=True)
-    if need.button(
-        "Draft it",
-        key="nkpi_draft",
-        disabled=desk.going(m, "draft_kpi"),
-        needs=bool(name.strip() and asset and words.strip()),
-        say="Give it a name, pick its table and say how it is calculated.",
-        on=row,
+    asked = (name, asset, words)
+    if (
+        need.button(
+            "Draft it",
+            key="nkpi_draft",
+            disabled=desk.going(m, "draft_kpi"),
+            needs=bool(name.strip() and asset and words.strip()),
+            say=_still_needs(("a name", name), ("how it is calculated", words), ("its table", asset)),
+            on=row,
+        )
+        and fits
     ):
-        says = "Writing the formula and trying it on the table…"
-        desk.start(m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words)))
-    desk.show(m, "draft_kpi", taken=True)
+        if fresh:
+            st.info(
+                "Check the table Gaia recommends, then press Draft it again.", icon=":material/table_view:"
+            )
+        else:
+            says = "Writing the formula and trying it on the table…"
+            ss["nkpi_asked"] = asked
+            desk.start(
+                m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words))
+            )
+    going = desk.get(m, "draft_kpi")
+    # why the last draft failed says nothing about what is in the fields now
+    if going is None or going.going or going.error is None or ss.get("nkpi_asked", asked) == asked:
+        desk.show(m, "draft_kpi", taken=True)
+    if any((name, words, asset)):
+        row.button("Start over", key="nkpi_over", type="tertiary", on_click=_forget_new_kpi)
     if not opened:
         if need.button(
             "Write the formula",
@@ -1580,11 +1621,18 @@ def _new_kpi(m: AppModel) -> None:
     sql = st.text_area("Formula", key="nkpi_sql", height=80, placeholder="SUM(net_amount) / COUNT(*)")
     of, value = ss.get("nkpi_value") or ("", None)
     if value is not None and of == sql:
-        meta(
-            f"Today this comes to <b>{value:,.4g}</b>."
-            if abs(value) < 1
-            else f"Today this comes to <b>{value:,.2f}</b>."
-        )
+        meta(f"Today this comes to <b>{_number(value, name)}</b>.")
+    elif (
+        sql.strip()
+        and m.can_view_values(str(asset))
+        and st.button("See what it comes to today", key="nkpi_try", type="tertiary")
+        and (got := ui._guard(lambda: (m.kpi_value(str(asset), sql),))) is not None
+    ):
+        if got[0] is None:
+            st.info("This formula gives nothing on today's data. Check the columns it uses.")
+        else:
+            ss["nkpi_value"] = (sql, got[0])
+            st.rerun()
     cols = m.kpi_columns(str(asset))
     dims = st.multiselect(
         "Break it down by (optional)",
@@ -1601,7 +1649,7 @@ def _new_kpi(m: AppModel) -> None:
         key="nkpi_go",
         width="stretch",
         needs=ready,
-        say="It needs a name, a formula and what it means.",
+        say=_still_needs(("a name", name), ("a formula", sql), ("what it means", definition)),
     )
     if (
         go
@@ -1612,15 +1660,75 @@ def _new_kpi(m: AppModel) -> None:
         )
         is not None
     ):
-        redraw.forget(("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
-        for k in ("nkpi_open", "nkpi_kept", "nkpi_value"):
+        redraw.forget(("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
+        for k in ("nkpi_open", "nkpi_kept", "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked"):
             ss.pop(k, None)
+        ss["nkpi_added"] = True  # or the copy that brings the fields back would keep the old table
         ui._run().clear()
         ui._done(
             "Added. Approve it in the list on this page."
             if m.review.may(m.actor, row, "kpi", "approve")
             else "Added. It waits for the table's owner."
         )
+
+
+def _forget_new_kpi() -> None:
+    """A new KPI starts empty, the table too: a table left from the one before gave the next one a wrong number."""
+    ss = st.session_state
+    for k in ("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_def"):
+        ss[k] = ""
+    ss["nkpi_asset"], ss["nkpi_dims"] = None, []
+    for k in ("nkpi_open", "nkpi_kept", "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked"):
+        ss.pop(k, None)
+
+
+def _still_needs(*parts: tuple[str, Any]) -> str:
+    left = [what for what, x in parts if not (x.strip() if isinstance(x, str) else x)]
+    return f"It still needs {' and '.join([', '.join(left[:-1]), left[-1]] if len(left) > 1 else left)}."
+
+
+def _number(value: float, name: str) -> str:
+    """A share is read as a percentage; other small numbers keep their digits."""
+    if 0 <= value <= 1 and {"rate", "share", "percent", "percentage"} & set(name.lower().split()):
+        return f"{value:.1%}"
+    return f"{value:,.4g}" if abs(value) < 1 else f"{value:,.2f}"
+
+
+def _table_fits(m: AppModel, asset: str | None, fit: dict[str, Any], called: Any) -> bool:
+    """Says which table Gaia recommends and which others could fit. False while the chosen one has nothing about
+    what this KPI measures, until the person takes Gaia's or says theirs is right."""
+    ss = st.session_state
+    first = next(iter(fit["tables"]), None)
+    if not asset or first is None:
+        return True
+    others = [called(x["asset"]) for x in fit["tables"][1:]]
+    more = f" {e(', '.join(others))} could fit too." if others else ""
+    missing = tuple(fit["missing"])
+    if not missing:
+        if asset == first["asset"]:
+            meta(f"Gaia recommends this table: it has {e(', '.join(first['has']))}.{more}")
+        return True
+    if ss.get("nkpi_keep") == (asset, missing):
+        return True
+    best = str(first["asset"])
+
+    def use() -> None:
+        ss["nkpi_asset"] = ss["nkpi_guess"] = best
+        for k in ("nkpi_open", "nkpi_value"):
+            ss.pop(k, None)
+
+    def keep() -> None:
+        ss["nkpi_keep"] = (asset, missing)
+
+    strip(
+        "kpi_table",
+        f"Gaia finds nothing about {e(' or '.join(missing))} in {e(called(asset))}, so this KPI would measure something "
+        f"else. Gaia recommends <b>{e(called(best))}</b>, which has {e(', '.join(first['has']))}.{more}",
+    )
+    bar = st.container(horizontal=True, key="nkpi_which")
+    bar.button(f"Use {called(best)}", key="nkpi_use", type="primary", on_click=use)
+    bar.button("Keep this table", key="nkpi_keep_it", on_click=keep)
+    return False
 
 
 def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:

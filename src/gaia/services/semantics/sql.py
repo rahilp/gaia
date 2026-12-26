@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from datetime import date
 from typing import Any
 
@@ -62,11 +63,12 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
     except sqlsafe.UnsafeSQL as e:
         raise SQLCheckError(str(e)) from e
     if not sqlsafe.has_aggregate(tree):
-        raise SQLCheckError("a KPI must be an aggregate (SUM, COUNT, AVG ...)")
+        raise SQLCheckError(_one_number(tree))
     try:
-        qualified, _ = qualify_expr(sql, {"source": measure_columns(g, asset)})
+        have = measure_columns(g, asset)
+        qualified, _ = qualify_expr(sql, {"source": have})
     except ExprError as e:
-        raise SQLCheckError(str(e)) from e
+        raise SQLCheckError(_no_column(tree, have) or str(e)) from e
     try:
         g.engine.sql(f"SELECT {qualified} AS v FROM {g.engine.table_name(AssetRef.parse(asset))} AS source")
     except Exception as e:
@@ -75,6 +77,27 @@ def check_measure(g: Gaia, asset: str, sql: str) -> str:
         return sqlsafe.checked_expression(sql)
     except sqlsafe.UnsafeSQL as e:
         raise SQLCheckError(str(e)) from e
+
+
+def _one_number(tree: exp.Expr) -> str:
+    col = tree.find(exp.Column)
+    name = col.name if col is not None else "column"
+    return (
+        "A KPI is one number for the whole table, so its formula has to add up, average or count something. For "
+        f"example SUM({name}) or AVG({name})."
+    )
+
+
+def _no_column(tree: exp.Expr, have: set[str]) -> str:
+    """Which word of the formula isn't a column of the table, and the column it was probably meant to be."""
+    known = {c.lower(): c for c in have}
+    for col in tree.find_all(exp.Column):
+        if len(col.parts) == 1 and col.name.lower() not in known:
+            near = difflib.get_close_matches(col.name.lower(), list(known), 1, 0.6)
+            return f"This table has no column called {col.name}." + (
+                f" Did you mean {known[near[0]]}?" if near else ""
+            )
+    return ""
 
 
 def read_from(g: Gaia, asset: str) -> AssetRef:

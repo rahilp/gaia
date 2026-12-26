@@ -30,6 +30,7 @@ FINANCE = Actor(name="cfo@crunchyfit.example", groups=["finance-stewards@crunchy
 CONTROLLER = Actor(name="controller@crunchyfit.example", groups=FINANCE.groups)
 CRM = Actor(name="crm@crunchyfit.example", groups=["crm-stewards@crunchyfit.example"])
 ENGINEER = Actor(name="eng@crunchyfit.example", groups=["data-engineers@crunchyfit.example"])
+ADMIN = Actor(name="admin@insightglobal.example", groups=["gaia-admin@insightglobal.example"])
 ANALYST = "analyst@crunchyfit.example"
 TXN = "gaia_demo.pos.txn_hdr"
 REVENUE = f"{TXN}:revenue"
@@ -246,6 +247,23 @@ def test_a_kpi_waiting_for_review_is_not_approved_through_the_edit_form(fg) -> N
             dimensions=[],
             definition="Tax on sales.",
         )
+
+
+def test_an_admin_who_saves_and_approves_gets_both(fg) -> None:
+    """One admin may do every step alone: Save and approve only saved, and it waited for someone who isn't there."""
+    m = AppModel(fg, ADMIN)
+    assert m.alone()
+    row = AppModel(fg, ENGINEER).define_kpi("Tax per sale", TXN, "AVG(TAX_AMT)", "Average tax of a sale.", [])
+    new = "SUM(TAX_AMT) / COUNT(*)"
+    done = m.approve("kpi", row["kpi_id"], edits={"expression_sql": new})
+    assert done["status"] == "published" and done["expression_sql"] == new, done.get("publish_error")
+    assert done["certified_by"] == ADMIN.name
+    # the same from the library's Edit
+    again = m.fix_kpi(row["kpi_id"], "AVG(TAX_AMT)", [], "Average tax of a sale.", "simpler")
+    assert again["status"] == "published" and measures(fg)["tax_per_sale"] == "AVG(TAX_AMT)"
+    log = fg.store.select("gaia_audit_log", {"entity_id": row["kpi_id"]})
+    assert "propose_formula" in [r["action"] for r in log]  # still written down as their own formula
+    assert any("same_person" in str(r) or "self_approval" in str(r) for r in log)
 
 
 def test_your_own_formula_typed_while_deciding_a_candidate_waits(fg) -> None:

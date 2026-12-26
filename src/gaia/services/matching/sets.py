@@ -107,7 +107,12 @@ def keep_pairs(g: Gaia, set_id: str, found: list[dict[str, Any]]) -> None:
 
 def pairs(g: Gaia, set_id: str, status: str | list[str] = OPEN) -> list[Row]:
     rows = g.store.select(PAIRS, {"set_id": set_id, "status": status}) if installed(g) else []
-    return sorted(rows, key=lambda r: (-float(r["score"] or 0), str(r["pair_id"])))
+
+    def order(r: Row) -> tuple[bool, float, str]:
+        # the few that share a number and differ in all else come first, or nobody would reach them
+        return not (r["status"] == OPEN and not r["score"]), -float(r["score"] or 0), str(r["pair_id"])
+
+    return sorted(rows, key=order)
 
 
 def may_decide(review: ReviewService, actor: Actor, assets: list[str]) -> bool:
