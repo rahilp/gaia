@@ -20,6 +20,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.drafting import AlreadyThere
 from gaia.services.quality.origin import NOT_ONE_COLUMN
+from gaia.services.semantics.today import outside_words
 from gaia.ui import desk, handoff, job_status, leaving, need, rule_rows
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _filter, _page_foot, chip, html_table, mono, panel_head
@@ -532,6 +533,10 @@ def _outside_change(m: AppModel, ev: dict[str, Any]) -> None:
     row, t, iid = ev["row"], str(ev["entity_type"]), str(ev["entity_id"])
     kind = ui.KIND_LABEL.get(t, t.replace("_", " "))
     name, where = ui._item_title(t, row, row.get("asset_id"))
+
+    def says(text: Any) -> str:
+        return e(outside_words(text) or "Nothing").replace("\n", "<br>")
+
     with st.container(key=f"panel_drift_{ev['drift_id']}"):
         by = str(ev.get("changed_by") or "unknown")
         what = "a KPI" if kind == "KPI" else f"a {kind.lower()}"
@@ -544,8 +549,8 @@ def _outside_change(m: AppModel, ev: dict[str, Any]) -> None:
         st.markdown(f"<b>{e(name)}</b><br>{where}", unsafe_allow_html=True)
         st.markdown(
             '<div class="twobox"><div><span>Approved in Gaia</span>'
-            f"{e(str(ev.get('gaia_value') or 'Nothing'))}</div>"
-            f'<div class="warn"><span>In the catalog now</span>{e(str(ev.get("platform_value") or "Nothing"))}'
+            f"{says(ev.get('gaia_value'))}</div>"
+            f'<div class="warn"><span>In the catalog now</span>{says(ev.get("platform_value"))}'
             "</div></div>",
             unsafe_allow_html=True,
         )

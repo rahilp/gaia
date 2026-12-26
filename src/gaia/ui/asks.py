@@ -266,6 +266,13 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The recommended formula becomes the official one for everyone.",
             "Gaia stops asking, unless it finds a new way people calculate it.",
         )
+    if t == "kpi" and str(r.get("proposed_by") or "").startswith("drift:"):
+        return Ask(
+            f"Someone changed {name or 'this KPI'} in the metric view, outside Gaia. Should that change stay?",
+            "Until you decide, reports use what is in the metric view now.",
+            "What is in the metric view now becomes the official version.",
+            "Gaia puts back the version that was official.",
+        )
     if t == "kpi":
         return Ask(
             f"Is this the official way to calculate {name or 'this KPI'}?",

@@ -272,6 +272,8 @@ class ReviewService:
         self.mapping_edit: Callable[[Row, str], Row] | None = None
         # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
         self.rule_check: Callable[[Row, bool], object] | None = None
+        # a KPI's formula as a person changed it -> the text to store; raises in words when it doesn't work
+        self.formula_check: Callable[[Row, str], str] | None = None
 
     # -- roles ------------------------------------------------------------------------------------
     def roles_for(self, actor: Actor, asset: str | None, *, given: list[Row] | None = None) -> set[Role]:
@@ -414,6 +416,13 @@ class ReviewService:
         if self.rule_check is not None:
             changed = any(row.get(k) != new.get(k) for k in ("rule_type", "column_name", "params_json"))
             self.rule_check(new, changed or could_not_run(new))
+
+    def _formula_works(self, row: Row, edits: Row) -> Row:
+        """The changed formula, tried on the table as Add KPI does: one that names a wrong column would only fail
+        minutes later, when it is published."""
+        if self.formula_check is None:
+            return edits
+        return {**edits, "expression_sql": self.formula_check(row, str(edits["expression_sql"]))}
 
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
@@ -592,7 +601,7 @@ class ReviewService:
                     "This is a change someone made outside Gaia. Keep it or reject it as it is; after that "
                     "the formula can be changed in the KPI library."
                 )
-            return self.propose_formula(row, actor, edits or {}, note=note)
+            return self.propose_formula(row, actor, self._formula_works(row, edits or {}), note=note)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
@@ -909,6 +918,7 @@ class ReviewService:
         if item_type == "kpi" and not same_formula(
             edits.get("expression_sql", row.get("expression_sql")), row.get("expression_sql")
         ):
+            edits = self._formula_works(row, edits)
             return self.propose_formula(row, actor, edits, note=note)  # someone else approves it (D-198)
         result = self._next_version(
             row,

@@ -204,6 +204,39 @@ def test_what_gaia_recommends_about_a_rule(unclear, rule, kind, off, answer, why
 
 
 def test_the_best_guess_for_a_pair_keeps_them_separate_when_in_doubt() -> None:
-    guess = {x: lean(x) for x in (("same", "missing"), ("same", "different"), ("same", "near", "different"))}
-    assert [g and g[0] for g in guess.values()] == ["same", "different", "same"]
-    assert lean(["missing"]) is None
+    number, name, mail = ("customer_no", "id"), ("customer_name", "name"), ("email", "email")
+    region, status = ("region", "text"), ("status", "text")
+
+    def guess(*seen: Any) -> tuple[str, str]:
+        got = lean([(*f, v) for f, v in seen])
+        assert got is not None
+        return got
+
+    # what identifies someone decides, however many of the others agree
+    assert guess((number, "different"), (name, "same"), (region, "same"), (status, "same")) == (
+        "different",
+        "the customer no is different",
+    )
+    assert guess((number, "same"), (name, "different"), (region, "same"), (status, "same"))[0] == "different"
+    assert guess((region, "same"), (status, "same"))[0] == "different"
+    assert guess((name, "same"), (region, "different"), (status, "different"))[0] == "different"
+    assert guess((name, "similar"), (mail, "missing"))[0] == "same"
+    assert guess((number, "same"), (name, "same"), (mail, "different"))[0] == "same"
+    assert guess((number, "same"), (region, "different"), (status, "different"))[0] == "same"
+    assert lean([("customer_no", "id", "missing")]) is None
+
+
+def test_a_number_each_system_gives_out_itself_says_nothing_about_a_pair() -> None:
+    from gaia.services.matching.check import _own_numbers
+    from gaia.services.matching.show import own_number
+
+    p = _plan()
+    counts = {(0, i): {"ints": 50, "vals": 50, "lo": 1, "hi": 50, "lettered": 0.0} for i in range(3)}
+    asked = [{"rule": "part_no", "outcome": "ask"}]
+    assert ["part_no", "a", "b"] in _own_numbers(p, counts, set(), asked)
+    codes = {k: {**v, "ints": 0} for k, v in counts.items()}
+    assert _own_numbers(p, codes, set(), asked) == []
+    assert _own_numbers(p, codes, {(0, 0, 1), (0, 1, 0)}, asked) == [["part_no", "a", "b"]]
+    checks = {"own": [["part_no", "a", "b"]]}
+    assert own_number(p, "part_no", ["b", "a"], checks) and not own_number(p, "part_no", ["a", "c"], checks)
+    assert own_number(p, "part_no", ["a", "a"], {})  # two rows of one list have two numbers there

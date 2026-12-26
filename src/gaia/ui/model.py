@@ -406,6 +406,38 @@ each any total average avg mean median number count counted sum add adds added u
 percentage divided divide minus plus times multiplied calculated how many much where when only than rows row
 year month week day yearly monthly weekly daily today last highest lowest max min"""
 CALCULATING = frozenset(_CALCULATING.split())
+# Words in the name of a column that says how a row was loaded or kept, which is no KPI of the business
+TECHNICAL = frozenset(
+    {
+        "deleted",
+        "delete",
+        "tombstone",
+        "etl",
+        "elt",
+        "cdc",
+        "ingest",
+        "ingested",
+        "ingestion",
+        "loaded",
+        "sync",
+        "synced",
+        "processed",
+        "batch",
+        "hash",
+        "checksum",
+        "current",
+        "latest",
+        "archived",
+        "dummy",
+        "test",
+        "fivetran",
+        "airbyte",
+        "dbt",
+        "dlt",
+        "metadata",
+    }
+)
+KPI_DAY = 1800.0  # seconds the numbers of a table's KPIs are kept
 DONE = ("approved", "published")
 # Items approved straight from a list. Generated code and KPI versions need their full page (code to read,
 # versions to choose between), so lists only link to them.
@@ -449,11 +481,16 @@ def publish_reason(error: str) -> str:
     """A platform error as one sentence a reviewer can act on."""
     import re
 
+    from gaia.services.semantics.sql import formula_error
+
+    if "UNRESOLVED_COLUMN" in error and "[dimensions." not in error:
+        return f"The formula can't be calculated. {formula_error(error)}"
+
     first = error.strip().splitlines()[0] if error.strip() else "unknown error"
     dim = re.search(r"\[dimensions\.`?([\w]+)`?\.expr\]", error)
     measure = re.search(r"\[measures\.`?([\w]+)`?\.expr\]", error)
-    text = re.sub(r"^\[[A-Z_]+\]\s*", "", first)
-    text = re.sub(r"\s*SQLSTATE: \w+\.?", "", text).strip()
+    text = re.sub(r"^\[[A-Z0-9_.]+\]\s*", "", first)
+    text = re.sub(r"\s*SQLSTATE: \w+\.?|;?\s*line \d+,? pos \d+;?", "", text).strip()
     shown = re.search(r"==\n(.+)\n", error)
     if dim:
         what = shown.group(1).strip() if shown else dim.group(1)
@@ -787,6 +824,7 @@ def _apply_controls_here(g: Gaia) -> None:
 
 
 VALUES_WITHHELD = "Sample values are hidden: seeing them needs the data_viewer, engineer, owner or admin role for this table."
+WHOLE_FORMULA = "(formula)"  # stands for columns Gaia can't name
 VALUES_UNLOGGED = "Couldn't record this view, so its values are hidden. An admin may need to finish setup."
 
 
@@ -1169,6 +1207,11 @@ READ_ACTIONS = frozenset(
         "column_names",
         "kpi_fit",
         "kpi_value",
+        "kpis_today",
+        "kpi_copies",
+        "kpi_uses",
+        "kpi_like",
+        "kpi_words",
         "rule_table_for",
         "failing_rows",
         "rule_advice",
@@ -1413,6 +1456,7 @@ class AppModel:
         )
         self.review.mapping_edit = self._mapping_edit
         self.review.rule_check = self._rule_check
+        self.review.formula_check = self._formula_check
         self._tried: tuple[str, Any] | None = (
             None  # the rule the last approval ran on the data, and its result
         )
@@ -1432,6 +1476,11 @@ class AppModel:
 
         res = check(self.g, row, run=run, describe=describe)
         self._tried = (str(row["rule_id"]), res) if res is not None else None
+
+    def _formula_check(self, row: Row, sql: str) -> str:
+        from gaia.services.semantics.sql import checked_formula
+
+        return checked_formula(self.g, str(row["source_asset"]), sql)
 
     def _mapping_edit(self, row: Row, sql: str) -> Row:
         from gaia.services.mapping.reads import after_edit
@@ -1845,7 +1894,7 @@ class AppModel:
                 if failed:
                     fixed = sum(1 for k in failed if (k["fix"] or {}).get("expression_sql"))
                     add(1, f"{_n(len(failed), 'KPI')} couldn't be published",
-                        "Gaia tested a fix. Approve it to publish." if fixed else "See why, and let Gaia try a fix.",
+                        "Gaia wrote a fix. Approve it to publish." if fixed else "See why, and let Gaia try a fix.",
                         screen, "Look", module=key, step="publish")  # fmt: skip
             if key == "pipelines" and self.can_run_jobs():
                 for p in self.pipelines():
@@ -2458,8 +2507,17 @@ class AppModel:
                 "keys": _loads(row.get("key_columns_json"), []) or [],
                 "source_system": row.get("source_system"),
             }
-        elif item_type == "kpi" and row["status"] in items.WAITING and not self.read_only():
-            detail["today"] = self._kpi_today(row)
+        elif item_type == "kpi":
+            if str(row.get("proposed_by") or "").startswith("candidate:"):  # "v1" is a code
+                from gaia.services.semantics.brief import without_ids
+
+                detail["evidence"] = [without_ids(x) or "" for x in detail["evidence"]]
+            if row["status"] not in items.WAITING:  # it was approved since, so no other formula is in use
+                detail["evidence"] = [
+                    x for x in detail["evidence"] if "stays in use until this one" not in str(x)
+                ]
+            if row["status"] in (*items.WAITING, "approved", "published", "drifted") and not self.read_only():
+                detail["today"] = self._kpi_today(row)
         elif item_type == "kpi_candidate":
             detail["variants"] = _loads(row.get("variants_json"), []) or []
         elif item_type == "gov_control":
@@ -2659,7 +2717,13 @@ class AppModel:
 
     def _kpi_today(self, row: Row) -> str:
         """What the formula gives on today's data, in words."""
-        from gaia.services.semantics.sql import measure_value, read_from
+        from gaia.services.semantics.sql import formula_error, measure_value, read_from
+        from gaia.services.semantics.today import say
+
+        if why := self._kpi_hidden(str(row["source_asset"]), str(row["expression_sql"])):
+            return why
+        if not self._kpis_seen(str(row["source_asset"]), [row]):
+            return VALUES_UNLOGGED
 
         # A click draws the page twice, and each time added up the whole table again
         kept: Any = self.g.extras.setdefault("kpi_today", {})
@@ -2672,12 +2736,147 @@ class AppModel:
                     kept.clear()
                 kept[table, sql] = (time.monotonic(), v)
         except Exception as e:
-            return f"Gaia couldn't work it out: {scrub_error(e, 200)}"
+            return f"Gaia couldn't work it out. {scrub_error(formula_error(e), 200)}"
         if v is None:
             return "nothing. No row counts for this formula, so check it before you approve."
         if isinstance(v, bool | str) or not isinstance(v, int | float | Decimal):
             return "no number. Check the formula before you approve."
-        return f"{v:,.2f}".rstrip("0").rstrip(".")
+        return say(v, str(row.get("name") or ""), sql)
+
+    def _kpi_hidden(self, asset: str, sql: str) -> str:
+        """Why this person isn't shown what a formula comes to, or nothing. An amount added up from a private column
+        is as private as the column (as in the brief, D-207)."""
+        from gaia.services import masking_window
+
+        if not self.can_view_values(asset):
+            return f"hidden. Seeing it needs the {access.VALUES_REQUIRED} role."
+        private = self._kpi_private(asset, sql)
+        if not private or not masking_window.refresh(self.g).on:
+            return ""
+        if private == [WHOLE_FORMULA]:
+            return "hidden, because Gaia can't tell which columns it reads."
+        names = self.column_names(asset)
+        said = " and ".join(names.get(c.lower(), c) for c in private)
+        return f"hidden, because {said} {'is' if len(private) == 1 else 'are'} marked as private."
+
+    def _kpi_private(self, asset: str, sql: str) -> list[str]:
+        """The private columns whose values the result would show."""
+        from gaia.services.semantics.brief import value_columns
+
+        cols = value_columns(sql)
+        if cols is None:
+            return [WHOLE_FORMULA]
+        sens = Sensitivity(self.g, describe=False)
+        return sorted(c for c in cols if self._display_verdict(sens, asset, c).sensitive)
+
+    def _kpis_seen(self, asset: str, rows: list[Row]) -> bool:
+        """Log that numbers from private columns are shown, which only happens while masking is off. False when it
+        can't be logged, and then they aren't shown (D-123)."""
+        from gaia.services import masking_window
+
+        shown = {c for r in rows for c in self._kpi_private(asset, str(r["expression_sql"]))}
+        if not shown:
+            return True
+        try:
+            access_log.record_view(
+                self.g.store,
+                self.actor,
+                purpose="kpi_results",
+                entity_type="asset",
+                entity_id=asset,
+                asset_id=asset,
+                shown=[Shown(c, masked=False, sensitive=True) for c in sorted(shown)],
+                row_count=len(rows),
+                masking_on=False,
+                masking_off_id=masking_window.refresh(self.g).masking_off_id,
+            )
+        except AccessLogUnavailable:
+            return False
+        return True
+
+    def kpis_today(self, rows: list[Row]) -> dict[str, dict[str, str]]:
+        """KPI -> what it comes to today (``says``) and what exact copies of rows do to it (``copies``), as this
+        person may see it. Reads each table once for all of its KPIs and keeps the answer a while."""
+        from gaia.services.semantics import today
+        from gaia.services.semantics.sql import read_from
+
+        by: dict[str, list[Row]] = {}
+        for r in rows:
+            by.setdefault(str(r["source_asset"]), []).append(r)
+        kept: Any = self.g.extras.setdefault("kpis_day", {})
+        out: dict[str, dict[str, str]] = {}
+        for asset, some in by.items():
+            open_ = {}
+            for r in some:
+                kid, sql = str(r["kpi_id"]), str(r["expression_sql"])
+                if why := self._kpi_hidden(asset, sql):
+                    out[kid] = {"says": f"Today's number is {why}", "copies": ""}
+                else:
+                    open_[kid] = r
+            if open_ and not self._kpis_seen(asset, list(open_.values())):
+                out |= {k: {"says": VALUES_UNLOGGED, "copies": ""} for k in open_}
+                continue
+            if not open_:
+                continue
+            formulas = {k: str(r["expression_sql"]) for k, r in open_.items()}
+            key = (str(read_from(self.g, asset)), tuple(sorted(formulas.items())))
+            at, seen = kept.get(key, (0.0, None))
+            if seen is None or time.monotonic() - at > KPI_DAY:
+                seen = today.numbers(self.g, asset, formulas)
+                if len(kept) > 200:
+                    kept.clear()
+                kept[key] = (time.monotonic(), seen)
+            for kid, r in open_.items():
+                name, sql = str(r.get("name") or ""), formulas[kid]
+                v = seen["values"].get(kid)
+                if kid in seen["why"]:
+                    says = f"Gaia couldn't work it out. {seen['why'][kid]}"
+                elif v is None:
+                    says = "Today no row counts for it"
+                elif isinstance(v, bool | str) or not isinstance(v, int | float | Decimal):
+                    says = "Today it gives no number"
+                else:
+                    says = f"Today {today.say(v, name, sql)}"
+                out[kid] = {"says": says, "copies": today.copies_said(self.g, asset, seen, kid, name, sql)}
+        return out
+
+    def kpi_copies(self, asset: str, sql: str, name: str = "") -> str:
+        """What exact copies of rows do to a formula that isn't saved yet."""
+        row = {"kpi_id": "new", "name": name, "source_asset": asset, "expression_sql": sql}
+        return self.kpis_today([row])["new"]["copies"]
+
+    def kpi_uses(self, rows: list[Row]) -> dict[str, str]:
+        """KPI -> where it is used: its metric view, and who worked with this calculation when Gaia found it."""
+        from gaia.services.review import same_formula
+        from gaia.services.semantics.brief import who_uses
+        from gaia.services.semantics.metricview import measure_name
+        from gaia.services.semantics.sql import variant_sql
+
+        out: dict[str, str] = {}
+        cands = {
+            str(c["candidate_id"]): c
+            for c in self.g.store.select("gaia_kpi_candidates", {"is_current": True})
+        }
+        refs = {}
+        for p in self.g.store.select("gaia_kpi_publications", order_by="published_at"):
+            refs[str(p["kpi_id"])] = str(p["object_ref"])
+        for r in rows:
+            kid, said = str(r["kpi_id"]), []
+            if r["status"] in ("published", "drifted") and kid in refs:
+                view = refs[kid].split("#")[0]
+                said.append(
+                    f"In Databricks as {measure_name(str(r['name']))} in {view}, for dashboards and Genie."
+                )
+            cand = cands.get(str(r.get("proposed_by") or "").removeprefix("candidate:"))
+            for v in items.loads((cand or {}).get("variants_json"), []) or []:
+                if same_formula(variant_sql(v["expression"], list(v["filters"])), r["expression_sql"]):
+                    n = int(v.get("usage_count") or 0)
+                    # counts only: names of people are for the page that logs who saw them
+                    who = who_uses({k: x for k, x in v.items() if k != "used_by"})
+                    said.append(f"Gaia found this calculation {n:,} time{'' if n == 1 else 's'} in your queries and reports: {who}".rstrip(".") + ".")  # fmt: skip
+                    break
+            out[kid] = " ".join(said)
+        return out
 
     def _provenance(self, item_type: str, item_id: str, version: Any) -> dict[str, Any] | None:
         """Which AI call drafted this version and what it was sent, as names and counts (D-132)."""
@@ -5878,6 +6077,9 @@ class AppModel:
             str(a["asset_id"]).lower(): int(a.get("row_count_est") or 0)
             for a in self.g.store.select("gaia_assets")
         }
+        from gaia.services.semantics.today import same_as_official
+
+        official = self._official_kpis()
         order = {"amount": 0, "flag": 1, "percentage": 2}
         found: list[tuple[int, int, str, dict[str, str]]] = []
         for c in self.g.store.select("gaia_column_meanings", {"is_current": True}):
@@ -5885,21 +6087,30 @@ class AppModel:
             if asset not in may or kind not in order or c["status"] == "rejected":
                 continue
             word = str(c.get("business_name") or c["column_name"])
+            if (
+                TECHNICAL & set(name_words_of(f"{word} {c['column_name']}"))
+                or str(c["column_name"])[0] == "_"
+            ):
+                continue  # how a row was loaded or marked, not how the business does
             # a price or a rate of one thing means nothing added up
             if kind == "amount" and not {"price", "rate", "per", "average", "avg", "unit"} & set(
                 name_words_of(f"{word} {c['column_name']}")
             ):
-                name, words = f"Total {word}", f"Add up {c['column_name']} over every row."
+                name = word if word.lower().startswith("total") else f"Total {word}"
+                words = f"Add up {c['column_name']} over every row."
             elif kind == "flag":
                 if not self._yes_or_no(may[asset], str(c["column_name"])):
                     continue  # two words such as Open and Closed: "the share that is yes" can't be worked out
+                plain = re.sub(r"^(?:is|has)\s+|\s+(?:flag|indicator)$", "", word.strip(), flags=re.I) or word
                 name, words = (
-                    f"{word} Rate",
+                    plain if plain.lower().endswith(("rate", "share")) else f"{plain} Rate",
                     f"The share of rows where {c['column_name']} is yes, of the rows that say.",
                 )
             else:
-                name = word if word.lower().startswith("average") else f"Average {word}"
+                name = word if word.lower().startswith(("average", "avg")) else f"Average {word}"
                 words = f"The average of {c['column_name']} over every row."
+            if same_as_official(name, may[asset], official):
+                continue  # a second number for something that has an official one
             found.append(
                 (order[kind], -rows.get(asset, 0), name, {"name": name, "asset": may[asset], "words": words})
             )
@@ -5915,6 +6126,32 @@ class AppModel:
             kinds.setdefault(x["words"].split(" ")[0] + x["words"].split(" ")[1], []).append(x)
         mixed = [x for some in itertools.zip_longest(*kinds.values()) for x in some if x]
         return mixed[:limit]
+
+    def _official_kpis(self) -> list[Row]:
+        if not self.g.store.table_exists("gaia_kpis"):
+            return []
+        live = ("approved", "published", "drifted")
+        return self.g.store.select("gaia_kpis", {"is_current": True, "status": list(live)})
+
+    def kpi_like(self, name: str, asset: str, sql: str = "") -> Row | None:
+        """The official KPI of this table that a new one called ``name`` would be a second version of."""
+        from gaia.services.semantics.today import same_as_official
+
+        return same_as_official(name, asset, self._official_kpis(), sql) if name.strip() else None
+
+    def kpi_words(self, asset: str, sql: str) -> str:
+        """The formula as a sentence, to offer as its meaning. Nothing when it can't be said without SQL."""
+        from gaia.services.semantics.words import formula_words, is_plain
+
+        try:
+            sql = sql.strip()
+            return (
+                f"{formula_words(sql, self.column_names(asset))}."
+                if sql and is_plain({"expression": sql})
+                else ""
+            )
+        except Exception:  # half typed
+            return ""
 
     def _yes_or_no(self, asset: str, column: str) -> bool:
         """Whether a column called a flag really says yes or no, by its type or by the values it has."""
@@ -5959,7 +6196,12 @@ class AppModel:
         has = {a: h for *_, a, h in found}
 
         def spoken(stemmed: set[str]) -> list[str]:
-            return [w for w in order if stems(w) & stemmed]
+            """Each word once: "load" and "loads" are one."""
+            said_: dict[str, str] = {}
+            for w in order:
+                for x in stems(w) & stemmed:
+                    said_.setdefault(x, w)
+            return list(said_.values())
 
         best = found[0][3] if found else None
         missing: list[str] = []
@@ -6005,7 +6247,7 @@ class AppModel:
         if not words.strip():
             raise ValueError("Say how it is calculated.")
         try:
-            return kpi_from_words(
+            got = kpi_from_words(
                 self.g,
                 self.g.gateway(run_id=None, module="semantics"),
                 asset,
@@ -6013,6 +6255,8 @@ class AppModel:
                 words.strip()[:500],
                 show_value=self.can_view_values(asset),
             )
+            got["copies"] = self.kpi_copies(asset, got["expression_sql"], name.strip())
+            return got
         except BudgetExceeded as e:
             raise ValueError(
                 "The AI budget for this month is used up. Write the calculation yourself."

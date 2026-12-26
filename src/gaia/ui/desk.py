@@ -78,15 +78,16 @@ def mine(m: AppModel) -> list[Work]:
         return [w for (who, _), w in d.work.items() if who == m.actor.name and (w.going or not w.seen)]
 
 
-def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float], None]], Any]) -> None:
+def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float], None]], Any], *, quiet: bool = False) -> None:  # fmt: skip
     """Do ``fn`` in the background, unless the same is going already. ``fn`` gets a function to report how far it
-    is, and must not draw. Then draws the page again."""
+    is, and must not draw. Then draws the page again. ``quiet``: Gaia started it itself, so other pages don't say
+    that it ended."""
     d = _desk(m)
     with d.lock:
         old = d.work.get((m.actor.name, key))
         if old is not None and old.going:
             return
-        w = d.work[(m.actor.name, key)] = Work(key, says, str(st.session_state.get("_at") or ""))
+        w = d.work[(m.actor.name, key)] = Work(key, says, str(st.session_state.get("_at") or ""), told=quiet)
     ctx = audit_context.current()
 
     def report(text: str, part: float) -> None:
