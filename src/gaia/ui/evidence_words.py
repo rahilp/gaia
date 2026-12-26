@@ -55,9 +55,63 @@ def _sample(m: re.Match[str]) -> str:
     return f"Gaia tried it on {n:,} rows, and {said}.{cast}"
 
 
+def _figure(x: str) -> str:
+    try:
+        return f"{float(x):,.2f}".rstrip("0").rstrip(".")
+    except ValueError:
+        return x
+
+
+# What the reading of a table says about a column, which a quality rule rests on
+_COUNTED: list[tuple[str, Any]] = [
+    (
+        r"profile: p0\.1 (\S+), p99\.9 (\S+)",
+        lambda m: f"Nearly all values today are between {_figure(m[1])} and {_figure(m[2])}.",
+    ),
+    (
+        r"Observed p0\.1 to p99\.9, widened by a margin\.",
+        lambda m: (
+            "Gaia took the range from today's values, without the few most unusual ones, and left some room on "
+            "both sides."
+        ),
+    ),
+    (r"profile: 0 nulls in ([\d,]+) rows", lambda m: f"It is filled in on all {m[1]} rows today."),
+    (
+        r"profile: ([\d,]+) distinct of ([\d,]+) non-null rows",
+        lambda m: (
+            f"All {m[1]} values are different today."
+            if m[1] == m[2]
+            else f"There are {m[1]} different values in {m[2]} rows today."
+        ),
+    ),
+    (r"profile: ([\d,]+) distinct values", lambda m: f"The column holds {m[1]} different values today."),
+    (r"profile: shape (.*) on ([\d.]+%) of values", lambda m: f"{m[2]} of today's values look like {m[1]}."),
+    (
+        r"No nulls today and the column is a key or date\.",
+        lambda m: "It is a key or a date, and never blank today.",
+    ),
+    (
+        r"Every value is distinct today and the column identifies a row\.",
+        lambda m: "The column tells one row from another, and no value repeats today.",
+    ),
+    (r"Observed value set of a code\.", lambda m: "These are the values the column holds today."),
+    (
+        r"At least 99% of values share one shape\.",
+        lambda m: "Nearly all of today's values are written the same way.",
+    ),
+    (
+        r"Latest timestamp column; default cadence until load history says otherwise\.",
+        lambda m: "Gaia doesn't know yet how often this table is loaded, so it starts with its usual limit.",
+    ),
+    (r"timestamp column: (.*)", lambda m: f"Gaia reads the time of the last load from {m[1]}."),
+    (r"cadence: default \(no load history yet\)", lambda m: ""),
+    (r"meaning: (.*) \((.*?)\)", lambda m: f"Gaia reads the column as “{m[1]}”."),
+]
+
 _WORDS: list[tuple[re.Pattern[str], Any]] = [
     (re.compile(p, re.S), f)
     for p, f in [
+        *_COUNTED,
         (r"source meaning: (.*) \((.*?)\)", _meaning),
         (r"name match ([\d.]+)(?:, description similarity [\d.]+)?", _name),
         (r"candidate score [\d.]+ \(rank (\d+) of (\d+)\)", _rank),

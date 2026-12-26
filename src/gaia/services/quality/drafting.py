@@ -14,6 +14,7 @@ from gaia.domain.contracts import DQRulesResponse, DraftedRule, RuleFromWordsRes
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.review import route_proposal
 from gaia.domain.rule_words import rule_words
+from gaia.domain.rule_words import said as rule_said
 from gaia.domain.scrub import scrub_error
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render, versioned
@@ -24,7 +25,7 @@ from gaia.services.history import profile_evidence
 from gaia.services.masking import Sensitivity, mask_rule_params
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import profile_from_rows
-from gaia.services.quality.baseline import Draft, baseline_rules
+from gaia.services.quality.baseline import Draft, baseline_rules, whole_of
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
 from gaia.services.quality.rules import (
@@ -41,6 +42,7 @@ log = logging.getLogger(__name__)
 PURPOSE = "dq_rules"
 PEOPLE = {"import", "manual"}  # origins whose description a person wrote
 MAX_DOUBTED_CONFIDENCE = 0.6
+MAX_BROKEN_CONFIDENCE = 0.85  # rows break it today, so nobody should approve it without a look
 FLAG_LABEL = "likely data issue or wrong rule"
 # Re-drafting never replaces a rule people already decided on with the same check.
 DECIDED = {Status.APPROVED.value, Status.PUBLISHED.value, Status.RETIRED.value}  # never redrafted
@@ -271,7 +273,8 @@ def propose(
             continue
         doubtful = bool(res.error) or res.fail_rate > g.cfg.quality.max_dryrun_fail_rate
         # a rule today's rows break is never "sure": a person looks at it before "approve all" can take it
-        confidence = min(d.rule.confidence, MAX_DOUBTED_CONFIDENCE) if doubtful else d.rule.confidence
+        most = MAX_DOUBTED_CONFIDENCE if doubtful else MAX_BROKEN_CONFIDENCE if res.rows_failed else 1.0
+        confidence = min(d.rule.confidence, most)
         col = schema.column(d.rule.column) if d.rule.column else None
         words = rule_words(
             d.rule.type,
@@ -406,6 +409,28 @@ def _num(v: Any) -> float | None:
 
 ONE_VALUE = "every row has the same value today, which doesn't say that another one is wrong"
 _ALWAYS = re.compile(r"\s*`?(\w+)`?\s*=\s*(?:'[^']*'|[-+]?[\d.]+)\s*")
+
+
+_SHARE_NAME = re.compile(r"(^|_)(pct|percent|percentage|rate|ratio|share)($|_)", re.IGNORECASE)
+
+
+def follow_scale(
+    rule: DraftedRule, profile: TableProfile | None, meanings: dict[str, dict[str, Any]]
+) -> str | None:
+    """A share is written as 0.93 in one table and as 93 in another, and a model guesses which. The values decide:
+    corrects the rule, and returns why it changed."""
+    p = profile.column(rule.column) if profile and rule.type == "range" and rule.column else None
+    if p is None or _num(rule.params.get("min")) not in (None, 0.0):
+        return None
+    kind = str((meanings.get(p.column_name.lower()) or {}).get("semantic_type") or "")
+    top, whole = _num(rule.params.get("max")), whole_of(p)
+    if whole is None or top not in (1.0, 100.0) or top == whole:
+        return None
+    if kind != "percentage" and not _SHARE_NAME.search(p.column_name):
+        return None
+    rule.params = {**rule.params, "max": whole}
+    rule.rationale = f"Every value today is between 0 and {whole}, so here {whole} stands for the whole."
+    return f"its values run from 0 to {whole}, not to {top:g}"
 
 
 def todays_extremes(
@@ -556,6 +581,7 @@ def draft_table(
                     stats.invalid += 1
                     stats.errors.append(f"{asset.asset_id}: dropped AI rule {r.id}: {err}")
                     continue
+                follow_scale(r, profile, meanings)
                 if why := todays_extremes(r, profile, meanings) or points_elsewhere(r, keys):
                     stats.dropped += 1
                     log.info("%s: dropped AI rule %s: %s", asset.asset_id, r.id, why)
@@ -653,7 +679,9 @@ def take_back(
     for r in waiting:
         rule = DraftedRule(**spec_from_row(r).model_dump(), rationale="", confidence=0.0)
         before = dict(rule.params)
-        why = todays_extremes(rule, profile, meanings) if r["origin"] == "ai" else None
+        why = None
+        if r["origin"] == "ai":
+            why = follow_scale(rule, profile, meanings) or todays_extremes(rule, profile, meanings)
         if why is None and rule.params != before:
             why = "one of its bounds only repeats the smallest or largest value today"
         if why is None and _valid(rule, schema, g):
@@ -722,6 +750,14 @@ def _own_words(said: str, words: str, schema: TableSchema) -> str:
     return re.sub(r"(['\"`])([\w .]+)\1", keep, said)
 
 
+class AlreadyThere(ValueError):
+    """The rule somebody asked for exists. ``rule_id`` leads to it."""
+
+    def __init__(self, rule_id: str, said: str) -> None:
+        super().__init__(f"This table already has that rule: {said}")
+        self.rule_id = rule_id
+
+
 def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dict[str, Any]:
     """A person says what must be true; the model writes one rule, it is test-run on today's data, then it
     waits for review like any other (D-178). A rule that can't run goes back to the model."""
@@ -731,7 +767,8 @@ def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dic
     asset, schemas = AssetRef.parse(asset_id), SchemaCache(g)
     schema = schemas.get(asset_id) or g.collector.describe(asset)
     current = g.store.select("gaia_dq_rules", {"asset_id": asset_id, "is_current": True})
-    known = manual_drafts([spec_from_row(r) for r in current if r["status"] != "rejected"], "manual", "")
+    there = [r for r in current if r["status"] != "rejected"]
+    known = manual_drafts([spec_from_row(r) for r in there], "manual", "")
     ctx = model_context(g, asset, schemas, current_meanings(g, asset_id), known)
     taken = {str(r["rule_id"]) for r in current}
     tried: list[dict[str, str]] = []
@@ -744,9 +781,9 @@ def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dic
             raise ValueError(f"Gaia couldn't turn that into a rule. {said}")
         err = _valid(rule, schema, g)
         if err is None:
-            for d in known:
+            for r, d in zip(there, known, strict=True):
                 if signature(d.rule) == signature(rule):
-                    raise ValueError(f"This table already has that rule: {d.rule.description or d.rule.id}")
+                    raise AlreadyThere(str(r["rule_id"]), rule_said(r))
             rule.id = base = slug(rule.id) if rule.id and rule.id != "x" else default_rule_slug(rule)
             n = 1
             while rule_id_for(asset_id, rule.id) in taken:

@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from gaia.domain.rule_words import share
 from gaia.services.mapping.copies import is_copies
 from gaia.services.review import asks_if_personal
 
@@ -58,14 +59,20 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
     if tried:
         why = "Gaia couldn't try this rule on today's data, so it can't say how many rows break it."
     elif bad and whole:
-        why = "Today's data breaks it. Approve it if the data is late or incomplete, and reject it if this is normal."
+        why = "Today's data breaks it. " + str(
+            r.get("advice")
+            or "Approve it if the data is late or incomplete, and reject it if this is normal."
+        )
     elif bad:
-        why = (
-            f"{bad:,} of {seen:,} rows break it today. Approve it if those rows are wrong, and reject it if they "
-            "are fine."
+        why = f"{bad:,} of {seen:,} rows ({share(bad, seen)}) break it today. " + str(
+            r.get("advice") or "Approve it if those rows are wrong, and reject it if they are fine."
         )
     elif not seen:
-        why = "Gaia hasn't tried this rule on your data yet."
+        why = (
+            "Gaia hasn't tried this rule on your data yet."
+            if r.get("dryrun_fail_rate") is None
+            else "The table has no rows yet, so nothing breaks it today."
+        )
     else:
         why = "Today's data follows it. If you approve it, Gaia flags the table when that stops being true."
     return Ask(

@@ -118,11 +118,16 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and row.get("assigned_role") == Role.ENGINEER.value
         and float(row.get("confidence") or 0) >= min_confidence
         and not asks_if_personal(item_type, row)
-        and not (item_type == "dq_rule" and could_not_run(row))
+        and not (item_type == "dq_rule" and (could_not_run(row) or rows_break_it(row)))
         and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-254)
         # the review queue's own rows don't carry a key's columns; approving checks them again either way
         and not (item_type == "table_key" and row.get("columns_json") and keys.approval_problem(row))
     )
+
+
+def rows_break_it(row: Row) -> bool:
+    """A quality rule that rows break today: somebody looks at the rows before it counts."""
+    return int(row.get("dryrun_rows_failed") or 0) > 0
 
 
 def could_not_run(row: Row) -> bool:
@@ -381,6 +386,17 @@ class ReviewService:
             )
         return {**edits, **out}
 
+    def labelled(self, row: Row) -> Row:
+        """A rule with the approved name of its column, for the sentence Gaia writes about it."""
+        col = str(row.get("column_name") or "")
+        if not col or row.get("column_label"):
+            return row
+        named = self.store.select("gaia_column_meanings", {"asset_id": row["asset_id"], "is_current": True})
+        for c in named:
+            if str(c["column_name"]).lower() == col.lower() and c["status"] in ("approved", "published"):
+                return {**row, "column_label": c.get("business_name")}
+        return row
+
     def _can_run(self, row: Row, new: Row) -> None:
         """Raise when this quality rule can't run on its table. One whose check changed, or whose last try failed,
         is run on today's data first."""
@@ -578,7 +594,9 @@ class ReviewService:
             new = {k: v for k, v in row.items()}
             new.update(edits)
             if item_type == "dq_rule":
-                new["description"] = rule_words.after_edit(row, new)
+                new["description"] = rule_words.after_edit(
+                    self.labelled(row), self.labelled(new), kept="description" in edits
+                )
             if asked:
                 new.update(_personal_answered(row, edits, actor))
             new.update(stamp)
@@ -857,6 +875,7 @@ class ReviewService:
         bad = set(edits) - set(t.editable)
         if bad:
             raise ValueError(f"These fields can't be changed: {', '.join(sorted(bad))}.")
+        kept = "description" in edits
         edits = {k: v for k, v in edits.items() if v != row.get(k)}
         if not edits:
             raise ValueError("Nothing changed.")
@@ -865,7 +884,8 @@ class ReviewService:
             raise ValueError(problem)
         if item_type == "dq_rule":
             self._can_run(row, {**row, **edits})
-            edits = {**edits, "description": rule_words.after_edit(row, {**row, **edits})}
+            new = self.labelled({**row, **edits})
+            edits = {**edits, "description": rule_words.after_edit(self.labelled(row), new, kept=kept)}
         if item_type == "map_join":
             from gaia.services.mapping.joins import approval_problem as join_problem
             from gaia.services.mapping.joins import typed_edits
@@ -1534,6 +1554,9 @@ class ReviewService:
             return False
         if item_type == "dq_rule" and could_not_run(row):
             res.skipped[iid] = "Gaia couldn't try this rule on the data"
+            return False
+        if item_type == "dq_rule" and rows_break_it(row):
+            res.skipped[iid] = "rows break it today, so someone looks at them first"
             return False
         if item_type == "dq_rule":
             try:

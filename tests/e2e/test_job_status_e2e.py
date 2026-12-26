@@ -115,4 +115,10 @@ def test_the_quality_page_turns_its_own_button_off(g) -> None:
     app.runtime.active = [_run("gaia-dq-draft", "running")]
     at = _page("Quality")
     said = " ".join(x.value for x in at.markdown)
+    # the platform has the run, and Gaia's own work in it hasn't begun
+    assert "waiting for a free place" in said and "You can leave this page" in said
+    own = {"run_id": "r901", "job": "gaia-dq-draft", "status": "running", "started_at": datetime.now(UTC)}
+    app.store.insert("gaia_runs", [own | {"platform_run_id": "901"}])
+    at = _page("Quality")
+    said = " ".join(x.value for x in at.markdown)
     assert "already running" in said and "You can leave this page" in said

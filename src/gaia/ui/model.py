@@ -44,7 +44,7 @@ from gaia.domain.scrub import (
     redact_code_literals,
     scrub_error,
 )
-from gaia.domain.sensitivity import Verdict
+from gaia.domain.sensitivity import NOT_SENSITIVE, Verdict
 from gaia.services import access, access_log, items, job_state, leftout, module_setup, snapshot
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
@@ -787,6 +787,16 @@ def _auditor_safe(obj: Any, key: str = "") -> Any:
     return obj
 
 
+HOW_MANY = "n"  # in the rows of a "no two rows alike" rule: how many have that value
+ONE_COLUMN_RULES = (
+    "accepted_values",
+    "pattern",
+    "max_length",
+    "range",
+    "not_null",
+    "not_future",
+    "referential",
+)
 HISTORY_COLS = ("version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note")
 CODE_WITHHELD = (
     "Code values are hidden: the quoted values in it need the data_viewer, engineer, owner or admin role."
@@ -1122,6 +1132,11 @@ READ_ACTIONS = frozenset(
         "kpi_fit",
         "kpi_value",
         "rule_table_for",
+        "failing_rows",
+        "rule_advice",
+        "owner_note",
+        "unchecked_rules",
+        "newest_results",
         "last_run",
         "last_finished",
         "failing_rules",
@@ -2150,7 +2165,9 @@ class AppModel:
 
     def next_waiting(self, item_type: str, item_id: str) -> tuple[str, str] | None:
         """The next item of this type waiting for this person, to move on to after a decision."""
-        rows = [r for r in self.waiting([item_type], mine=not self.can_bulk()) if r["item_id"] != item_id]
+        rows = self.waiting([item_type], mine=not self.can_bulk())
+        at = next((i for i, r in enumerate(rows) if r["item_id"] == item_id), -1)
+        rows = [*rows[at + 1 :], *rows[: max(at, 0)]]  # the one after this one, and round again at the end
         if self.can_bulk():  # the sure ones wait together behind approve-all; open one that needs a look
             thr = self.g.cfg.review.bulk_approve_min_confidence
             rows = [r for r in rows if not approvable_together(item_type, r, thr)] or rows
@@ -2284,6 +2301,8 @@ class AppModel:
             detail["second_opinion"] = second_opinion.verdict_for(self.g.store, row)
         elif item_type == "dq_correction":
             detail["preview"] = _loads(row.get("preview_json"), []) or []
+            if row["status"] in items.WAITING and row.get("column_name") and not self.read_only():
+                detail["rows"] = self._rows_it_changes(row)
         elif item_type == "dq_rule":
             detail["dry_run"] = {
                 "rows_checked": row.get("dryrun_rows_checked"),
@@ -2299,6 +2318,8 @@ class AppModel:
                     "",
                 ),
             }
+            if row["status"] in items.WAITING and not self.read_only():
+                detail["dry_run"] |= self._rows_to_find(row, detail["dry_run"]["samples"])
             last = self.table_results(str(row["asset_id"])).get(item_id)
             if last:
                 got = _loads(last.get("samples_json"), []) or []
@@ -2307,9 +2328,13 @@ class AppModel:
                     "rows_failed": last.get("rows_failed"),
                     "passed": bool(last.get("passed")),
                     "when": last.get("evaluated_at"),
+                    "earlier": int(last.get("rule_version") or 0) != int(row["version"]),
                     "error": got.get("error") if isinstance(got, dict) else None,
                     "samples": got if isinstance(got, list) else [],
                 }
+                if not last.get("passed") and not detail["latest"]["earlier"] and not self.read_only():
+                    now = self._rows_to_find(row, detail["latest"]["samples"])
+                    detail["latest"]["samples"] = now.get("samples") or detail["latest"]["samples"]
         elif item_type == "map_filter" and is_copies(row):
             detail["editable"] = []  # there is no condition to change: the copies count, or they don't
         elif item_type == "mapping":
@@ -2400,10 +2425,180 @@ class AppModel:
             k: v for k, v in detail["row"].items() if k not in _RAW_VALUE_COLS or k in t.editable
         }
         detail["history"] = [{k: h.get(k) for k in HISTORY_COLS} for h in hist]
+        detail["changes"] = self._what_changed(item_type, hist, detail)
         detail["provenance"] = self._provenance(item_type, item_id, row.get("version"))
         if self.read_only():
             detail = _auditor_safe(detail)
         return detail
+
+    def _what_changed(self, item_type: str, hist: list[Row], detail: dict[str, Any]) -> dict[int, list[Row]]:
+        """Version -> what is different from the one before it: the field, and its value then and now where this
+        person may see both."""
+        from gaia.domain.redact import _is_code
+
+        may = not self.read_only() and self.can_view_values(detail.get("asset"))
+        hidden = set(detail.get("locked_fields") or []) | ({"params_json"} if not may else set())
+        out: dict[int, list[Row]] = {}
+        old = sorted(hist, key=lambda r: int(r.get("version") or 0))
+        for was, now in itertools.pairwise(old):
+            found: list[Row] = []
+            for f in ITEM_TYPES[item_type].editable:
+                a, b = (
+                    json.dumps(_loads(x.get(f), None), sort_keys=True) if f.endswith("_json") else x.get(f)
+                    for x in (was, now)
+                )
+                if (a or "") == (b or ""):
+                    continue
+                # code, and what may name values, is only said to have changed
+                show = (
+                    may
+                    and f not in hidden
+                    and (item_type == "dq_rule" or not (f.endswith("_json") or _is_code(f)))
+                )
+                found.append({"field": f, **({"was": a, "now": b} if show else {})})
+            out[int(now["version"])] = found
+        return out
+
+    # -- The rows behind a rule, so that a person finds them ----------------------------------------
+    def _kept_a_while(self, key: tuple[Any, ...], make: Callable[[], Any], seconds: float = 600) -> Any:
+        """A read of the company's tables that a page needs on every click, made once. What is kept is masked as
+        stored rows are, and guarded again for whoever looks."""
+        kept: Any = self.g.extras.setdefault("rule_rows", {})
+        at, v = kept.get(key, (0.0, None))
+        if not at or time.monotonic() - at > seconds:
+            v = make()
+            if len(kept) > 300:
+                kept.clear()
+            kept[key] = (time.monotonic(), v)
+        return json.loads(json.dumps(v, default=str))  # the page changes what it is given
+
+    def _rows_to_find(self, row: Row, samples: list[Row]) -> Row:
+        """Rows kept by an earlier version of Gaia hold only the wrong value, five times the same, and lead nobody
+        to a row. The rule is tried again then, which shows each row's key or other columns beside it."""
+        from gaia.services.quality.can_run import RuleCantRun, try_rule
+
+        own = {str(row.get("column_name") or "").lower()}
+        sens, aid = Sensitivity(self.g, describe=False), str(row["asset_id"])
+        beside = {
+            k
+            for k in {str(k).lower() for r in samples for k in r} - own
+            if not (self.g.cfg.privacy.mask_pii and self._display_verdict(sens, aid, k).sensitive)
+        }
+        if not samples or beside or row.get("rule_type") not in ONE_COLUMN_RULES:
+            return {}
+
+        def again() -> Row:
+            try:
+                res = try_rule(self.g, row)
+            except (RuleCantRun, ValueError):
+                return {}
+            return {
+                "rows_checked": res.rows_checked,
+                "rows_failed": res.rows_failed,
+                "fail_rate": res.fail_rate,
+                "samples": res.samples,
+                "when": items.now(),
+            }
+
+        if not self.can_view_values(str(row["asset_id"])):
+            return {}
+        return cast(Row, self._kept_a_while(("rows", row["rule_id"], row["version"]), again))
+
+    def _rows_it_changes(self, row: Row) -> list[Row]:
+        from gaia.services.quality import correct
+
+        def read() -> list[Row]:
+            try:
+                return correct.rows_of(self.g, row)
+            except Exception as e:  # the values and their counts are shown either way
+                log.info("no rows for %s: %s", row["correction_id"], scrub_error(e, 200))
+                return []
+
+        if not self.can_view_values(str(row["asset_id"])):
+            return []
+        return cast(list[Row], self._kept_a_while(("fix", row["correction_id"], row["version"]), read))
+
+    def failing_rows(self, rule_id: str) -> dict[str, Any]:
+        """The rows that broke a waiting rule when it was tried: ``samples`` as this person may see them, ``hidden``
+        with why a column is hidden, and how many rows there are."""
+        row = self.review.get("dq_rule", rule_id)
+        samples = [] if self.read_only() else _loads(row.get("dryrun_samples_json"), []) or []
+        got = {
+            "rows_checked": row.get("dryrun_rows_checked"),
+            "rows_failed": row.get("dryrun_rows_failed"),
+            "samples": samples,
+            **self._rows_to_find(row, samples),
+        }
+        return self._shown_rows(rule_id, row, got)
+
+    def _shown_rows(self, rule_id: str, row: Row, got: dict[str, Any]) -> dict[str, Any]:
+        """``got`` with its rows hidden or left out as on the rule's own page, and logged like there."""
+        d: dict[str, Any] = {"row": row, "asset": row["asset_id"], "dry_run": got}
+        self._guard_values("dq_rule", rule_id, d)
+        return {**d["dry_run"], "withheld": d.get("values_withheld") or ""}
+
+    def rule_advice(self, rule_id: str) -> dict[str, Any] | None:
+        """What Gaia recommends for a waiting rule that rows break: approve it, change it or reject it, and why."""
+        from gaia.services.quality import fix
+        from gaia.services.quality.advice import recommend
+        from gaia.services.quality.executor import RuleResult
+        from gaia.services.quality.rules import spec_from_row
+
+        row = self.review.get("dq_rule", rule_id)
+        bad, seen = int(row.get("dryrun_rows_failed") or 0), int(row.get("dryrun_rows_checked") or 0)
+        if not bad or row["status"] not in items.WAITING:
+            return None
+
+        def better() -> Row | None:
+            try:
+                spec, asset = spec_from_row(row), AssetRef.parse(str(row["asset_id"]))
+                res = RuleResult(
+                    rule_id, int(row["version"]), spec, seen, bad, bad / max(seen, 1), passed=False
+                )
+                got = fix.suggest(self.g, asset, self.g.collector.describe(asset), res)
+            except Exception as e:  # it still has the counts to go by
+                log.info("no better rule for %s: %s", rule_id, scrub_error(e, 200))
+                return None
+            return {"summary": got[0].summary, "edits": got[0].edits} if got else None
+
+        # the change can name values of the table
+        may = not self.read_only() and self.can_view_values(str(row["asset_id"]))
+        f = self._kept_a_while(("advice", rule_id, row["version"]), better) if may else None
+        a = recommend(
+            row,
+            fix.Fix(fix.CORRECT, f["summary"], f["edits"]) if f else None,
+            max_rate=self.g.cfg.quality.max_dryrun_fail_rate,
+        )
+        return {"verdict": a.verdict, "says": a.says, "edits": a.edits} if a else None
+
+    def owner_note(self, rule_id: str) -> str:
+        """The message for whoever can fix the data, with some of the failing rows in it."""
+        from gaia.services.quality import origin
+
+        c = self.dq_corrections([rule_id]).get(rule_id) or {}
+        if not c.get("note"):
+            return ""
+        last = self.item("dq_rule", rule_id).get("latest") or {}
+        hidden = {str(k).lower() for k in last.get("hidden") or {}}
+        rows = [
+            {k: "hidden" if str(k).lower() in hidden else v for k, v in r.items()}
+            for r in last.get("samples") or []
+        ]
+        rows = [r for r in rows if any(v != "hidden" for v in r.values())]
+        return origin.with_rows(str(c["note"]), rows, int(last.get("rows_failed") or 0))
+
+    def unchecked_rules(self) -> dict[str, int]:
+        """Table -> how many approved rules have no result yet, for the rules as they are now."""
+        done = {str(r["rule_id"]) for r in self.newest_results()}
+        known = {a.lower() for a in self.assets()}
+        on = self.g.store.select("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]})
+        return dict(
+            Counter(
+                str(r["asset_id"])
+                for r in on
+                if str(r["rule_id"]) not in done and str(r["asset_id"]).lower() in known
+            )
+        )
 
     def _kpi_today(self, row: Row) -> str:
         """What the formula gives on today's data, in words."""
@@ -2496,6 +2691,34 @@ class AppModel:
                     clear("preview"),
                 )
             )
+        if item_type == "dq_correction" and detail.get("rows"):
+            mine = str(row["column_name"])
+            cols = list(detail["rows"][0])
+            verdicts = {
+                c.lower(): self._display_verdict(sens, asset, mine if c == "Becomes" else c) for c in cols
+            }
+            detail["rows"] = mask_rows(detail["rows"], verdicts, privacy)
+            detail["rows_hidden"] = {
+                c: "unchecked" if v.unchecked or v.reasons == ("unknown",) else "personal"
+                for c in cols
+                if on and (v := verdicts[c.lower()]).sensitive
+            }
+            views.append(
+                _ValueView(
+                    "dq_correction_values",
+                    asset,
+                    [
+                        Shown(
+                            c,
+                            masked=verdicts[c.lower()].sensitive and on,
+                            sensitive=verdicts[c.lower()].sensitive,
+                        )
+                        for c in cols
+                    ],
+                    len(detail["rows"]),
+                    clear("rows"),
+                )
+            )
         if item_type == "dq_rule":
             for which in ("dry_run", "latest"):
                 dr = detail.get(which) or {}
@@ -2503,12 +2726,21 @@ class AppModel:
                     continue
                 cols = sorted({str(k) for r in dr["samples"] for k in r})
                 verdicts = {c.lower(): self._display_verdict(sens, asset, c) for c in cols}
+                if row.get("rule_type") in ("unique", "unique_combination"):
+                    verdicts[HOW_MANY] = (
+                        NOT_SENSITIVE  # how many rows have the value, not a column of the table
+                    )
                 dr["samples"] = mask_rows(dr["samples"], verdicts, privacy)
                 # kept masked when the check ran, whatever is in force now (D-262)
                 kept = not masking_window.was_off(
                     self.g.store, dr.get("when") or row.get("proposed_at") or row.get("updated_at")
                 )
                 dr["masked"] = on or kept
+                dr["hidden"] = {
+                    c: "unchecked" if v.unchecked or v.reasons == ("unknown",) else "personal"
+                    for c in cols
+                    if dr["masked"] and (v := verdicts[c.lower()]).sensitive
+                }
                 views.append(
                     _ValueView(
                         "dq_failing_rows",
@@ -3042,12 +3274,14 @@ class AppModel:
             res = try_rule(self.g, {**row, **(self._unlocked("dq_rule", rule_id, edits) or {})})
         except (RuleCantRun, ValueError) as e:  # a half typed value: say so, and leave the page usable
             return {**none, "error": str(e)}
-        return {
+        got = {
             "fail_rate": res.fail_rate,
             "rows_failed": res.rows_failed,
             "rows_checked": res.rows_checked,
-            "samples": res.samples,
+            "samples": [] if self.read_only() else res.samples,
+            "when": items.now(),
         }
+        return self._shown_rows(rule_id, row, got)
 
     def _new_numbers(self, rule_id: str, res: Any) -> str:
         """Keep what the approval's own run found: the numbers beside a changed rule were about the rule before
@@ -3073,8 +3307,11 @@ class AppModel:
             action="test_run",
         )
         if res.rows_checked <= 1:
-            return f"Gaia tried the rule: the table {'fails' if res.rows_failed else 'passes'} it today."
-        return f"Gaia tried the rule: {res.rows_failed:,} of {res.rows_checked:,} rows fail it today."
+            return (
+                f"The rule is approved. Gaia tried it: the table {'fails' if res.rows_failed else 'passes'} it "
+                "today."
+            )
+        return f"The rule is approved. Gaia tried it: {res.rows_failed:,} of {res.rows_checked:,} rows fail it today."
 
     def failing_query(self, rule_id: str) -> str:
         """The query for every row that fails a rule, for someone to run with their own access."""
@@ -4281,6 +4518,7 @@ class AppModel:
                 str((o or mine[0])["asset_id"])
             )
             why_not = (o or {}).get("no_draft_reason") or ""
+            guess = (rules.get(rid) or {}).get("rule_type") == "column_comparison"
             failed, left = failed_now.get(rid), None
             used = [c for c in mine if c["status"] in correct.APPROVED and not c.get("publish_error")]
             if used and failed is not None:
@@ -4324,7 +4562,14 @@ class AppModel:
                 "guess": rule.get("rule_type") == "column_comparison"
                 and why_not != correct._CANT["column_comparison"],
                 "left": left,
-                "note": origin.note(o, said, values) if o else "",
+                "note": origin.note(
+                    o,
+                    said,
+                    values,
+                    advice=why_not if guess and why_not != correct._CANT["column_comparison"] else "",
+                )
+                if o
+                else "",
                 "corrected": home["target_object"] if home else None,
                 "may_write": not self.read_only()
                 and correct.by_hand(rule)
@@ -4593,7 +4838,7 @@ class AppModel:
         """A rule written by hand: test-run on today's data, then reviewed like any other."""
         import yaml
 
-        from gaia.services.quality.rules import slug
+        from gaia.services.quality.rules import rule_id_for, slug
 
         # the settings are part of the name: a second condition on the same table is a rule of its own (D-229)
         told = hashlib.sha256(json.dumps([rule_type, column, params], sort_keys=True).encode()).hexdigest()[
@@ -4612,6 +4857,7 @@ class AppModel:
         out["errors"] = [
             str(x).removeprefix(f"{name}: ") for x in out["errors"]
         ]  # one rule: no need to name it
+        out["rule_id"] = rule_id_for(asset, name)
         return out
 
     def draft_rule(self, asset: str, words: str) -> Row:
@@ -5599,28 +5845,28 @@ class AppModel:
         near = [a for a in has if best and len(has[a]) >= max(1, len(has[best]) - 1)]
         return {"tables": [{"asset": a, "has": spoken(has[a])} for a in near[:4]], "missing": missing}
 
-    def rule_table_for(self, text: str) -> str | None:
-        return self._table_said(text, self.assets())
+    def rule_table_for(self, text: str) -> dict[str, Any]:
+        """The table a sentence about a rule is about (None when it isn't clear), and why in words."""
+        from gaia.services.made_tables import made_tables
+        from gaia.services.quality.which_table import find
 
-    def _table_said(self, text: str, tables: list[str]) -> str | None:
-        """The table whose name and columns say most of what this person wrote. None when nothing stands out."""
-        from gaia.domain.unfamiliar import words as name_words_of
-
-        said = set(name_words_of(text))
-        score: dict[str, int] = {}
-        columns: dict[str, set[str]] = {}
-        for c in self.g.store.select("gaia_column_meanings", {"is_current": True}):
-            columns.setdefault(str(c["asset_id"]).lower(), set()).update(
-                name_words_of(f"{c['column_name']} {c.get('business_name') or ''}")
-            )
-        for a in tables:
-            score[a] = len(said & columns.get(a.lower(), set())) * 2 + len(
-                said & set(name_words_of(a.rsplit(".", 1)[-1]))
-            )
-        best = sorted(score.values(), reverse=True)[:2]
-        if not best or not best[0] or (len(best) > 1 and best[0] == best[1]):
-            return None
-        return max(score, key=lambda a: score[a])
+        made = made_tables(self.g)
+        meanings = self.g.store.select("gaia_column_meanings", {"is_current": True})
+        got = find(text, self.assets(), meanings, {*made.built, *made.own})
+        if got.table is None:
+            if got.others:
+                names = " and ".join(x.split(".", 1)[-1] for x in got.others[:2])
+                more = f" and {len(got.others) - 2} more" if len(got.others) > 2 else ""
+                return {
+                    "table": None,
+                    "why": f"Your sentence fits {names}{more} as well. Pick the one you mean.",
+                }
+            return {"table": None, "why": "No table has columns that your sentence names. Pick the table."}
+        has = " and ".join(
+            [", ".join(got.columns[:-1]), got.columns[-1]] if len(got.columns) > 1 else got.columns
+        )
+        why = f"it has {has}" if has else "its name is in your sentence"
+        return {"table": got.table, "why": f"Gaia picked this table because {why}."}
 
     def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
         """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178)."""

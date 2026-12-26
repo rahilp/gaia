@@ -27,6 +27,7 @@ from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef, ColumnSchema, TableSchema
 from gaia.domain.contracts import CrosswalkResponse, RuleSpec
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.rule_words import share as part
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -574,7 +575,8 @@ def _comparison(case: _Case) -> Found:
     if left is None or right is None or not n:
         return None, Unsure(_CANT["column_comparison"])
     share = n / max(case.res.rows_checked, 1)
-    holds = f"The rule holds in {1 - share:.1%} of the rows, so it looks right and the rows look wrong."
+    good = part(case.res.rows_checked - n, case.res.rows_checked)
+    holds = f"The rule holds in {good} of the rows, so it looks right and the rows look wrong."
     many = (
         f"{share:.0%} of the rows break this rule, too many to be mistakes, so the rule itself is probably wrong. "
         "Look at some rows, then change or retire the rule."
@@ -605,6 +607,8 @@ def _comparison(case: _Case) -> Found:
         )
     if share >= MANY_WRONG:
         return None, Unsure(many)
+    if times := _times(case, left, right, op, f):
+        return None, Unsure(f"{times} {holds}")
     for col, other, mine, theirs in ((left, right, off_a, off_b), (right, left, off_b, off_a)):
         if mine >= 0.5 * f and mine >= 2 * theirs:
             return None, Unsure(
@@ -625,6 +629,33 @@ def _comparison(case: _Case) -> Found:
             else f"Each value is a usual one, so nothing singles out one column. Check {first.name} first, because the "
             f"rule is about {first.name}."
         )
+    )
+
+
+SAME_TIMES = 0.6  # of the failing rows: that many with one and the same factor is a calculation, not mistakes
+
+
+def _times(case: _Case, left: ColumnSchema, right: ColumnSchema, op: str, failing: int) -> str:
+    """The bigger of two amounts that is always the same number of times the other: whatever works it out does that,
+    and the two aren't swapped. "" when there is no such factor."""
+    if failing < 3 or not all(c.data_type.lower().startswith(NUMERIC) for c in (left, right)):
+        return ""
+    a, b = (f"CAST({_q(c.name)} AS DOUBLE)" for c in (left, right))
+    big, small, x, y = (left, right, a, b) if op in ("<", "<=") else (right, left, b, a)
+    rows = case.g.engine.sql(
+        f"SELECT ROUND({x} / {y}, 3) AS k, COUNT(*) AS n FROM {case.source} "
+        f"WHERE NOT ({_q(left.name)} {op} {_q(right.name)}) AND {y} <> 0 GROUP BY 1 ORDER BY n DESC, k LIMIT 1"
+    )
+    if not rows or rows[0]["k"] is None or int(rows[0]["n"]) < SAME_TIMES * failing:
+        return ""
+    k = float(rows[0]["k"])
+    if k <= 1:
+        return ""
+    hidden = any(case.sens.verdict(case.asset.asset_id, c).sensitive for c in (left, right))
+    how = "the same number of" if hidden else f"{k:g}"
+    return (
+        f"{big.name} is {how} times {small.name} in {_all(int(rows[0]['n']), failing)}, so it is worked out wrong "
+        f"where it is loaded. Look at that calculation first."
     )
 
 
@@ -690,6 +721,22 @@ def copies_dropped(g: Gaia, row: Row) -> str:
         f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY {cols} ORDER BY {keys[0]}) AS _gaia_rn "
         f"FROM {source}) WHERE _gaia_rn > 1 AND {there}"
     )
+
+
+def rows_of(g: Gaia, row: Row) -> list[dict[str, Any]]:
+    """Some of the rows a waiting correction changes, as the table's other corrections leave them. Empty for one that
+    takes whole rows out."""
+    from gaia.services.quality.executor import rows_changed
+
+    fix = from_row(row)
+    if not fix.column:
+        return []
+    asset = AssetRef.parse(str(row["asset_id"]))
+    schema = g.collector.describe(asset)
+    good, _ = usable(schema, active(g, asset.asset_id))
+    done = [from_row(r) for r in good if r["correction_id"] != row["correction_id"]]
+    inner, expr = layer(schema, corrected_from(schema, g.engine.table_name(asset), done), fix)
+    return rows_changed(g, schema, asset, inner, fix.column, expr)
 
 
 @dataclass
