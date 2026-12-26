@@ -452,7 +452,14 @@ def _warnings(g: Gaia, c: Control, st: TableState) -> list[str]:
             + (": until then an update can take the mask off." if applying else " to finish this.")
         )
     if c.kind == "mask" and applying:
-        if str(c.column_name).lower() in _join_columns(g, c.asset_id):
+        col = str(c.column_name).lower()
+        if col not in _join_columns(g, c.asset_id, sure=True) and col in _join_columns(g, c.asset_id):
+            # an identifier no key says it joins on, such as a license number
+            if c.params["strategy"] != "hash":
+                warn.append(
+                    "This column tells records apart. People who see it masked can't look one up by it."
+                )
+        elif col in _join_columns(g, c.asset_id):
             warn.append(
                 "This column joins tables. People who see it masked can only join it to columns masked the same way."
                 if c.params["strategy"] == "hash"
@@ -478,14 +485,15 @@ def _says_birth(g: Gaia, c: Control) -> bool:
     return gov.category_of(reasons, name_category(col)) == "birth_date"
 
 
-def _join_columns(g: Gaia, asset_id: str) -> set[str]:
+def _join_columns(g: Gaia, asset_id: str, sure: bool = False) -> set[str]:
+    """Columns other tables join on. ``sure``: only keys, not every column that identifies something."""
     out: set[str] = set()
     try:
         out |= {c.lower() for c in g.collector.primary_key(AssetRef.parse(asset_id))}
     except Exception as e:
         log.debug("no primary key for %s: %s", asset_id, e)
     for r in g.store.select("gaia_column_meanings", {"asset_id": asset_id, "is_current": True}):
-        if r.get("semantic_type") in ("identifier", "foreign_key"):
+        if r.get("semantic_type") in (("foreign_key",) if sure else ("identifier", "foreign_key")):
             out.add(str(r["column_name"]).lower())
     return out
 
