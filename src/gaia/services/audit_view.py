@@ -691,6 +691,8 @@ def integrity(store: StateStore, g: Any = None, now: datetime | None = None) -> 
     tip = chain[-1] if chain else None
     out["seals"] = {
         "count": len(chain),
+        # the first one often covers nothing: no entry was old enough yet
+        "empty": sum(1 for s in chain if not int(s.get("row_count") or 0)),
         "seq": int(tip["seq"]) if tip else None,
         "to_at": _iso(tip.get("to_at")) if tip else None,
         "seal_hash": tip.get("seal_hash") if tip else None,

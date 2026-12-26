@@ -284,3 +284,12 @@ def test_a_row_filter_says_which_groups_it_does_not_recognise() -> None:
 )
 def test_an_example_looks_like_the_column(column, category, dtype, value) -> None:
     assert gov.sample_value(category, dtype, column) == value
+
+
+def test_a_code_is_shown_by_its_start() -> None:
+    whole = gov.masked_sample("hash", "SAMPLE-1234", "string")
+    assert len(whole) == 64
+    assert gov.short_sample("hash", "SAMPLE-1234", "string") == whole[:10] + "…"
+    assert gov.short_sample("last4", "SAMPLE-1234", "string") == "****1234"
+    shown = gov.who_sees(_mask(strategy="hash"), {"type": "string"})[1]["value"]
+    assert len(shown) == 11 and shown.endswith("…")

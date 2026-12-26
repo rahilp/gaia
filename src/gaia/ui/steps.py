@@ -40,6 +40,18 @@ def title(x: str) -> None:
     st.markdown(f'<div class="panel-title">{e(x)}</div>', unsafe_allow_html=True)
 
 
+def fill(key: str, value: str) -> None:
+    """Put Gaia's suggestion in a text box, and a newer one in its place. What a person typed there stays. An empty box
+    is filled again: someone who types on fast interrupts the page before the browser has the suggestion, and the
+    browser then sends the empty box back as if it had been emptied."""
+    ss = st.session_state
+    ours: list[str] = ss.setdefault(f"{key}_ours", [])
+    if not (now := ss.get(key)) or now in ours:
+        ss[key] = value
+        if value and value not in ours:
+            ss[f"{key}_ours"] = [*ours, value]
+
+
 def meta(x: str) -> None:
     st.markdown(f'<div class="gaia-meta">{x}</div>', unsafe_allow_html=True)
 

@@ -1289,6 +1289,18 @@ def _warned(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
     return out
 
 
+def _same_ending(said: list[str]) -> tuple[list[str], str]:
+    """What each row says without the last sentences that are in every one of them, and those sentences: they hide
+    what differs."""
+    parts = [re.split(r"(?<=\.) (?=[A-Z])", x) for x in said]
+    n = 0
+    while len(said) > 1 and all(len(p) > n + 1 for p in parts) and len({p[-1 - n] for p in parts}) == 1:
+        n += 1
+    if not n:
+        return said, ""
+    return [" ".join(p[:-n]) for p in parts], " ".join(parts[0][-n:])
+
+
 @st.dialog("Approve several changes", width="large")
 def _several(m: AppModel, key: str) -> None:
     rows = m.controls_to_approve()
@@ -1299,6 +1311,9 @@ def _several(m: AppModel, key: str) -> None:
         "Tick the ones to approve, or the box at the top for all of them. Nobody's data is changed or removed: "
         "this decides who sees the real values."
     )
+    says, same = _same_ending([str(r["summary"]) for r in rows])
+    if same:
+        st.markdown(f"For all of these: {ui._plain(same)}")
     picked = st.dataframe(
         pd.DataFrame(
             [
@@ -1306,9 +1321,9 @@ def _several(m: AppModel, key: str) -> None:
                     "Change": r["title"],
                     "Table": r["asset"],
                     "How sure": f"{int(r['sure'] * 100 + 1e-6)}%" if r["sure"] is not None else "Asked for",
-                    "Who sees what after this": r["summary"],
+                    "Who sees what after this": words,
                 }
-                for r in rows
+                for r, words in zip(rows, says, strict=True)
             ]
         ),
         hide_index=True,
@@ -1399,11 +1414,8 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
             ui._sees(row, c)
             impact = c["impact"]
             why = [re.sub(r" \([a-z_]+=[a-z_]+\)", "", str(x)) for x in d["evidence"] if x]
-            if by_person:
-                why = [str(row.get("rationale") or "")]
-            two = (
-                [_bullets("Why they asked" if by_person else "Why Gaia suggests it", why)] if any(why) else []
-            )
+            # a person's reason is in the box above already
+            two = [_bullets("Why Gaia suggests it", why)] if any(why) and not (by_person and ask) else []
             if impact.get("days") is not None:
                 two.append(_bullets(f"Who read it in the last {impact['days']} days", _readers(impact)))
             if two:
@@ -1524,7 +1536,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
             if need.button("Reject it", key=f"{key}_no_{cid}", needs=why, on_click=press) and ui._guard(
                 m.reject, "gov_control", cid, why
             ):
-                decided(f"Rejected: {title}.")
+                decided(m.where_rejected(cid, title))
         # the id is in every key: a press must never count for the change that took this one's place
         if st.button(
             "Approve and apply",
