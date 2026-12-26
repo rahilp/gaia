@@ -9,6 +9,7 @@ from typing import Any
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
+from gaia.domain.evidence import canonical_time
 from gaia.domain.matching import MatchPlan
 from gaia.domain.review import Actor
 from gaia.services import access, items
@@ -113,6 +114,19 @@ def pairs(g: Gaia, set_id: str, status: str | list[str] = OPEN) -> list[Row]:
         return not (r["status"] == OPEN and not r["score"]), -float(r["score"] or 0), str(r["pair_id"])
 
     return sorted(rows, key=order)
+
+
+def unclear(row: Row, kept: list[Row]) -> int:
+    """How many pairs nobody has settled, with the ones Gaia doesn't ask about yet. ``kept``: the pairs stored for this
+    set. Only the likeliest are stored to be answered, so those with the status ``OPEN`` are "to answer", and this is
+    what they were picked from."""
+    checks = json.loads(row.get("checks_json") or "{}")
+    since = canonical_time(checks.get("checked_at")) or ""
+    answered = sum(
+        r["status"] in DECIDED and r["kind"] == "ask" and (canonical_time(r.get("decided_at")) or "") > since
+        for r in kept
+    )
+    return max(int(checks.get("unclear") or 0) - answered, sum(r["status"] == OPEN for r in kept))
 
 
 def may_decide(review: ReviewService, actor: Actor, assets: list[str]) -> bool:

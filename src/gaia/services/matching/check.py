@@ -405,7 +405,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
             if n := set_aside[i]:
                 notes.append(
                     f"{n:,} pair{'' if n == 1 else 's'} with the same {says} differ{'s' if n == 1 else ''} in "
-                    f"everything else. Gaia keeps {'it' if n == 1 else 'them'} apart and asks a person."
+                    f"what says who they are. Gaia keeps {'it' if n == 1 else 'them'} apart and asks a person."
                 )
         rules.append(row)
     checks["rules"], checks["warnings"] = rules, warnings

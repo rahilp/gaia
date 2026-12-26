@@ -515,6 +515,33 @@ def test_other_pairs_are_read_only_when_someone_looks(g, page):
     assert "Which pairs" not in [x.label for x in page.segmented_control]
 
 
+def test_rules_that_were_turned_down_leave_nothing_to_answer(g, page):
+    """Seen live: "170 to answer" after the only rules were rejected."""
+    sid, m = page.session_state["match_set"], AppModel(g, ADMIN)
+    page.session_state[f"wizard_match_{sid}"] = 1
+    assert m.matches()["sets"][0]["open"] == 1
+    m.reject("match_set", sid, "an incident is no trip")
+    (s,) = m.matches()["sets"]
+    assert (s["open"], s["unclear"], s["off"]) == (0, 0, True)
+    page.run()
+    assert "nobody has to answer" in _says(page) and "Are these two records" not in _says(page)
+    assert "to answer</" not in _says(page) and "Same" not in [b.label for b in page.button]
+
+
+def test_taking_back_an_answer_says_what_the_pair_goes_back_to(g, page, monkeypatch):
+    from gaia.ui import matches
+
+    said: list[str] = []
+    monkeypatch.setattr(matches.st, "toast", lambda text, **_: said.append(text))
+    monkeypatch.setattr(matches, "_refresh", lambda: None)
+    sid, m = page.session_state["match_set"], AppModel(g, ADMIN)
+    pair = m.match_pairs(sid, "joined")[0]["pair_id"]
+    matches._answer(m, pair, "different")
+    matches._answer(m, pair, "open", again=True)
+    assert said[-1] == "The answer is taken back. The rules match these two again."
+    assert pair in {p["pair_id"] for p in m.match_pairs(sid, "joined")}
+
+
 def _doubt(g, sid: str, off: bool = False) -> None:
     """The draft as it is when nothing in the data confirms the rule on part numbers."""
     row = items.get_current(g.store, "match_set", sid)

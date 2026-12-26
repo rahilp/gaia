@@ -94,7 +94,7 @@ def test_the_top_and_the_rule_give_the_same_advice(monkeypatch) -> None:
     said = " ".join(x.value for x in at.markdown)
     assert matches.ASK_FIRST in said and "Approve the rules" not in said
     assert "Gaia recommends <b>Ask a person</b> for this rule" in said
-    assert "nothing else Gaia compares (customer name)" in said
+    assert "not on what says who they are (customer name)" in said
 
 
 def _list() -> None:
@@ -139,3 +139,17 @@ def test_the_open_pair_follows_the_page_a_jump_and_a_filter(monkeypatch) -> None
     at.selectbox[0].set_value("different").run()
     assert at.text[0].value == "open p1 of 20"
     assert "Different: customer number" in " ".join(x.value for x in at.markdown)
+
+
+def test_one_number_of_unclear_pairs_and_how_many_of_them_are_asked() -> None:
+    from gaia.services.matching import sets
+
+    row = {"checks_json": json.dumps({"unclear": 2316, "checked_at": "2026-01-02T00:00:00+00:00"})}
+    ask = {"kind": "ask", "decided_at": None}
+    kept: list[dict[str, Any]] = [{**ask, "status": "open"}] * 509
+    assert sets.unclear(row, kept) == 2316
+    later = {**ask, "status": "same", "decided_at": "2026-01-03T00:00:00+00:00"}
+    before = {**later, "decided_at": "2026-01-01T00:00:00+00:00"}  # the count knows this answer already
+    joined = {**later, "kind": "joined", "status": "different"}  # was never an unclear one
+    assert sets.unclear(row, [*kept, later, before, joined]) == 2315
+    assert sets.unclear({}, kept) == 509  # nothing counted yet
