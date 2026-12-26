@@ -2963,8 +2963,10 @@ class AppModel:
                 failed = pg.aside_by_check(self.g, t) if seen.total else {}
             except leftout.CantShow as e:
                 # its own words are about an approval, and nothing is approved here
-                why = str(
-                    e.__cause__ and scrub_error(e.__cause__, 200) or "You may not see values of these tables."
+                why = (
+                    scrub_error(e.__cause__, 200)
+                    if e.__cause__
+                    else "You may not see values of these tables."
                 )
                 seen, failed = leftout.Seen(f"Gaia can't show the rows in {t.fq_name}. {why}", 0, None), {}
             out.append(

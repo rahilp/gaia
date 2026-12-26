@@ -1291,8 +1291,8 @@ def _rows_aside(m: AppModel, pid: str, env: str) -> None:
     with st.spinner("Reading the rows\u2026"):
         try:
             got = m.rows_aside(pid, env)
-        except Exception as x:
-            st.error(ui._err(x))
+        except Exception as err:
+            st.error(ui._err(err))
             return
     got = [x for x in got if x["seen"].total or x["seen"].rows is None]
     if not got:
