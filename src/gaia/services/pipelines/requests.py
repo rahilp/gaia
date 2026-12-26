@@ -36,6 +36,7 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         deployed,
         dev_failed,
         no_place,
+        running_code,
         second_promoter,
     )
 
@@ -81,7 +82,7 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
     if kind == "full_refresh":
         if not params.get("datasets"):
             raise ValueError("Pick at least one table to refresh.")
-        _approved(g, pid)  # refused here, not later in the job
+        running_code(g, pid, str(params.get("env") or "dev"))  # refused here, not later in the job
     if kind in ("restore", "keep") and not p_drift(params):
         raise ValueError("Which change? (drift_id is missing)")
     if kind == "restore" and g.cfg.pipelines.deploy_mode() == "git" and str(params.get("env")) == "prod":

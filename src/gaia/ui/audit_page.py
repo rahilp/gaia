@@ -141,6 +141,7 @@ VERB = {
     "restore_after_reject": "Went back to the version before, after a rejected change:",
     "restore_after_drift": "Went back to the version before, after an outside change:",
     "back_to_review": "Sent back to review:",
+    "back_with_its_table": "Put back, with the decision it had,",
     "create": "Created",
     "define": "Wrote",
     "propose_formula": "Changed the formula of",

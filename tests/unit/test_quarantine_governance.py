@@ -34,7 +34,7 @@ def test_quarantine_table_has_retention_and_phi_marker() -> None:
     sql = render.quarantine(_dataset(), retention_days=14)
     assert "'delta.logRetentionDuration' = 'interval 14 days'" in sql
     assert "'delta.deletedFileRetentionDuration' = 'interval 14 days'" in sql
-    assert "'gaia.phi' = 'true'" in sql and "'gaia.quarantine_of' = 'member'" in sql
+    assert "'gaia.sensitive' = 'true'" in sql and "'gaia.quarantine_of' = 'member'" in sql
     assert sql.index("TBLPROPERTIES") < sql.index("AS SELECT")
 
 
@@ -84,7 +84,7 @@ def _g(store: Any) -> Any:
 def test_governance_sql_copies_source_pii_tags(store) -> None:
     sql = governance.governance_sql(_g(store), _spec())
     fq = "`gaia_demo`.`curated`.`member_quarantine`"
-    assert f"ALTER TABLE {fq} SET TAGS ('gaia_phi' = 'true', 'gaia_quarantine_of' = 'member');" in sql
+    assert f"ALTER TABLE {fq} SET TAGS ('gaia_sensitive' = 'true', 'gaia_quarantine_of' = 'member');" in sql
     assert (
         f"ALTER TABLE {fq} ALTER COLUMN `EMAIL_ADDR` SET TAGS ('gaia_pii' = 'likely', 'pii' = 'email');"
         in sql
@@ -154,7 +154,9 @@ def test_grant_script_section_8_restricts_quarantine_reads() -> None:
     assert "-- 8. Quarantine tables" in text
     assert "GRANT SELECT ON TABLE `gaia_demo`.`curated`.`member_quarantine` TO `dv-group`;" in text
     assert "Readers of gaia_demo.curated also read it." in text and "grants only add access" in text
-    assert "ALTER TABLE `gaia_demo`.`curated`.`member_quarantine` SET TAGS ('gaia_phi' = 'true');" in text
+    assert (
+        "ALTER TABLE `gaia_demo`.`curated`.`member_quarantine` SET TAGS ('gaia_sensitive' = 'true');" in text
+    )
     placeholder = grant_script(_cfg(), "gaia-sp", quarantine=[t])
     assert (
         "`<data viewer group>`" in placeholder

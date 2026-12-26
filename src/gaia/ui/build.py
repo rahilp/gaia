@@ -12,6 +12,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.domain.pipelines import area_name
 from gaia.services.mapping.checkwords import NAMES as CHECK_NAMES
 from gaia.services.mapping.checkwords import why as why_failed
 from gaia.services.semantics.brief import version_name, without_ids
@@ -104,8 +105,21 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
         with more.popover("Archive"):
             text(
                 "Its waiting proposals are turned down (you can reopen them) and jobs skip it. Tables Gaia "
-                "already created stay, and a live pipeline that fills one goes on loading it."
+                "already created stay."
             )
+            if (pipe := m.loads_until_released(str(pid))) is not None:
+                live = "prod" in loads(pipe.get("deployed_json"), {})
+                text(
+                    f"<b>The pipeline {e(area_name(pipe))} loads this project's table.</b> The next time Gaia drafts "
+                    "pipelines, which can also start by itself, the new version leaves the table out. "
+                    + (
+                        "Until you release that version, production goes on loading it. After that the table stays "
+                        "and gets no new rows. "
+                        if live
+                        else ""
+                    )
+                    + "To keep it in the pipeline, restore the project."
+                )
             if (
                 st.button("Archive this project", key="np_archive")
                 and ui._guard(m.set_project_archived, str(pid), True) is not None

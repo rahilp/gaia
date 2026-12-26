@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from gaia.domain.pipelines import ColumnDef, Dataset, PipelineSpec
+from gaia.domain.pipelines import ColumnDef, Dataset, Expectation, PipelineSpec
 from gaia.services.mapping import sqlchange
 
 # Wider types to the right; moving left within a family narrows the column.
@@ -89,13 +89,67 @@ def _formulas(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
     return list(dict.fromkeys(said))
 
 
-def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool = True) -> Change:
+OUT = {"quarantine": "kept aside", "drop": "left out", "fail": "a reason to stop the load"}
+
+
+def _tests(spec: PipelineSpec, name: str) -> dict[str, Expectation]:
+    """The checks on the rows of a table, by name. A table kept by its key is checked on the step before it."""
+    return {e.name: e for d in spec.datasets if d.name in (name, f"stg_{name}") for e in d.expectations}
+
+
+def _said(e: Expectation) -> str:
+    return f'"{(e.description or e.name.replace("_", " ").capitalize()).rstrip(". ")}"'
+
+
+def let_in(old: PipelineSpec, new: PipelineSpec, name: str) -> list[Expectation]:
+    """The checks that keep rows out of this table in the old version, and in the new one don't, or test another
+    thing. Rows that are kept aside today can come back into the table."""
+    now = _tests(new, name)
+    return [
+        e
+        for e in _tests(old, name).values()
+        if e.action in OUT and ((n := now.get(e.name)) is None or n.action not in OUT or n.expr != e.expr)
+    ]
+
+
+def _checks(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
+    """What the changed checks do to the rows of the table, for each one that keeps rows out before or after."""
+    was, now = _tests(old, name), _tests(new, name)
+    said = []
+    for e in let_in(old, new, name):
+        n = now.get(e.name)
+        if n is None:
+            said.append(
+                f"the check {_said(e)} is gone. Rows that fail it are {OUT[e.action]} today, and will load"
+            )
+        elif n.action not in OUT:
+            said.append(f"rows that fail {_said(n)} are {OUT[e.action]} today, and will load")
+        else:
+            said.append(f"{_said(n)} tests something else than before, so rows it keeps out today can load")
+    kept_out = {e.name for e in was.values() if e.action in OUT}
+    said += [
+        f"rows that fail {_said(n)} will be {OUT[n.action]}"
+        for n in now.values()
+        if n.action in OUT and n.name not in kept_out
+    ]
+    return said
+
+
+def classify(
+    old: PipelineSpec | None,
+    new: PipelineSpec,
+    *,
+    code_changed: bool = True,
+    why_gone: dict[str, str] | None = None,
+) -> Change:
+    """``why_gone``: table -> why it isn't built any more, where that is known."""
     if old is None:
         return Change("new", ["first version"])
     out = Change("compatible")
     was, now = _targets(old), _targets(new)
     for name in sorted(set(was) - set(now)):
-        out.breaking.append(f"{name} is no longer built (its table stays, but stops loading)")
+        why = f". {why_gone[name]}" if why_gone and name in why_gone else ""
+        out.breaking.append(f"{name} is no longer built (its table stays, but stops loading){why}")
     for name in sorted(set(now) - set(was)):
         out.reasons.append(f"new table {name}")
     for name in sorted(set(was) & set(now)):
@@ -133,8 +187,8 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
                     )
                 elif oc[c].comment != nc[c].comment:
                     out.reasons.append(f"{name}: the description of {oc[c].name} changed")
-        oe = {(e.name, e.expr, e.action) for e in o.expectations}
-        ne = {(e.name, e.expr, e.action) for e in n.expectations}
+        oe = {(e.name, e.expr, e.action) for e in _tests(old, name).values()}
+        ne = {(e.name, e.expr, e.action) for e in _tests(new, name).values()}
         if oe != ne:
             # by name: an edited check is one change, not one added and one removed
             put, gone = {x[0] for x in ne - oe}, {x[0] for x in oe - ne}
@@ -144,6 +198,7 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
                 if names
             ]
             out.reasons.append(f"{name}: {', '.join(parts)}")
+            out.reasons += [f"{name}: {x}" for x in _checks(old, new, name)]
         for c in sorted(set(n.masks) - set(o.masks)):
             out.reasons.append(f"{name}: {c} is masked, as approved in Governance")
         for c in sorted(set(o.masks) - set(n.masks)):

@@ -18,7 +18,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import cost
 from gaia.services.pipelines.checks import PIPE_PREFIX
-from gaia.services.pipelines.draft import load_spec
+from gaia.services.pipelines.draft import load_spec, running_spec
 from gaia.services.pipelines.release import TERMINAL, deployed
 
 INCIDENTS = "gaia_dq_incidents"  # Quality's table; without Quality, incidents go to the audit log only
@@ -51,6 +51,7 @@ def harvest(g: Gaia, pid: str, *, actor: str = "gaia:pipe-harvest") -> HarvestSt
         except Exception as err:  # event log not readable: "not measured", never zero (12.16)
             stats.errors.append(f"{env}: event log not readable ({str(err)[:160]})")
             continue
+        runs = running_spec(g, pid, env)  # a newer version that waits can have other tables
         by: dict[str, list[PipelineEvent]] = {}
         for e in events:
             if e.update_id:
@@ -75,7 +76,7 @@ def harvest(g: Gaia, pid: str, *, actor: str = "gaia:pipe-harvest") -> HarvestSt
             if not _is_run(evs) and not ref.platform_id.startswith("job:"):
                 continue  # nothing ran
             over = fine is not None and evs[0].timestamp < fine  # a later run went well: nothing to fix
-            _record(g, spec, ref, st, evs, stats, actor=actor, over=over)
+            _record(g, runs, ref, st, evs, stats, actor=actor, over=over)
     _cost_cap(g, spec, stats, actor=actor)
     return stats
 

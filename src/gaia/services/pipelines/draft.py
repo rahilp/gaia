@@ -775,11 +775,14 @@ def save(
         files[governance.FILE] = f"-- {header(spec, version)}\n{gov}"
     h = code_hash({k: v.split("\n", 1)[1] for k, v in files.items()})  # the version line doesn't count
     if cur is not None and cur["code_hash"] == h and cur["status"] not in (Status.REJECTED.value,):
+        save_expectations(
+            g, spec, actor=actor
+        )  # a check that is in the code can still be missing from the list
         return False
     p = g.cfg.pipelines
     against = compared_with(g, pid)
     base = _spec_of(g, pid, against[0]) if against else None
-    ch = change.classify(base, spec)
+    ch = change.classify(base, spec, why_gone=_why_gone(g, base, spec))
     review = _review_fields(Role.ENGINEER)
     art_review = (
         review
@@ -919,6 +922,49 @@ def compared_with(g: Gaia, pid: str) -> tuple[dict[str, Any], str] | None:
     return None
 
 
+def running_art(g: Gaia, pid: str, env: str) -> dict[str, Any] | None:
+    """The code that runs there. None: nothing does, or what runs isn't code Gaia keeps."""
+    cur = items.get_current(g.store, "pipeline", pid)
+    ref = (items.loads(cur["deployed_json"], {}) if cur else {}).get(env) or {}
+    if not ref.get("code_hash"):
+        return None
+    arts = items.history(g.store, "pipeline_artifact", f"{pid}:code")
+    same = [a for a in arts if a["code_hash"] == ref["code_hash"]]
+    return max(same, key=lambda a: int(a["version"]), default=None)
+
+
+def running_spec(g: Gaia, pid: str, env: str) -> PipelineSpec:
+    """The pipeline as it runs there, which a newer version that waits doesn't change. The newest version when
+    nothing runs there yet."""
+    art = running_art(g, pid, env)
+    spec = _spec_of(g, pid, art) if art else None
+    if spec is None:
+        return load_spec(g, pid)
+    cur = items.get_current(g.store, "pipeline", pid) or {}
+    when, _, zone = str(items.loads(cur["deployed_json"], {})[env].get("schedule") or "").rpartition(" ")
+    if when:  # the schedule can be released on its own, with the same code
+        spec.schedule, spec.timezone = when, zone
+    return spec
+
+
+def _why_gone(g: Gaia, old: PipelineSpec | None, new: PipelineSpec) -> dict[str, str]:
+    """Table -> why this version doesn't build it any more, where Gaia knows: its mapping project was archived."""
+    out: dict[str, str] = {}
+    there = {d.name for d in new.datasets}
+    for d in old.published() if old else []:
+        project = d.properties.get("gaia.mapping_project")
+        if d.name in there or not project:
+            continue
+        for p in g.store.select("gaia_map_projects", {"project_id": project}):
+            if p.get("status") == "archived":
+                by = f" by {p['updated_by']}" if p.get("updated_by") else ""
+                out[d.name] = (
+                    f"Its mapping project {p['name']} was archived{by}. To keep the table loading, restore the "
+                    "project under Mapping and draft the pipelines again"
+                )
+    return out
+
+
 def _spec_of(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec | None:
     row = next(
         (
@@ -932,10 +978,29 @@ def _spec_of(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec | None:
 
 
 def save_sources(g: Gaia, pid: str, advice: list[ingest.SourceAdvice], *, actor: str) -> None:
-    """One reviewable row per source; an unchanged path keeps its version and review."""
+    """One reviewable row per source; an unchanged path keeps its version and review. A source that no table of the
+    pipeline reads any more leaves the list, and comes back with the answer it had."""
+    named = {f"{pid}:{a.asset_id.lower()}" for a in advice}
+    code = "\n".join(x for d in load_spec(g, pid).datasets for x in (d.sql, *(f.sql for f in d.flows)) if x)
+    code = code.replace("`", "").lower()
+    for r in g.store.select("gaia_pipeline_sources", {"pipeline_id": pid, "is_current": True}):
+        read = [str(x).lower() in code for x in (r["asset_id"], r["landing_table"]) if x]
+        if r["source_id"] not in named and not any(read) and r["status"] != Status.RETIRED.value:
+            items.set_status(
+                g.store,
+                "pipeline_source",
+                r,
+                Status.RETIRED,
+                actor=actor,
+                actor_type=ActorType.SERVICE,
+                extra={"review_note": NOT_READ},
+                check=False,
+            )
     for a in advice:
         sid = f"{pid}:{a.asset_id.lower()}"
         cur = items.get_current(g.store, "pipeline_source", sid)
+        if cur and cur["status"] == Status.RETIRED.value and cur["review_note"] == NOT_READ:
+            cur = _back(g, "pipeline_source", cur, actor=actor)
         if (
             cur
             and cur["ingestion_path"] == a.path
@@ -967,26 +1032,79 @@ def save_sources(g: Gaia, pid: str, advice: list[ingest.SourceAdvice], *, actor:
         )
 
 
+NOT_READ = "This pipeline no longer reads it."
+
+
+def _before_it_left(g: Gaia, item_type: str, row: dict[str, Any]) -> dict[str, Any] | None:
+    """What a retired part of a pipeline was when Gaia took it off the list, because its table left the code. None:
+    a person retired it, so it stays out."""
+    log = g.store.select(
+        "gaia_audit_log",
+        {"entity_type": item_type, "entity_id": str(row[items.ITEM_TYPES[item_type].id_col])},
+        order_by="event_at",
+    )
+    for a in reversed(log):
+        if a["action"] == "retire":
+            return None
+        was = items.loads(a.get("before_json"), {}) or {}
+        if a["action"] == f"status:{Status.RETIRED.value}" and was.get("status") != Status.RETIRED.value:
+            return dict(was)
+    return {"status": Status.PROPOSED.value}
+
+
+def _back(g: Gaia, item_type: str, row: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Put a part that left with its table on the list again, with the decision it had."""
+    was = _before_it_left(g, item_type, row) or {"status": Status.PROPOSED.value}
+    return items.set_status(
+        g.store,
+        item_type,
+        row,
+        Status(was["status"]),
+        actor=actor,
+        actor_type=ActorType.SERVICE,
+        extra={"review_note": was["review_note"]} if "review_note" in was else None,
+        check=False,
+        action="back_with_its_table",
+    )
+
+
 def _same(cur: dict[str, Any] | None, e: Expectation) -> bool:
     return bool(cur and cur["rule_version"] == e.rule_version and cur["expectation_sql"] == e.expr)
 
 
 def carry_actions(g: Gaia, spec: PipelineSpec) -> None:
     """What a person decided wins over the default while the rule is unchanged: the action they approved, and a
-    check they rejected stays out (D-222)."""
+    check they rejected stays out (D-222). A check that left with its table comes back with the decision it had.
+    When the rule itself changed the check waits again, with the action the person chose for it as it is."""
     for d in spec.datasets:
         keep = []
         for e in d.expectations:
             cur = items.get_current(g.store, "pipeline_expectation", f"{spec.pipeline_id}:{d.name}:{e.name}")
+            status = cur["status"] if cur else ""
+            if cur and status == Status.RETIRED.value:
+                was = _before_it_left(g, "pipeline_expectation", cur)
+                status = was["status"] if was else Status.REJECTED.value
             if cur and _same(cur, e):
-                if cur["status"] == Status.REJECTED.value:
+                if status == Status.REJECTED.value:
                     continue
-                if cur["status"] in APPROVED:
+                if status in APPROVED:
                     e.action = cur["action"]
+            elif cur and status in APPROVED and spec.style == "sdp" and _usual(g, cur) == e.action:
+                e.action = cur["action"]
             keep.append(e)
         d.expectations = keep
     # the key check is a table made only for its one check
     spec.datasets = [d for d in spec.datasets if d.expectations or not d.name.endswith("_key_check")]
+
+
+def _usual(g: Gaia, check: dict[str, Any]) -> str:
+    """What Gaia suggested for the rows that fail a check, from how serious its rule was then."""
+    usual = str(g.cfg.pipelines.error_action)
+    if not check.get("rule_id"):
+        return usual
+    past = items.history(g.store, "dq_rule", str(check["rule_id"]))
+    rule = next((r for r in past if int(r["version"]) == int(check["rule_version"] or 0)), None)
+    return usual if rule and rule["severity"] == "error" else "warn"
 
 
 def mapping_moved(g: Gaia, pid: str) -> bool:
@@ -1051,7 +1169,9 @@ def save_expectations(g: Gaia, spec: PipelineSpec, *, actor: str) -> None:
             eid = f"{spec.pipeline_id}:{d.name}:{e.name}"
             seen.add(eid)
             cur = items.get_current(g.store, "pipeline_expectation", eid)
-            if _same(cur, e) and cur and cur["action"] == e.action:
+            if cur and _same(cur, e) and cur["action"] == e.action:
+                if cur["status"] == Status.RETIRED.value:
+                    _back(g, "pipeline_expectation", cur, actor=actor)
                 continue
             items.add_version(
                 g.store,
@@ -1068,7 +1188,12 @@ def save_expectations(g: Gaia, spec: PipelineSpec, *, actor: str) -> None:
                     "action": e.action,
                     "description": e.description,
                     "confidence": 0.9,
-                    "evidence_json": items.dumps([e.description] if e.description else []),
+                    "evidence_json": items.dumps(
+                        [
+                            *([e.description] if e.description else []),
+                            *([RULE_CHANGED] if cur and cur["rule_version"] != e.rule_version else []),
+                        ]
+                    ),
                     "rationale": WHY[e.action],
                     **_review_fields(Role.ENGINEER),
                 },
@@ -1095,6 +1220,7 @@ def save_expectations(g: Gaia, spec: PipelineSpec, *, actor: str) -> None:
             )
 
 
+RULE_CHANGED = "The rule changed after this check was decided, so other rows can fail it now"
 WHY = {
     "quarantine": "Rows that fail are kept aside with the reason, in a table of their own. The other rows keep loading.",
     "warn": "Rows that fail are loaded like the others, and counted.",

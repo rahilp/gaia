@@ -53,7 +53,7 @@ def quarantine(d: Dataset, header: str = "", *, retention_days: int = 30) -> str
     """Rows failing a quarantine expectation, kept aside with the rules they failed (spec 12.7).
 
     Reads what the dataset reads, before its expectations drop the rows; streams when that does. Whole rows
-    are PHI: marked, and Delta history kept only ``retention_days`` (D-126)."""
+    can hold personal data: marked, and Delta history kept only ``retention_days`` (D-126)."""
     rules = [e for e in d.expectations if e.action == "quarantine"]
     if not rules:
         return ""
@@ -71,7 +71,7 @@ def quarantine(d: Dataset, header: str = "", *, retention_days: int = 30) -> str
     schema = f" {_elements([*_columns(d), *extra])}" if d.masks else ""
     props = (
         f"TBLPROPERTIES ('delta.logRetentionDuration' = {_lit(days)}, "
-        f"'delta.deletedFileRetentionDuration' = {_lit(days)}, 'gaia.phi' = 'true', "
+        f"'delta.deletedFileRetentionDuration' = {_lit(days)}, 'gaia.sensitive' = 'true', "
         f"'gaia.quarantine_of' = {_lit(d.target or d.name)})\n"
     )
     return (

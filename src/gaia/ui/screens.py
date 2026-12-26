@@ -3438,7 +3438,9 @@ def _files_view(m: Any, pid: str, files: dict[str, str], *, key: str) -> None:
     if not files:
         st.caption("No code yet.")
         return
-    f = st.selectbox(f"File ({len(files)})", sorted(files), key=f"pfile_{key}")
+    # the code that fills the tables first, and what only sets tags on them last
+    order = sorted(files, key=lambda x: (not x.startswith(("transformations/", "tasks/")), x))
+    f = st.selectbox(f"File ({len(files)})", order, key=f"pfile_{key}")
     with st.container(height=440, border=False):
         st.code(files[f], language=_code_language(f))
     if pid:
@@ -7634,7 +7636,12 @@ def pipelines_screen() -> None:
     m = _model()
     head = _header(
         "Pipelines",
-        "Turn approved mappings into pipelines that keep your new tables up to date.",
+        "A pipeline loads new rows into the tables you built, on a schedule. Gaia writes it and keeps it up to date, "
+        + (
+            "and nothing changes in production until you approve it."
+            if m.can_run_jobs()
+            else "and an engineer or admin approves it. You don't need to do anything here."
+        ),
     )
     goal = _from_goal("Pipelines", "pipelines")
     if goal["_fresh"] and goal.get("connect"):

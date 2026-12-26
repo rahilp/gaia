@@ -190,6 +190,40 @@ def rows_aside(g: Gaia, t: QuarantineTable) -> Part:
     )
 
 
+def rows_back(g: Gaia, running: PipelineSpec, new: PipelineSpec) -> list[tuple[QuarantineTable, Part]]:
+    """The rows that production (``running``) keeps aside now and that the checks of ``new`` would load. A table that
+    ``new`` doesn't have isn't loaded at all, so nothing comes back into it."""
+    from gaia.services.pipelines.change import OUT
+    from gaia.services.pipelines.release import for_env
+    from gaia.services.sqlsafe import parse_one, render
+
+    after = {d.name: d for d in new.datasets}
+    aside = {t.fq_name: t for t in quarantine_tables(g, running, "prod")}
+    out = []
+    prod = for_env(g, running, "prod")
+    for d in prod.datasets:
+        t = aside.get(f"{prod.catalog}.{prod.schema_}.{d.quarantine_name()}")
+        if t is None or d.name not in after:
+            continue
+        was = {(e.name, e.expr) for e in d.expectations if e.action == "quarantine"}
+        tests = {(e.name, e.expr) for e in after[d.name].expectations if e.action in OUT}
+        if was <= tests:
+            continue
+        passes = " AND ".join(f"({render(parse_one(x))})" for _, x in sorted(tests)) or "TRUE"
+        whole = rows_aside(g, t)
+        out.append(
+            (
+                t,
+                Part(
+                    f"Rows of {t.of} that production keeps aside now and this version would load",
+                    f"{whole.sql} WHERE {passes}",
+                    personal=whole.personal,
+                ),
+            )
+        )
+    return out
+
+
 def aside_by_check(g: Gaia, t: QuarantineTable) -> dict[str, int]:
     """Name of a check -> how many of these rows failed it. A row can fail more than one."""
     out: dict[str, int] = {}
@@ -225,7 +259,7 @@ def agreed(g: Gaia, table: str) -> str | None:
 
 def statements(t: QuarantineTable) -> list[str]:
     fq = quote_name(*t.fq_name.split("."))
-    out = [f"ALTER TABLE {fq} SET TAGS ('gaia_phi' = 'true', 'gaia_quarantine_of' = {_lit(t.of)});"]
+    out = [f"ALTER TABLE {fq} SET TAGS ('gaia_sensitive' = 'true', 'gaia_quarantine_of' = {_lit(t.of)});"]
     for c, tags in sorted(t.columns.items()):
         pairs = ", ".join(f"{_lit(k)} = {_lit(v)}" for k, v in sorted(tags.items()))
         out.append(f"ALTER TABLE {fq} ALTER COLUMN `{c.replace('`', '')}` SET TAGS ({pairs});")
