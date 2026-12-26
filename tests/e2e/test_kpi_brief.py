@@ -224,7 +224,7 @@ def _screen() -> None:
 
 
 def test_the_page_compares_the_versions(tmp_path_factory, demo_data, monkeypatch) -> None:
-    """The real page on a state file: work the results out, and see them."""
+    """The real page on a state file: Gaia works the results out without being asked, and shows them."""
     from streamlit.testing.v1 import AppTest
 
     import conftest
@@ -250,8 +250,6 @@ def test_the_page_compares_the_versions(tmp_path_factory, demo_data, monkeypatch
         at.session_state["step_semantics"] = "choose"
         at.run()
         assert not at.exception, at.exception
-        go = next(b for b in at.button if b.label == "Work out the results")
-        go.click().run()
         for _ in range(30):
             if any("Over all rows" in x.value for x in at.markdown):
                 break

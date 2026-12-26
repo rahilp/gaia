@@ -204,3 +204,15 @@ def test_a_formula_error_names_the_column_that_was_meant():
     assert said == "This table has no column called total_costs. Did you mean total_cost?"
     assert _no_column(parse_one("SUM(zzz)"), {"total_cost"}) == "This table has no column called zzz."
     assert "AVG(total_cost)" in _one_number(parse_one("total_cost"))
+
+
+def test_a_formula_changed_by_hand_offers_new_words_for_its_meaning(fake):
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue of the loads").run()
+    at.text_area(key="nkpi_words").set_value("All revenue of loads").run()
+    _press(at, "Draft it")
+    at.text_area(key="nkpi_sql").set_value("AVG(weight)").run()
+    assert any("still describe the one before" in w.value for w in at.warning)
+    _press(at, "Use these words")
+    assert at.text_area(key="nkpi_def").value == "The average of gallons."
+    assert not any("still describe" in w.value for w in at.warning)

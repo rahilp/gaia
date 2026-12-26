@@ -1829,7 +1829,7 @@ class AppModel:
                 if failed:
                     fixed = sum(1 for k in failed if (k["fix"] or {}).get("expression_sql"))
                     add(1, f"{_n(len(failed), 'KPI')} couldn't be published",
-                        "Gaia tested a fix. Approve it to publish." if fixed else "See why, and let Gaia try a fix.",
+                        "Gaia wrote a fix. Approve it to publish." if fixed else "See why, and let Gaia try a fix.",
                         screen, "Look", module=key, step="publish")  # fmt: skip
             if key == "pipelines" and self.can_run_jobs():
                 for p in self.pipelines():
@@ -5759,6 +5759,8 @@ class AppModel:
         return mixed[:limit]
 
     def _official_kpis(self) -> list[Row]:
+        if not self.g.store.table_exists("gaia_kpis"):
+            return []
         live = ("approved", "published", "drifted")
         return self.g.store.select("gaia_kpis", {"is_current": True, "status": list(live)})
 

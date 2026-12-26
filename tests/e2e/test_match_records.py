@@ -860,7 +860,7 @@ def test_a_list_left_out_for_its_ids_is_combined_too(g):
     row = {
         "set_id": "s-places", "thing_id": "t-places", "asset_id": SITES, "name": "places", "description": "",
         "plan_json": plan.model_dump_json(), "target_object": "gaia_demo.curated.places", "status": "proposed",
-        "evidence_json": json.dumps(["w_wms.lager already uses the ids of w_erp.sites (100% of them), so it needs no matching"]),
+        "evidence_json": json.dumps(["w_lager.orte already uses the ids of w_erp.sites (100% of them), so it needs no matching"]),
         "confidence": 0.5, "proposed_by": "ai:fake:match_plan", "proposed_at": items.now(),
     }  # fmt: skip
     row = items.add_version(g.store, sets.ITEM, None, row, actor="ai:x", actor_type="ai", action="propose:ai")
