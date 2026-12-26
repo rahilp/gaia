@@ -1706,7 +1706,7 @@ CHOICE_WORDS: dict[str, dict[str, str]] = {
         "most_complete": "First system that has a value",
     },
     "action": {
-        "quarantine": "Keep it aside in a quarantine table",
+        "quarantine": "Keep it aside",
         "drop": "Drop it",
         "fail": "Stop the load",
         "warn": "Load it and count it",
@@ -2910,6 +2910,8 @@ def _decide(
     if advice:
         shown = {**row, "advice": advice["says"]}
     ask = asks.ask_for(item_type, shown, question(item_type, shown))
+    if ask and item_type == "pipeline_artifact" and m.alone():
+        ask = asks.in_one(ask, shown)
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if owner_call:

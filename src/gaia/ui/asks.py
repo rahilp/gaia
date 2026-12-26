@@ -8,7 +8,7 @@ import html
 import json
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from gaia.domain.rule_words import share
@@ -81,6 +81,13 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
         "Gaia checks it with each quality check, normally once a day. Your data doesn't change.",
         "Gaia never checks it, and doesn't suggest this same rule again.",
     )
+
+
+def in_one(ask: Ask, r: Mapping[str, Any]) -> Ask:
+    """A breaking pipeline change for an admin alone, whose one press accepts the impact and the code."""
+    if "owner" not in _list(r.get("approvals_needed_json")):
+        return ask
+    return replace(ask, approve="This approves the code too. You can run it in the test environment next.")
 
 
 def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | None:

@@ -175,6 +175,13 @@ _WORDS: list[tuple[re.Pattern[str], Any]] = [
         (r"model: (.*)", lambda m: m[1]),
         # how a pipeline gets its rows, as it was said before
         (
+            r"(\d+) tables? from (\d+) approved mapping\(s\)",
+            lambda m: (
+                f"{m[1]} table{'' if m[1] == '1' else 's'}"
+                + (f" from {m[2]} approved mapping{'' if m[2] == '1' else 's'}" if m[2] != "0" else "")
+            ),
+        ),
+        (
             r"Already a Unity Catalog table: the staging view reads it directly\.",
             lambda m: "This table is already in your catalog, so the pipeline reads it directly.",
         ),
