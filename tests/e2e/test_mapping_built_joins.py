@@ -4,6 +4,7 @@ work from the first button to the join, whatever the new table calls its key."""
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime, timedelta
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -46,9 +47,17 @@ columns:
 WHOLE = f"target: slip_units\nwrite_mode: table\ncolumns:\n{HEAD}  - {{name: shop_name, type: string}}\n  - {{name: units, type: bigint}}\n"
 DATA = {
     "slip": [{"SLIP_NO": f"R{i:03}", "SHOP_ID": f"S{i % 4}", "AMT": float(i)} for i in range(30)],
-    "slip_line": [{"SLIP_NO": f"R{i // 2:03}", "LINE_NO": i % 2 + 1, "QTY": i % 5 + 1} for i in range(60)],
+    "slip_line": [
+        {
+            "SLIP_NO": f"R{i // 2:03}",
+            "LINE_NO": i % 2 + 1,
+            "QTY": i % 5 + 1,
+            "LOAD_TS": datetime(2026, 1, 1) + timedelta(minutes=i),
+        }
+        for i in range(60)
+    ],
     "shop": [{"SHOP_ID": f"S{i}", "SHOP_NAME": f"Shop {i}"} for i in range(4)],
-    "bin": [{"STAND": f"S{i % 4}", "LABEL": f"Bin {i}"} for i in range(4)],
+    "bin": [{"STAND": f"S{i}" if i < 3 else f"Z{i}", "LABEL": f"Bin {i}"} for i in range(12)],
 }
 
 
@@ -166,7 +175,7 @@ def test_a_table_nothing_links_to_is_named_and_can_be_joined_by_hand(till):
     with pytest.raises(ValueError, match="joined already"):
         m.add_join(p.project_id, SLIP, SHOP, [("SHOP_ID", "SHOP_ID")])
     row = m.add_join(p.project_id, SHOP, BIN, [("SHOP_ID", "STAND")])
-    assert row["status"] in items.WAITING and row["expected_match_rate"] == 1.0
+    assert row["status"] in items.WAITING and row["expected_match_rate"] == 0.75
     assert row["proposed_by"] == f"user:{ADMIN.name}" and m.tables_without_join(p.project_id)[1] == []
     assert not propose(g, ["slip_bins"]).errors  # drafting again keeps it, and fills the column from it
     joins = {j["join_id"]: j for j in _live(g, "gaia_map_joins", p.project_id)}

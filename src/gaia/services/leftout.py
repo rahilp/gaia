@@ -169,10 +169,16 @@ def parts(g: Gaia, item_type: str, row: Row) -> list[Part]:
     """The queries for this item as it stands in ``row``, which may hold a reviewer's unsaved changes."""
     if item_type != "map_artifact" and not takes_out(item_type, row):  # code says it with today's rows, below
         return []
+    from gaia.services.mapping.sqlbuild import ExprError
+
     try:
         return _PARTS[item_type](g, row)
     except CantShow:
         raise
+    except ExprError as e:
+        if item_type != "map_filter":
+            raise
+        raise ValueError(f"That filter doesn't work: {str(e).rstrip('.')}.") from e
     except KeyError as e:
         raise CantShow(f"Gaia can't find what this was made from: {e.args[0] if e.args else e}.") from e
 

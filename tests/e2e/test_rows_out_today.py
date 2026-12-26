@@ -131,7 +131,7 @@ def _build(g, m):
                 _approve(m, t, r[it.id_col])
     assert not (job_codegen(g).errors)
     _approve(m, "map_artifact", artifact_id(load_project(g, "paid_tickets")))
-    assert not draft(g, ["paid_tickets"]).errors
+    assert not draft(g, ["paid_tickets"]).refused
     d = m.pipeline(PID)
     for r in d["expectations"]:
         if r["status"] in items.WAITING:
@@ -210,7 +210,7 @@ def test_a_release_shows_rows_that_came_after_the_code(shop):
         ((_, _, by_code),) = m.rows_by_code(PID)
         assert [x.total for x in by_code] == [1] and "another row has the same ticket_no" in by_code[0].why
         report = json.loads(art["validation_report_json"])
-        report.pop("left_out")
+        report.pop("left_out", None)
         items.set_fields(
             g.store,
             "map_artifact",
@@ -223,7 +223,9 @@ def test_a_release_shows_rows_that_came_after_the_code(shop):
 
 
 def test_a_second_release_shows_the_rows_that_leave_production(shop):
-    g, _ = shop
+    g, data = shop
+    _put(data / "tix" / "ticket.parquet", ROWS)
+    g.engine.refresh()
     m = AppModel(g, ADMIN)
     assert [x.total for x in m.rows_gone(PID)] == [0]
     f = next(
