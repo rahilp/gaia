@@ -152,4 +152,8 @@ def test_one_number_of_unclear_pairs_and_how_many_of_them_are_asked() -> None:
     before = {**later, "decided_at": "2026-01-01T00:00:00+00:00"}  # the count knows this answer already
     joined = {**later, "kind": "joined", "status": "different"}  # was never an unclear one
     assert sets.unclear(row, [*kept, later, before, joined]) == 2315
+    # an answer that count knew, taken back after it: the pair is unclear again. One given and taken back since isn't new
+    back = {**later, "status": "open", "found_at": "2026-01-01T00:00:00+00:00"}
+    assert sets.unclear(row, [*kept, back]) == 2317
+    assert sets.unclear(row, [*kept, {**back, "found_at": "2026-01-02T00:00:01+00:00"}]) == 2316
     assert sets.unclear({}, kept) == 509  # nothing counted yet

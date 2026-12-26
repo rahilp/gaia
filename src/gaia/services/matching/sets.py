@@ -126,7 +126,19 @@ def unclear(row: Row, kept: list[Row]) -> int:
         r["status"] in DECIDED and r["kind"] == "ask" and (canonical_time(r.get("decided_at")) or "") > since
         for r in kept
     )
-    return max(int(checks.get("unclear") or 0) - answered, sum(r["status"] == OPEN for r in kept))
+    # answered before that count, which left it out, and taken back after it
+    again = sum(r["status"] == OPEN and taken_back(r, since) for r in kept)
+    return max(int(checks.get("unclear") or 0) - answered + again, sum(r["status"] == OPEN for r in kept))
+
+
+def taken_back(pair: Row, since: str) -> bool:
+    """Whether an answer that was there at ``since`` was taken back after it. A count stores the pairs without an answer
+    again, so one it knew as answered is older than the count."""
+    return (
+        pair["status"] not in DECIDED
+        and (canonical_time(pair.get("decided_at")) or "") > since
+        and (canonical_time(pair.get("found_at")) or since) < since
+    )
 
 
 def may_decide(review: ReviewService, actor: Actor, assets: list[str]) -> bool:

@@ -22,6 +22,7 @@ from gaia.services import items
 from gaia.services.job_state import RUNNING, JobState
 from gaia.services.matching import sets, writer
 from gaia.services.review import PermissionDenied
+from gaia.ui.matches import _goes_back
 from gaia.ui.model import AppModel
 
 pytestmark = pytest.mark.spark
@@ -230,6 +231,15 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
     assert after["T3"] == after["102"] and {k: after[k] for k in ("T1", "T2", "T4")} == {k: ids[k] for k in ("T1", "T2", "T4")}  # fmt: skip
     assert m.matches()["sets"][0]["undelivered"] == 0
 
+    # Taken back: one more unclear pair again, and step 3 says what happens to the two records
+    unclear = m.matches()["sets"][0]["unclear"]
+    m.decide_match(p["pair_id"], "open")
+    s = m.matches()["sets"][0]
+    assert s["unclear"] == unclear + 1
+    said = _goes_back(m, sid, s["in_use"]["written_at"])
+    assert "1 answer you took back no longer counts" in said and "separate IDs again" in said
+    m.decide_match(p["pair_id"], "same")
+
     # "Different" beats a rule people approved, and taking it back brings the rule's answer back
     joined = {str(x["left_rid"]): x for x in m.match_pairs(sid, "joined")}
     assert joined
@@ -339,7 +349,10 @@ def test_answers_that_are_not_in_the_table_are_counted(g, monkeypatch):
     assert len(set(_table(g, target).values())) == n + 1
     assert m.matches()["sets"][0]["undelivered"] == 0
     m.decide_match(x["pair_id"], "open")  # taking it back isn't in the table either
-    assert m.matches()["sets"][0]["undelivered"] == 1
+    s = m.matches()["sets"][0]
+    assert s["undelivered"] == 1
+    written = s["in_use"]["written_at"]
+    assert "1 pair you had separated will share one ID again" in _goes_back(m, sid, written)
     job_match(g, target=sid)
     assert len(set(_table(g, target).values())) == n
     assert m.matches()["sets"][0]["undelivered"] == 0

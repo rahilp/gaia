@@ -16,7 +16,7 @@ from gaia.domain.contracts import RowFilterDraftResponse, RowFiltersResponse
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.nested import parts_of, written
 from gaia.domain.review import route_proposal
-from gaia.domain.scrub import scrub_error
+from gaia.domain.scrub import readable_question, scrub_error
 from gaia.llm.gateway import AIFailed, Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
@@ -807,8 +807,9 @@ def filter_from_words(
         )
         sql = (resp.filter_sql or "").strip()
         if not sql:
+            asks = readable_question(resp.question or "", words, *(str(c["name"]) for c in ctx["columns"]))
             raise ValueError(
-                f"Gaia couldn't turn that into a filter. {resp.question or 'Say which rows to leave out.'}"
+                f"Gaia couldn't turn that into a filter. {asks or 'Say which rows to leave out.'}"
             )
         try:
             _, total, removed = measure(g, project, aid, sql)
