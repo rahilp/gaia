@@ -65,6 +65,8 @@ class LLMConfig(BaseModel):
     # in the app (Home, Get started); until then GAIA sends nothing to a model. A gaia.yaml written before
     # this setting existed was approved at install, so a missing key means approved.
     models_approved: bool = True
+    # The help chat may ask the model (D-282). Off, it answers from the written help only.
+    help_chat: bool = True
 
 
 class PrivacyConfig(BaseModel):
@@ -739,6 +741,7 @@ EDITABLE: dict[str, set[str] | None] = {
         "cost_per_1k_input",
         "cost_per_1k_output",
         "models_approved",
+        "help_chat",
     },
     # mask_pii is not here: masking goes off only through a time-limited window with a reason (D-150)
     "privacy": {

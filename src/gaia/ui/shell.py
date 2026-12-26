@@ -98,8 +98,12 @@ POPOVER_KEYS = """(() => {
 })()"""
 
 
-def top_bar(m: AppModel, path: list[str], pages: dict[str, Any], run: dict[str, Any]) -> None:
-    """Where you are, search and Help. ``run["crumbs"]``: how a screen adds what it has open to the path."""
+def top_bar(m: AppModel, path: list[str], pages: dict[str, Any], run: dict[str, Any], name: str = "") -> Any:
+    """Where you are, search and Help. ``run["crumbs"]``: how a screen adds what it has open to the path.
+    Returns the help panel about the page ``name``, for what the page opens; none on the Help page itself."""
+    from gaia.ui import help_panel
+
+    panel = None
     with st.container(horizontal=True, vertical_alignment="center", gap="medium", key="topbar"):
         where = st.container(key="topbar_path", width="content").empty()
 
@@ -120,10 +124,11 @@ def top_bar(m: AppModel, path: list[str], pages: dict[str, Any], run: dict[str, 
         if "Asset" in pages and not m.read_only():
             with st.container(key="topbar_find", width=366):
                 _search(pages)
-        if "Help" in pages:
-            with st.container(key="topbar_help", width=38):
-                st.page_link(pages["Help"], label="Help", icon=":material/help:")
+        if "Help" in pages and name != "Help":
+            with st.container(key="topbar_help", width="content"):
+                panel = help_panel.Panel(m, name, pages["Help"])
     run_script("popover_keys", POPOVER_KEYS)
+    return panel
 
 
 def _index(m: AppModel) -> list[Hit]:

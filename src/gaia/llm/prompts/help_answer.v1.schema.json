@@ -1,0 +1,27 @@
+{
+  "description": "Output of ``help_answer.v1``: a question about Gaia, answered from passages of the written help (D-282).",
+  "properties": {
+    "answer": {
+      "default": "",
+      "maxLength": 2000,
+      "title": "Answer",
+      "type": "string"
+    },
+    "found": {
+      "title": "Found",
+      "type": "boolean"
+    },
+    "used": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Used",
+      "type": "array"
+    }
+  },
+  "required": [
+    "found"
+  ],
+  "title": "HelpAnswerResponse",
+  "type": "object"
+}

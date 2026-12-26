@@ -690,6 +690,7 @@ def home() -> None:
     m = _model()
     said_strip(m)
     if goal_page(m):
+        st.session_state["_help_step"] = "goal"
         return
     with contextlib.suppress(Exception):  # never breaks Home
         if m.is_admin() and m.updates(schedules=False)["pending"]:
@@ -699,6 +700,7 @@ def home() -> None:
             )
     started = _just_started()
     if steps := m.get_started():
+        st.session_state["_help_step"] = "setup"
         journey.setup(m, steps)
         with contextlib.suppress(Exception):  # reading starts by itself once the first steps are done
             st.session_state["_due_started"] = _start_due(m)
@@ -5603,6 +5605,7 @@ def _wizard(
                     )
     step = steps[idx]
     st.session_state["_step_at"] = (module, idx)
+    st.session_state["_help_step"] = step.key
     if key not in st.session_state:
         _said_on_the_step_before(module, idx)
     _crumb(step.title)
@@ -7439,33 +7442,6 @@ def _guide() -> str:
     return src.read_text() if src.exists() else "The user guide isn't included in this build."
 
 
-HOW_IT_WORKS = (
-    ("Gaia drafts", "It reads the tables you chose and writes meanings, quality rules, mappings and KPIs."),
-    ("You decide", "Approve what's right, fix what's close, reject what's wrong. Home shows what's waiting."),
-    ("Gaia publishes and watches", "Approved work goes to Unity Catalog, and Gaia checks it every day."),
-)
-
-
-WORDS = (  # the words Gaia's pages use that not everyone knows
-    ("Catalog", "where Databricks keeps your tables and what is written about them (Unity Catalog)."),
-    ("Column meaning", "a clear name and one or two sentences for what a column holds."),
-    ("Draft", "something Gaia wrote that nobody has approved yet. It changes nothing."),
-    ("Genie", "the place in Databricks where people ask questions about the data in plain words."),
-    ("Glossary", "your company's own terms and what each one means."),
-    ("KPI", "a number your company steers by, with one agreed way to calculate it."),
-    ("Lineage", "which tables a table is made from, and which tables and reports use it."),
-    ("Mapping", "how the columns of your tables fill the columns of a new, combined table."),
-    ("Mask", "hide the values of a column from people who aren't allowed to see them."),
-    ("Module", "a part of Gaia that an admin can turn on or off, such as Data quality."),
-    ("Pipeline", "a job that builds a table from others and keeps it up to date."),
-    (
-        "Quality rule",
-        "something that must be true for every row, which Gaia checks. A rule that fails has rows that break it.",
-    ),
-    ("Quarantine", "a separate table for rows that broke a rule, so they don't end up in the numbers."),
-)
-
-
 SAME_WORDS = {  # what people call it -> what the guide calls it
     "colleague": "user role",
     "access": "role users",
@@ -7567,55 +7543,9 @@ def _part_about(parts: list[str], came: str) -> str | None:
 
 
 def help_screen() -> None:
-    _header("Help", "How Gaia works in three steps, with the full guide below.")
-    came = str(st.session_state.get("_came_from") or "")
-    _, *guide = re.split(r"^## ", _guide(), flags=re.M)
-    about = _part_about(guide, came)
-    for col, (i, (title, text)) in zip(st.columns(3), enumerate(HOW_IT_WORKS, start=1), strict=True):
-        with col, st.container(key=f"panel_how_{i}", height="stretch"):
-            st.markdown(
-                f'<div class="panel-title">{i}. {title}</div><div class="panel-text">{text}</div>',
-                unsafe_allow_html=True,
-            )
-    if about:  # open: it is what the person was looking at when they asked
-        head, _, rest = about.partition("\n")
-        with (
-            st.container(key="panel_rows_about"),
-            st.expander(f"**{head.strip()}**: about the page you came from", expanded=True),
-        ):
-            st.markdown(rest)
-    with st.container(key="panel_rows_words"), st.expander("What the words mean"):
-        st.markdown("\n".join(f"- **{word}**: {means}" for word, means in WORDS))
-    text = _guide()
-    body = text.split("\n", 1)[1] if text.startswith("# ") else text  # the page header replaces the H1
-    intro, *parts = re.split(r"^## ", body, flags=re.M)
-    if not parts:
-        st.markdown(intro)
-        return
-    from gaia.ui.browse import panel_head
+    from gaia.ui import help_panel
 
-    with st.container(key="panel_rows_guide"):
-        q = (
-            panel_head("guide", "Guide")
-            .text_input(
-                "Search the guide",
-                key="guide_q",
-                placeholder="Search the guide",
-                label_visibility="collapsed",
-                icon=":material/search:",
-                width=240,
-            )
-            .strip()
-            .lower()
-        )
-        shown = _in_guide(parts, q)
-        if not shown:
-            with st.container(key="prow_none_guide"):
-                st.markdown("Nothing in the guide mentions that.")
-        for part in shown:
-            head, _, rest = part.partition("\n")
-            with st.expander(head.strip(), expanded=bool(q) and len(shown) <= 3):
-                st.markdown(rest)
+    help_panel.page()
 
 
 # Pipelines (spec 12) ---------------------------------------------------------------------------------
@@ -7938,8 +7868,6 @@ def _roles_told(roles: list[str]) -> str:
 
 ROLE_WORD = {"data_viewer": "Data viewer"}
 _URLS = {name: name.lower().replace(" ", "-") for pages in NAV.values() for name, _ in pages}
-# In the top bar on every page instead of in the menu
-TOP_BAR = {"Help"}
 
 
 def page_config() -> dict[str, Any]:
@@ -8004,7 +7932,7 @@ def _alone(draw: Any) -> None:
 
 
 def _page(m: AppModel) -> None:
-    from gaia.ui import entry
+    from gaia.ui import entry, help_panel
 
     try:
         if not m.setup_done():
@@ -8033,7 +7961,7 @@ def _page(m: AppModel) -> None:
             # Audit stays reachable by URL for everyone, hidden from the menu, so a refusal is logged (D-144)
             if name not in visible and name != "Audit":
                 continue
-            hidden = name not in menu or name in TOP_BAR
+            hidden = name not in menu
             known[name] = st.Page(
                 _drawn(name),
                 title=TITLES.get(name, name),
@@ -8084,8 +8012,12 @@ def _page(m: AppModel) -> None:
             else first_reads.screen(title, m.installed())
         ),
     )
-    shell.top_bar(m, _path(m, page.title), known, _run())
+    name = next((k for k, p in known.items() if p is page or p.title == title), "")
+    panel = shell.top_bar(m, _path(m, page.title), known, _run(), name)
+    help_panel.arrive(name)
     page.run()
+    if panel is not None:
+        panel.draw(help_panel.step_at(name))
     if st.session_state.pop("_held", False):
         _hold()  # again: the drafts were drawn after the message
     st.session_state["_page_drawn"] = page.url_path  # so a page knows when someone has just come to it
@@ -8102,12 +8034,7 @@ def _path(m: AppModel, title: str) -> list[str]:
         catalogs = {a.split(".")[0] for a in m.assets()}
         return [*(catalogs if len(catalogs) == 1 else []), title]
     group = next(
-        (
-            g
-            for g, pages in NAV.items()
-            for name, _ in pages
-            if TITLES.get(name, name) == title and name not in TOP_BAR
-        ),
+        (g for g, pages in NAV.items() for name, _ in pages if TITLES.get(name, name) == title),
         "",
     )
     return [*([group] if group else []), title]

@@ -1125,6 +1125,8 @@ READ_ACTIONS = frozenset(
         "corrected_readers",
         "kpis_on_corrected",
         "search_index",
+        "ask_help",
+        "help_admins",
         "next_waiting",
         "access_approvers",
         "who_else_approves_access",
@@ -7589,6 +7591,34 @@ class AppModel:
         own = {"business_rule": "Business rules", "match_set": "Match records"}
         by = Counter(own.get(str(r["item_type"])) or MODULE_SCREEN[r["module"]] for r in rows)
         return {"Review queue": len(rows), **{k: n for k, n in by.items() if n}}
+
+    def ask_help(
+        self, question: str, page: str = "", step: str = "", earlier: list[tuple[str, str]] | None = None
+    ) -> Any:
+        """Answer a question about Gaia from its written help (D-282). Anyone who can open Gaia may ask."""
+        from gaia.services import help as help_svc
+        from gaia.ui.screens import _guide
+
+        role = ", ".join(sorted(r.value for r in self.roles())) or "viewer"
+        with audit_context.bind(self.audit_context(audit_context.new_id())):
+            return help_svc.ask(
+                self.g, question, page=page, step=step, role=role, earlier=earlier, guide=_guide()
+            )
+
+    def help_admins(self) -> list[str]:
+        """Whom to ask when the help has no answer: up to three admins of all of Gaia, never the person asking."""
+        if self.is_admin():
+            return []
+        rows = [
+            *({"role": r.role, "scope": r.scope, "principal": r.principal} for r in self.g.cfg.roles),
+            *self.g.store.select("gaia_roles"),
+        ]
+        names = {
+            str(r["principal"])
+            for r in rows
+            if str(r["role"]) == "admin" and r.get("scope") in (None, "", "*")
+        }
+        return sorted(names)[:3]
 
     def search_index(self) -> list[Any]:
         """Names the search in the top bar can find. An auditor sees the audit log only."""

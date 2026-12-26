@@ -21,7 +21,14 @@ activity** has health scores, recent jobs and the AI budget for when you want th
 tables there instead, with each table's quality.
 
 **Search** at the top of every page finds a table, column, KPI, business rule or glossary term by its name.
-Type a few letters and pick a result to open it. The **?** beside it opens this guide.
+Type a few letters and pick a result to open it. **Ask Gaia** beside it opens help with the page you're on.
+
+**Getting help.** Press **Ask Gaia** at the top of any page (on a phone, the chat bubble). It explains the page and the step you have open, and answers
+questions you type, such as "how do I undo an approval?". Answers come from this guide and Gaia's own help. The chat
+can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. When an answer
+is written by AI, it says so. If the AI budget is nearly used up, or an admin has turned the AI off for help, you get
+the closest written answer instead. **Help** in the menu has the same chat, common questions, the words Gaia uses and
+this guide.
 
 The numbers in the menu are the decisions waiting on each page. For a business owner they count only what is theirs.
 
@@ -75,7 +82,7 @@ personal**, **No value** or **Real value**. Edit opens the name and the descript
 you wrote. Reject asks for a reason. Approvals and rejections can be undone right away. The other answers are taken back under **Answers given**. To answer for several at once,
 pick the columns or tables below the list. For names you can also paste a list of what they mean, one column a line
 (`mdvis: visits to a doctor`). The columns you don't answer stay open, so you can do some now and the rest later,
-or leave them with **I don't know**, which decides nothing and moves the question to the end of your list.
+or leave them with **I don’t know**, which decides nothing and moves the question to the end of your list.
 Engineers and admins can also send a question on with **Ask someone else**.
 
 Gaia checks each guess against the data. When a column's values are the ids of another table, a guess that says
@@ -263,7 +270,7 @@ To change a rule, use **Change this rule**. The change is a new version and need
 Then every mapping, KPI and quality check that uses the rule goes back to review, and generated code changes
 only after each of them is approved again.
 
-Gaia can draft rules for you: paste legacy SQL, a stored procedure or workshop notes under **Draft from code
+Gaia can draft rules for you: paste legacy SQL, a stored procedure or workshop notes under **Draft rules from code
 or notes**, or use **Find in query history** to turn conditions analysts keep writing into rules. People
 approve every one.
 
@@ -288,9 +295,9 @@ never sees the table's values.
 Open the table on the **Tables** page. The **Gaia suggests** part shows the draft and its confidence,
 next to the table's comment in Unity Catalog now and what it becomes after publishing:
 
-- **Accept** approves it, like approving it in To review.
+- **Approve** approves it, like approving it in To review.
 - **Edit** lets you change the text, then saves and approves it. **Write one** does the same when there's no draft.
-- **Dismiss** rejects the draft with a reason. Gaia doesn't draft that table again on its own.
+- **Reject** turns the draft down with a reason. Gaia doesn't draft that table again on its own.
 - **Regenerate** asks the AI for a new draft to review.
 
 Drafts also wait in **To review** and in **Review meanings**. Once approved, Gaia writes the description
@@ -395,7 +402,7 @@ KPI owners, engineers and admins can edit it; changes are audited.
 3. **Run checks**: approved rules run every day with no AI calls. **Run approved rules** runs them now.
 4. **Fix what fails**: scores, failing rules and incidents. Gaia opens an incident when something jumps, for
    example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner. Assign an incident
-   to someone, mark it **Investigating**, **Resolve** it, or **Reopen** it. Under a failing rule Gaia says
+   to someone, press **I am looking into it**, **Resolve** it, or **Reopen** it. Under a failing rule Gaia says
    what it would do, already tested on the table. When the rule is behind the data, for example a new status
    code that hundreds of rows use, it suggests the corrected rule and says how many rows would still fail:
    press **Apply** and the table is checked again. **Not this** removes a suggestion for good. When the data is
@@ -460,9 +467,9 @@ Under **More options** on each step of Data quality:
 2. **Propose mappings**: Gaia proposes which source column feeds each target column and how to join the sources.
 3. **Review mappings**: approve each one, or open **Details** to change a transform. When a
    column's SQL doesn't run, Gaia repairs it first and says what it changed; you're asked only if it can't.
-4. **Generate code**: Gaia writes the SQL and checks row counts, required columns, types and unique keys. If a
+4. **Generate code**: press **Generate and check**. Gaia writes the SQL and checks row counts, required columns, types and unique keys. If a
    check fails, Gaia tries to fix the mapping behind it and shows you the changed mapping. Approve it and the
-   code is written again (if you can't start jobs, an engineer presses **Generate code**).
+   code is written again (if you can't start jobs, an engineer presses **Generate and check**).
 5. **Approve and build**: read the code and approve it. Only then does Gaia create the table.
 
 **Summary tables.** For a table such as sales by store and day, Gaia starts from the table it adds up, and drafts how
@@ -537,8 +544,8 @@ Gaia says how many there are. Only one list per target can become rows. If the l
 that is later removed from its list stays there.
 
 **Loading an existing table.** On the **Load an existing table** tab, type `catalog.schema.table` and press
-**Import its columns**. Gaia reads the table's columns, types and comments, and makes its primary key the
-business key. Edit the columns in **Build it** if you need to: drop any Gaia shouldn't fill, and they're left as
+**Load its columns**. Gaia reads the table's columns, types and comments, and makes its primary key the
+business key. Edit the columns in **Build it here** if you need to: drop any Gaia shouldn't fill, and they're left as
 they are. The approved code never replaces the table. It **merges** on the business key (updating only the
 columns Gaia fills, and adding new rows), or **appends** when the table has no key. Before you approve,
 validation checks that the table still has every column the code writes, with a compatible type.
@@ -583,9 +590,8 @@ until those items are approved again.
 (CASE on other columns), `standardize` (trim, case, ISO dates), `convert` (units or currency through a rate
 table), `parse` (a field from JSON or a delimited string) and `code_map` (a reference table).
 
-**Edit this project** reopens the form with its sources and target. **Archive** hides a project and rejects
-what's still waiting in it; **Restore** brings it back. **Generate code for <project> only** limits code
-generation to one project.
+To change a project, open step 1, edit it and save. **Archive this project** hides it and rejects what's still
+waiting in it; **Restore** brings it back.
 
 ## Match records
 
@@ -666,13 +672,13 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
    monthly cost alert and the estimate. Approve the code at the bottom. A **breaking change** (a removed or narrowed column, a new
    business key, different history rules) needs the business owner first, then an engineer.
 3. **Test in dev**: The dev tables go to a schema of their own (Mapping's schema with `_dev` added,
-   unless Settings, Modules names another), so they never touch the tables that Mapping built. **Test without writing data** deploys the definition to dev, validates it and estimates the
+   unless Settings, Modules names another), so they never touch the tables that Mapping built. **Test without writing** deploys the definition to dev, validates it and estimates the
    cost. Once the code is approved, **Deploy to dev and run** deploys it, runs it once and reconciles row counts
    with what Mapping checked.
 4. **Release**: what happens depends on how your team releases code. With Git, **Approve and open
    the pull request** opens a pull request with the approvals, test results and cost in its description, and your
    CI/CD releases it (or Gaia deploys the merged commit, if set up that way, and only if it is the approved
-   code). Without Git, **Approve and deploy to prod** deploys it. Decide the checks and the schedule first: until
+   code). Without Git, **Deploy to production** deploys it. Decide the checks and the schedule first: until
    then the button is off and says what is waiting. If an approved release hasn't started after 20 minutes,
    **Carry it out now** starts it. The table lists every deployment and pull
    request.
@@ -680,7 +686,7 @@ load. It needs Mapping. Pick a pipeline at the top (one per subject area, such a
    cost alert (at 80% and 100% of the monthly cap; Gaia never stops a pipeline over cost), and code changed
    outside Gaia (**Restore the approved code** or **Keep the edit**). If a source column the pipeline reads
    disappears, Gaia pauses the schedule before the next run and Mapping proposes a remap; once you've approved
-   it, press **Resume the schedule**.
+   it, press **Resume**.
 
 ### Connect a system
 

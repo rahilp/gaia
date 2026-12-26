@@ -146,6 +146,14 @@ class KPIFormulaResponse(BaseModel):
     note: str | None = None
 
 
+class HelpAnswerResponse(BaseModel):
+    """Output of ``help_answer.v1``: a question about Gaia, answered from passages of the written help (D-282)."""
+
+    found: bool
+    answer: str = Field(default="", max_length=2000)
+    used: list[str] = Field(default_factory=list)
+
+
 class KPIDraftResponse(BaseModel):
     """Output of ``kpi_draft.v2``: a person's words as one KPI on one table, or a question."""
 

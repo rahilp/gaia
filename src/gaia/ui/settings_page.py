@@ -561,6 +561,16 @@ def _ai(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             f"{_big(int(c.max_tokens_per_month))} a month. Jobs stop at the limit and pick up the rest later.</div>",
             unsafe_allow_html=True,
         )
+        d.put(
+            "llm",
+            help_chat=switch(
+                "Let the help chat use AI",
+                c.help_chat,
+                "llm_help",
+                "It answers questions about Gaia from the written help, and never sees your data. It stops before the "
+                "budget runs out, so drafting comes first. Off, people get the written help itself.",
+            ),
+        )
     with st.expander("Fine tuning"):
         a, b = st.columns(2)
         fmts = ["none", "json_object", "json_schema"]
@@ -2547,6 +2557,7 @@ FIELDS = {
     ("llm", "max_tokens_per_run"): "Most tokens in one run",
     ("llm", "max_tokens_per_month"): "Most tokens in a month",
     ("llm", "models_approved"): "AI models approved",
+    ("llm", "help_chat"): "Let the help chat use AI",
     ("privacy", "phi_store_acknowledged"): "Copies of sensitive data agreed",
     ("privacy", "data_viewer_group"): "Group that sees real values",
     ("privacy", "honor_platform_pii_tags"): "Tags that mean personal",

@@ -399,6 +399,7 @@ def second_opinion(ctx: dict[str, Any]) -> dict[str, Any]:
 def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     from gaia.llm.backends.fake_describe import table_description
     from gaia.llm.backends.fake_grain import grain, purpose_conditions, row_filter_draft, row_filters
+    from gaia.llm.backends.fake_help import help_answer
     from gaia.llm.backends.fake_intent import intent
     from gaia.llm.backends.fake_mapping import code_fix, crosswalks, join_fix, mapping_fix, mappings
     from gaia.llm.backends.fake_matching import match_plan, match_things
@@ -431,6 +432,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "intent": intent,
         "target_draft": target_draft,
         "job_failure": job_failure,
+        "help_answer": help_answer,
         "match_things": match_things,
         "match_plan": match_plan,
     }

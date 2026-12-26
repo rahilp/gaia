@@ -1,0 +1,216 @@
+"""Help on every page (D-282): the written help matches the app, and the chat never says more than it."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from gaia.llm.gateway import AIFailed, BudgetExceeded
+from gaia.services import help as svc
+from gaia.services.help_content import GENERAL, PAGES, WORDS
+from gaia.ui import help_panel, screens, settings_page
+
+SRC = Path(__file__).parents[2] / "src" / "gaia"
+GUIDE = screens._guide()
+
+
+# The written help and the app -------------------------------------------------------------------------------
+def test_every_page_has_help() -> None:
+    assert set(screens.SCREEN_FNS) - {"Help"} == set(PAGES)
+    for name, page in PAGES.items():
+        assert page.title in (screens.TITLES.get(name, name), name)
+        assert page.what and (page.do or page.steps), name
+        assert set(page.words) <= set(WORDS), name
+
+
+def test_every_section_of_settings_has_help() -> None:
+    slugs = {s for group in settings_page.GROUPS.values() for s in group} - {"demo"}
+    assert slugs <= set(PAGES["Settings"].steps)
+    for slug in slugs:
+        assert PAGES["Settings"].steps[slug].title == settings_page.PAGES[slug][0]
+
+
+def test_the_help_names_only_what_is_on_a_screen() -> None:
+    app = "\n".join(
+        f.read_text()
+        for d in ("ui", "services", "domain")
+        for f in (SRC / d).rglob("*.py")
+        if f.name not in ("help_content.py", "help.py")
+    )
+    said = [a for _, a in GENERAL]
+    for p in PAGES.values():
+        said += [p.what, *p.do, *(a for _, a in p.asked), *(x for s in p.steps.values() for x in s.do)]
+    labels = {b for text in said for b in re.findall(r"\*\*(.+?)\*\*", text)}
+    alike = app.replace("’", "'")
+    assert labels and not [b for b in sorted(labels) if b.replace("’", "'") not in alike]
+
+
+# Answers without AI -----------------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("asked", "page", "has"),
+    [
+        ("How do I undo an approval?", "Review queue", "**Undo**"),
+        ("can gaia change my data", "Home", "never"),
+        ("how can I take back something I approved?", "Review queue", "**Undo**"),
+        ("rows went missing after the join", "Mapping workbench", "leaves rows out"),
+        ("why can't I see mapping", "Home", "role"),
+        ("what is a business key", "Home", "order number"),
+        ("gaia got a description wrong", "Asset", "**Edit**"),
+        ("how do I bring in salesforce", "Home", "**Connect a system**"),
+        ("why can't I press generate and check?", "Mapping workbench", "two things"),
+        ("can other people see our customers' emails?", "Governance", "until a mask"),
+        ("my job failed", "Run", "Gaia already tried again"),
+        ("what is this page?", "Quality", PAGES["Quality"].what),
+    ],
+)
+def test_the_written_help_answers(asked: str, page: str, has: str) -> None:
+    got = svc.written(asked, page, GUIDE)
+    assert got.how == "written" and got.text and has in got.text
+
+
+def test_what_the_help_does_not_cover_is_said() -> None:
+    assert svc.written("what is the weather in Paris?", "Home", GUIDE).how == "none"
+
+
+# The chat ---------------------------------------------------------------------------------------------------
+class Model:
+    """A gateway that gives one answer, or fails."""
+
+    def __init__(self, answer: Any = None, room: bool = True, **llm: Any) -> None:
+        self.answer, self.room, self.seen = answer, room, list[str]()
+        self.cfg = SimpleNamespace(llm=SimpleNamespace(**{"help_chat": True, "models_approved": True, **llm}))
+
+    def gateway(self, **_: Any) -> Model:
+        return self
+
+    def room_for_extras(self) -> bool:
+        return self.room
+
+    def complete_json(self, purpose: str, rendered: Any, model: Any, **_: Any) -> Any:
+        self.seen.append(rendered.user)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return model.model_validate(self.answer)
+
+
+ASKED = "how can I take back something I approved?"
+
+
+def ask(m: Model, q: str = ASKED, page: str = "Review queue") -> svc.Reply:
+    return svc.ask(m, q, page=page, guide=GUIDE)
+
+
+def used(q: str = ASKED) -> list[str]:
+    return [svc.context(q, "Review queue", "", "", [], GUIDE)["passages"][0]["id"]]
+
+
+def test_an_answer_that_rests_on_the_help_is_shown_as_ai() -> None:
+    said = "Press **Undo** in the line that appears after your decision. It works for an hour."
+    got = ask(Model({"found": True, "answer": said, "used": used()}))
+    assert (got.how, got.text) == ("ai", said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "I've approved it for you. Press **Undo** to take back your decision.",
+        "Press **Rewind everything** to undo your decision after you approve.",
+        "Press **Undo** within 45 days of your decision.",
+        "Bake the bread slowly, then slice tomatoes and serve chilled wine.",
+        "",
+    ],
+)
+def test_an_answer_gaia_cannot_check_is_never_shown(said: str) -> None:
+    got = ask(Model({"found": True, "answer": said, "used": used()}))
+    assert got.how != "ai" and got.why_written == "failed" and (not said or said not in got.text)
+
+
+def test_steps_written_on_one_line_are_steps() -> None:
+    """A real model wrote its steps like this, and their numbers were taken for facts the help doesn't have."""
+    said = "1. Press **Undo** in the line after your decision. 2. After an hour, open the item. 3. Choose **Change it**."
+    got = ask(Model({"found": True, "answer": said, "used": used()}))
+    assert got.how == "ai" and help_panel.rich(got.text).count("<li>") == 3
+
+
+def test_an_answer_must_name_what_it_read() -> None:
+    assert ask(Model({"found": True, "answer": "Press **Undo**.", "used": ["made-up"]})).how != "ai"
+
+
+@pytest.mark.parametrize(
+    ("m", "why"),
+    [
+        (Model(AIFailed("down")), "failed"),
+        (Model(BudgetExceeded("spent")), "budget"),
+        (Model(RuntimeError("bug")), "failed"),
+        (Model(room=False), "budget"),
+        (Model(help_chat=False), "off"),
+        (Model(models_approved=False), "off"),
+    ],
+)
+def test_without_ai_the_written_help_answers(m: Model, why: str) -> None:
+    got = ask(m)
+    assert got.how != "ai" and got.why_written == why
+    if why == "off" or not m.room:
+        assert not m.seen
+
+
+def test_no_model_is_asked_what_is_already_written_or_not_about_gaia() -> None:
+    m = Model(RuntimeError("asked"))
+    question, answer = PAGES["Review queue"].asked[0]
+    assert ask(m, question.upper()).text == answer
+    assert ask(m, "what is the weather in Paris?").how == "none"
+    assert not m.seen
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "What was our net revenue in October?",
+        "How many customers do we have?",
+        "show me our sales last month",
+        "who are our top 10 customers",
+    ],
+)
+def test_a_question_for_the_data_is_told_no_without_ai(q: str) -> None:
+    """The button says Ask Gaia, so people will ask it for numbers (D-282)."""
+    m = Model(RuntimeError("asked"))
+    got = ask(m, q)
+    assert got.text.startswith("No. It explains Gaia") and "can't see your tables" in got.text and not m.seen
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "how much is the AI costing us this month",
+        "how many tables do we have",
+        "what is a business key",
+        "what are the rules we approved last week",
+        "how do I see our KPIs this month",
+    ],
+)
+def test_a_question_about_gaia_is_not_taken_for_one_about_data(q: str) -> None:
+    assert not svc.of_their_data(q)
+
+
+def test_personal_data_in_a_question_does_not_reach_the_model() -> None:
+    m = Model({"found": False, "answer": "", "used": []})
+    ask(m, "why is the approval for jane.doe@example.com waiting?")
+    assert m.seen and "jane.doe" not in m.seen[0]
+
+
+# How it is drawn --------------------------------------------------------------------------------------------
+def test_text_is_never_run_as_html() -> None:
+    assert help_panel.rich("**A** <script>x</script>") == "<p><b>A</b> &lt;script&gt;x&lt;/script&gt;</p>"
+    assert help_panel.rich("1. One\n2. Two") == "<ol><li>One</li><li>Two</li></ol>"
+    assert svc.plain("See [this](https://evil.example) or https://evil.example") == "See this or"
+
+
+def test_the_step_that_is_open_comes_with_who_does_it() -> None:
+    page = PAGES["Mapping workbench"]
+    step = next(s for s in page.steps.values() if s.staff)
+    assert "An engineer or admin does this step" in help_panel.about(page, step, False)
+    assert "An engineer or admin does this step" not in help_panel.about(page, step, True)
