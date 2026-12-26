@@ -1100,6 +1100,7 @@ READ_ACTIONS = frozenset(
         "mapping_sources",
         "mapping_workbench",
         "grouping_fix",
+        "only_in_this_workspace",
         "code_lists_waiting",
         "mapping_choices_waiting",
         "mapping_waiting_elsewhere",

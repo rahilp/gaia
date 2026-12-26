@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -63,4 +64,8 @@ def test_a_column_the_source_lacks_is_refused_and_old_checks_go(m: AppModel) -> 
     m.approve("mapping", mid, edits={"transform_expr": "upper(cust_hdr.CUST_NO)"})
     now = items.get_current(store, "mapping", mid)
     assert now["status"] == "approved" and now["transform_expr"] == "upper(cust_hdr.CUST_NO)"
-    assert "CUST_NO" in now["source_refs_json"].upper() and not now["validation_json"]
+    assert "CUST_NO" in now["source_refs_json"].upper()
+    # the old SQL's results are gone: these are of the SQL the person wrote, tried when it was saved
+    tried = json.loads(now["validation_json"])
+    assert tried["compiled"] and tried["expr"] == "UPPER(cust_hdr.CUST_NO)"
+    assert tried["reads"] == ["gaia_demo.erp2.cust_hdr.CUST_NO"]
