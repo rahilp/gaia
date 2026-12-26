@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from types import SimpleNamespace as N
 from typing import Any
 from unittest import mock
@@ -393,6 +394,29 @@ def test_a_local_migration_that_stopped_halfway_runs_again() -> None:
     st.update("gaia_install", {"migration_version": 9}, {"module": "core"})  # everything after it is there
     apply_migrations(st, "core")
     assert current_version(st, "core") == list_migrations("sqlite", "core")[-1].number
+
+
+def test_two_local_processes_can_add_the_same_column_at_once(tmp_path, monkeypatch) -> None:
+    """The other one adds it after this one has looked and before its script runs."""
+    st, other = (SQLiteStateStore(tmp_path / "state.db") for _ in range(2))
+    st.execute_script("CREATE TABLE t (a TEXT);")
+    look, looks = st._unless_there, []
+
+    def slow(m):
+        out = look(m)
+        looks.append(m.group(2))
+        if len(looks) == 1:
+            other.execute_script("ALTER TABLE t ADD COLUMN b TEXT;")
+        return out
+
+    monkeypatch.setattr(st, "_unless_there", slow)
+    st.execute_script("ALTER TABLE t ADD COLUMN b TEXT;\nALTER TABLE t ADD COLUMN c TEXT;")
+    st.insert("t", [{"a": "1", "b": "2", "c": "3"}])
+    assert other.select("t") == [{"a": "1", "b": "2", "c": "3"}]
+    with pytest.raises(
+        sqlite3.OperationalError, match="duplicate column"
+    ):  # another type isn't the same column
+        st.execute_script("ALTER TABLE t ADD COLUMN b INTEGER;")
 
 
 def test_a_failed_write_that_left_nothing_is_no_claim(m: Any) -> None:

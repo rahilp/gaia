@@ -398,6 +398,14 @@ def warnings_of(row: Row) -> list[str]:
     return [_OLD_WARNINGS.get(str(w), str(w)) for w in said]
 
 
+def before_approving(row: Row, under: Row | None, blind: Iterable[str] = ()) -> list[str]:
+    """``warnings_of`` a waiting change, after what it shows that the version on the table (``under``) hides."""
+    more = ""
+    if under is not None and row["status"] in _PENDING:
+        more = gov.shows_more(control_of(under), control_of(row), list(blind))
+    return [*([more] if more else []), *warnings_of(row)]
+
+
 def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
     """{readers, readers_total, days, warnings}: who queried the table lately and what may stop working."""
     out: dict[str, Any] = {"warnings": _warnings(g, c, st)}
@@ -746,7 +754,9 @@ def _chosen_params(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> dict[str
     if g.cfg.governance.policy_schema and not live and not drifted:
         col = c.column_name if c.kind == "mask" else None
         new["function"] = _function(g, c.kind, c.asset_id, col, c.params.get("pipeline"))
-    if c.kind == "mask" and row["proposed_by"] == SCANNER and (how := _chosen_way(g, c, row, sens)):
+    # a mask on the table keeps how it hides: an admin's general choice never loosens what was approved for a column
+    draft = c.kind == "mask" and row["proposed_by"] == SCANNER and not live
+    if draft and (how := _chosen_way(g, c, row, sens)):
         new["strategy"] = how
     return new if new != c.params else None
 

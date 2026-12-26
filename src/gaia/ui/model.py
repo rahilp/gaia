@@ -8371,18 +8371,22 @@ class AppModel:
         from gaia.services import governance
 
         out = []
-        for r in self._controls():
+        rows = self._controls()
+        under = governance.in_force(self.g, [r for r in rows if r["status"] in WAITING])
+        for r in rows:
             own = governance.proposer(r) == self.actor.name and not self.alone()
             if r["status"] not in WAITING or governance.unchecked(r) or own:
                 continue
             if not self.can_approve_access(str(r["asset_id"])):
                 continue
             c, checking = governance.expected(self.g, r)
+            on_it = under.get(str(r["control_id"]))
+            blind = self._blind([r, on_it] if on_it else [r])
             sees = who_sees(
                 c,
                 _loads(r.get("before_json"), {}) or {},
                 name_category(str(r.get("column_name") or "")),
-                self._blind([r]),
+                blind,
                 checking,
             )
             out.append(
@@ -8398,7 +8402,7 @@ class AppModel:
                     else None,
                     "by": governance.proposer(r),
                     "summary": str(r.get("summary") or ""),
-                    "warnings": governance.warnings_of(r),
+                    "warnings": governance.before_approving(r, on_it, blind),
                 }
             )
         return out
@@ -8589,7 +8593,8 @@ class AppModel:
         from gaia.domain.sensitivity import name_category
         from gaia.services import governance
 
-        blind = self._blind([row])
+        on_it = governance.in_force(self.g, [row]).get(str(row["control_id"]))
+        blind = self._blind([row, on_it] if on_it else [row])
         c, checking = governance.expected(self.g, row)
         return {
             "sees": who_sees(
@@ -8604,7 +8609,7 @@ class AppModel:
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": {
                 **(_loads(row.get("impact_json"), {}) or {}),
-                "warnings": governance.warnings_of(row),
+                "warnings": governance.before_approving(row, on_it, blind),
             },
             "unchecked": governance.unchecked(row),
             "needs": governance.not_chosen(self.g, governance.control_of(row)),
@@ -9145,7 +9150,7 @@ class AppModel:
         needs = new_schemas or [
             c for c in new_catalogs if not any(s.startswith(c + ".") for s in new_schemas)
         ]
-        # no script can open what isn't there
+        # probably a wrong name: the page says so, and gives the grants for it apart from these
         gone = self.not_there(needs)
         return {
             "not_there": gone,
@@ -9160,8 +9165,8 @@ class AppModel:
         }
 
     def not_there(self, places: Iterable[str]) -> dict[str, str]:
-        """The schemas and catalogs among ``places`` that Databricks says don't exist, each with the name that looks
-        most like it, or "". One Gaia may not see is not among them."""
+        """The schemas and catalogs among ``places`` that Databricks doesn't find, each with the name that looks most
+        like it, or "". It can also answer that for one Gaia may not see, so say both."""
         w: Any = self.g.extras.get("workspace")
         if w is None:
             return {}
