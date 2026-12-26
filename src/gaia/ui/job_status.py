@@ -42,7 +42,10 @@ STARTS_WHEN: dict[str, tuple[str, bool]] = {
     "gaia-map-propose": ("When a mapping project is created", False),
     "gaia-map-codegen": ("When every mapping in a project is decided", True),
     "gaia-map-match": ("Once your tables are described", True),
-    "gaia-pipe-draft": ("When the first mapping code is approved", True),
+    "gaia-pipe-draft": (
+        "When the first mapping code is approved, and when a table it loads has newer approved code",
+        True,
+    ),
     "gaia-gov-apply": ("When an access change is approved", False),
     "gaia-pipe-act": ("When a pipeline action is approved", False),
 }

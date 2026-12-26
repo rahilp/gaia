@@ -23,7 +23,7 @@ from gaia.services import module_setup, snapshot
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
 from gaia.services.roles import everywhere
-from gaia.ui import job_status, journey, need, redraw
+from gaia.ui import address, job_status, journey, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.build import strip
@@ -296,8 +296,12 @@ def page() -> None:
         ss["scope_seed"] = [*s["cfg"].scope.include, *[str(p) for p in goal["include"]]]
         ss.pop("scope_sel", None)
         ss["_scope_from_goal"] = True
+    said = address.opened(ui._URLS["Settings"], _address)
+    if said is not None and not goal["_fresh"]:
+        ss["set_page"] = said.get("section", "tables")
     if ss.get("set_page") not in PAGES:
         ss["set_page"] = "tables"
+    address.update()
     here = ss["set_page"]
     left, right = st.columns([1, 3.7], gap="large")
     with left, st.container(key="setnav"):
@@ -327,6 +331,11 @@ def page() -> None:
         else:
             ss.pop("_set_lost", None)
         draw(m, s, Draft(m, s["cfg"], s["saved"]))
+
+
+def _address() -> dict[str, str]:
+    here = str(st.session_state.get("set_page") or "")
+    return {"section": "" if here == "tables" else here}
 
 
 def _go(slug: str) -> None:

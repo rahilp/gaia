@@ -176,6 +176,93 @@ def pipeline_plan(g: Gaia, t: Target, *, stream: bool, no_key: Sequence[tuple[st
     return t.plan if isinstance(plan, list) else plan
 
 
+@dataclass
+class Kept:
+    """A table whose newer mapping code isn't approved yet, as the pipeline loads it today."""
+
+    project: str
+    project_id: str
+    main: Dataset
+    datasets: list[Dataset]
+    outputs: list[ColumnDef]
+    rules: list[str]
+
+
+def kept(g: Gaia, pid: str, waiting: Sequence[str]) -> list[Kept]:
+    """What the pipeline keeps loading while newer mapping code waits: the tables of these projects, from the
+    pipeline's own code, else from the code a redraft is compared with. Only for a mapping whose code was
+    approved before."""
+    row = items.get_current(g.store, "pipeline", pid)
+    if row is None:
+        return []
+    specs = [PipelineSpec.model_validate_json(row["spec_json"])]
+    if (against := compared_with(g, pid)) and (old := _spec_of(g, pid, against[0])):
+        specs.append(old)
+    out = []
+    for name in waiting:
+        project = load_project(g, name)
+        past = items.history(g.store, "map_artifact", artifact_id(project))
+        if not any(a["status"] in APPROVED for a in past) or past[-1]["status"] == Status.RETIRED.value:
+            continue
+        spec = next((s for s in specs if project.project_id in s.project_ids), None)
+        if spec and (one := _part(g, spec, project)):
+            out.append(one)
+    return out
+
+
+def _part(g: Gaia, spec: PipelineSpec, project: Project) -> Kept | None:
+    """One mapping's table in a pipeline: the table, the steps that fill it and its repeated-key check."""
+    target = project.model.target
+    by = {d.name: d.model_copy(deep=True) for d in spec.datasets}
+    main = next(
+        (d for d in by.values() if d.properties.get("gaia.mapping_project") == project.project_id),
+        by.get(target),
+    )
+    if main is None or main.name != target:  # the table has another name now, so the old code isn't for it
+        return None
+    names, todo = {main.name}, main.upstreams()
+    while todo:
+        d = by.get(todo.pop())
+        if d is not None and d.layer == "staging" and d.name not in names:
+            names.add(d.name)
+            todo += d.upstreams()
+    if f"{main.name}_key_check" in by:
+        names.add(f"{main.name}_key_check")
+    mine = [d for n, d in by.items() if n in names]
+    for d in mine:  # the masks of today are written in again after this
+        if d.masks:
+            d.masks = {}
+            if d is not main or d.kind.startswith("auto_cdc"):
+                d.columns = []
+    rules = [
+        rid
+        for rid in spec.post_update_rules
+        if (r := items.get_current(g.store, "dq_rule", rid))
+        and r["asset_id"] == main.target
+        and r["status"] in APPROVED
+    ]
+    return Kept(project.name, project.project_id, main, mine, spec.outputs.get(target, []), rules)
+
+
+def _with_kept(spec: PipelineSpec, extra: dict[str, Any], keep: Sequence[Kept]) -> None:
+    """Add the kept tables to a new draft. One that reads a table the pipeline no longer has can't be kept."""
+    keep = [k for k in keep if k.main.name not in {d.name for d in spec.datasets}]
+    while True:
+        there = {d.name for d in spec.datasets} | {d.name for k in keep for d in k.datasets}
+        fits = [k for k in keep if all(set(d.upstreams()) <= there for d in k.datasets)]
+        if len(fits) == len(keep):
+            break
+        keep = fits
+    for k in keep:
+        spec.datasets += k.datasets
+        spec.project_ids.append(k.project_id)
+        spec.outputs[k.main.name] = k.outputs
+        spec.post_update_rules = sorted({*spec.post_update_rules, *k.rules})
+        extra["notes"].append(
+            f"{k.main.name}: keeps loading with the code that was approved before, until its newer code is approved"
+        )
+
+
 def branch_name(target: str, bp: Plan) -> str:
     return f"stg_{target}_{slug(str(bp.project.branch or AssetRef.parse(bp.driving).schema_))}"
 
@@ -266,12 +353,17 @@ def _kept(g: Gaia, area: str, schema: str) -> str:
     return usual if f"{old.catalog}.{old.schema_}".lower() == usual.lower() else schema
 
 
-def build_spec(g: Gaia, area: str, targets: list[Target]) -> tuple[PipelineSpec, dict[str, Any]]:
+def build_spec(
+    g: Gaia, area: str, targets: list[Target], keep: Sequence[Kept] = ()
+) -> tuple[PipelineSpec, dict[str, Any]]:
     first = AssetRef.parse(targets[0].plan.target_object)
     schema = _kept(g, area, g.cfg.pipeline_dev_schema(f"{first.catalog}.{first.schema_}"))
     catalog, sch = schema.split(".", 1)
     others = {t.plan.target_object: t.project.model.target for t in targets}
-    names = {t.project.model.target.lower() for t in targets}
+    others |= {
+        k.main.target: k.main.name for k in keep if k.main.target and k.main.name not in others.values()
+    }
+    names = {n.lower() for n in others.values()}
     datasets: list[Dataset] = []
     extra: dict[str, Any] = {
         "expectations": 0,
@@ -600,11 +692,13 @@ def owned_elsewhere(g: Gaia, pid: str, objects: list[str]) -> list[str]:
 
 def draft(g: Gaia, projects: list[str], *, actor: str = ACTOR) -> DraftStats:
     stats = DraftStats()
+    waiting: list[str] = []
     groups: dict[str, list[Target]] = {}
     for name in projects:
         t = approved_target(g, name)
         if isinstance(t, list):
             stats.waiting[name] = t
+            waiting.append(name)
             continue
         groups.setdefault(t.area, []).append(t)
     land = landing_spec(g)
@@ -619,13 +713,27 @@ def draft(g: Gaia, projects: list[str], *, actor: str = ACTOR) -> DraftStats:
         sdp = [t for t in all_targets if t not in jobs]
         for style, targets in (("sdp", sdp), ("sql_job", jobs)):
             if targets:
-                _draft_area(g, area, targets, style, stats, actor)
+                _draft_area(g, area, targets, style, stats, actor, waiting)
     return stats
 
 
-def _draft_area(g: Gaia, area: str, targets: list[Target], style: str, stats: DraftStats, actor: str) -> None:
-    spec, extra = build_spec(g, area, targets) if style == "sdp" else build_job_spec(g, area, targets)
-    pid = spec.pipeline_id
+def _draft_area(
+    g: Gaia,
+    area: str,
+    targets: list[Target],
+    style: str,
+    stats: DraftStats,
+    actor: str,
+    waiting: Sequence[str] = (),
+) -> None:
+    pid = pipeline_id(area if style == "sdp" else f"{area} jobs")
+    row = items.get_current(g.store, "pipeline", pid)
+    if row is not None and row["status"] == Status.RETIRED.value:
+        stats.waiting[area] = ["its pipeline was retired. Reopen it to have it drafted again"]
+        return
+    keep = kept(g, pid, waiting)
+    spec, extra = build_spec(g, area, targets, keep) if style == "sdp" else build_job_spec(g, area, targets)
+    _with_kept(spec, extra, keep)
     clash = owned_elsewhere(g, pid, [d.target for d in spec.published() if d.target])
     if clash or not spec.published():
         stats.refused[spec.subject_area] = clash + extra["problems"] or ["nothing to build"]
@@ -895,6 +1003,15 @@ def mapping_moved(g: Gaia, pid: str) -> bool:
             past = items.history(g.store, "map_artifact", str(now["artifact_id"]))
             then = [v for v in past if (canonical_time(v.get("proposed_at")) or "") <= at]
             if then and _made(then[-1]) != _made(now):
+                return True
+            # code that waited while the pipeline kept the one before it, and is approved now
+            before = [v for v in past if v["status"] in APPROVED and int(v["version"]) < int(now["version"])]
+            if (
+                now["status"] in APPROVED
+                and before
+                and (canonical_time(now.get("reviewed_at")) or "") > at
+                and _made(before[-1]) != _made(now)
+            ):
                 return True
     return False
 

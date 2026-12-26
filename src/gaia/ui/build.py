@@ -1084,6 +1084,38 @@ def _runs_as(m: AppModel) -> str:
     return str(cache["job_principal"])
 
 
+def _keep_loaded(m: AppModel, project_id: str) -> None:
+    """The next step of a built table: a pipeline, so that it doesn't stay as it was on the day it was built."""
+    if "pipelines" not in m.installed():
+        return
+    if (p := m.pipeline_of(project_id)) is not None:
+        text(
+            "The pipeline of this table was retired, so nothing new is released for it."
+            if p["status"] == "retired"
+            else "A pipeline keeps this table loaded."
+            if "prod" in loads(p.get("deployed_json"), {})
+            else "This table is in a pipeline. It loads new rows once the pipeline is released."
+        )
+        if st.button("Open its pipeline", key="build_pipe", width="stretch"):
+            st.session_state["pipe_next"] = str(p["pipeline_id"])
+            ui._open_step("Pipelines")
+        return
+    text("<b>Next: keep it loaded.</b> The table has the rows of today. A pipeline adds the new ones.")
+    if job_status.state(m, "gaia-pipe-draft").busy:
+        meta("Gaia is writing pipelines now. You find the code under Pipelines.")
+        job_status.watch(m, {"gaia-pipe-draft": None})
+    elif m.can_run_jobs() and not m.read_only():
+        if (
+            st.button("Put it in a pipeline", key="build_pipe", type="primary", width="stretch")
+            and ui._guard(m.start_job, "gaia-pipe-draft", again=True) is not None
+        ):
+            ui._run().clear()
+            ui._done("Started. Gaia writes the pipeline, and you approve it under Pipelines.")
+        meta("Gaia writes the code. Nothing runs until you approve it.")
+    else:
+        meta("An engineer or admin can draft it under Pipelines.")
+
+
 def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) -> None:
     aid, status = str(art["artifact_id"]), str(art["status"])
     waiting = status in WAITING
@@ -1098,7 +1130,10 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             ("Rows", f"About {int(n):,}" if n is not None else ""),
             ("Runs as", e(_runs_as(m))),
             ("Status", "" if waiting else status_chip(status)),
-            ("Approved by", "" if waiting else e(str(art.get("reviewer") or ""))),
+            (
+                "Sent back by" if status == "rejected" else "Approved by",
+                "" if waiting else e(str(art.get("reviewer") or "")),
+            ),
         ]
     )
     if art.get("publish_error"):
@@ -1127,6 +1162,13 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             if status == "approved"
             else e(str(art.get("review_note") or ""))
         )
+        if status == "rejected":
+            text(
+                "Change the mappings in the step Review mappings. Then generate the code again, and it comes back here."
+                + (" Until then the table stays as it is." if m.built_before(str(art["project_id"])) else "")
+            )
+        if status == "published":
+            _keep_loaded(m, str(art["project_id"]))
         if st.button("Open the full page", key=f"build_open_{aid}", type="tertiary"):
             ui._open_item("map_artifact", aid)
         return

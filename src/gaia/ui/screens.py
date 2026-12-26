@@ -1706,7 +1706,7 @@ CHOICE_WORDS: dict[str, dict[str, str]] = {
         "most_complete": "First system that has a value",
     },
     "action": {
-        "quarantine": "Keep it aside in a quarantine table",
+        "quarantine": "Keep it aside",
         "drop": "Drop it",
         "fail": "Stop the load",
         "warn": "Load it and count it",
@@ -2062,6 +2062,11 @@ RETIRE_EFFECT = {
     "kpi": "Dashboards and Genie can't use this KPI any more. You can reopen it later.",
     "match_set": "If you retire the rules, Gaia stops updating the table. It stays as it is, and your answers are kept.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
+    "pipeline": "Gaia doesn't draft or release this pipeline any more. What already runs in Databricks keeps running "
+    "until someone pauses its job there. You can reopen it later.",
+    "pipeline_artifact": "Gaia can't deploy this code any more. What already runs in Databricks keeps running.",
+    "pipeline_expectation": "Gaia takes the check out and writes the pipeline's code again, for you to approve.",
+    "pipeline_source": "The pipeline's code stays as it is. Gaia no longer shows this source as confirmed.",
 }
 
 
@@ -2910,6 +2915,8 @@ def _decide(
     if advice:
         shown = {**row, "advice": advice["says"]}
     ask = asks.ask_for(item_type, shown, question(item_type, shown))
+    if ask and item_type == "pipeline_artifact" and m.alone():
+        ask = asks.in_one(ask, shown)
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if owner_call:

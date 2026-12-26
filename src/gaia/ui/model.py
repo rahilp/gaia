@@ -1228,6 +1228,8 @@ READ_ACTIONS = frozenset(
         "failing_rules",
         "last_stats",
         "release_ask",
+        "pipeline_of",
+        "outside_pipelines",
         "in_catalog",
         "outside_changes",
         "legal_hold",
@@ -3563,6 +3565,14 @@ class AppModel:
             )
         if item_type == "kpi":
             out = self._own_formula_too(out, note, ob)
+        if (
+            item_type == "pipeline_artifact"
+            and out["status"] in items.WAITING
+            and ob is None
+            and self.alone()
+        ):
+            # a breaking change: its impact is accepted, and an admin alone means the code with it (D-255)
+            out = self.review.approve(item_type, item_id, self.actor, note=note)
         if before is not None:
             self._regenerate(before)
         self._redraft(item_type, out)
@@ -3715,15 +3725,21 @@ class AppModel:
         if item_type in ("mapping", "map_join", "map_filter", "map_aggregation", "map_branch"):
             self._code_again(str(row.get("project_id") or ""))
             return
-        if item_type != "pipeline_expectation" or not self.can_run_jobs():
+        if item_type not in ("pipeline_expectation", "map_artifact") or not self.can_run_jobs():
             return
         from gaia.services.pipelines.draft import out_of_step
 
+        pid = str(row.get("pipeline_id") or "")
         try:
-            if out_of_step(self.g, str(row["pipeline_id"])):
+            if item_type == "map_artifact":  # a pipeline that loads this table takes its newer code
+                loads_it = self.pipeline_of(str(row["project_id"]))
+                if row["status"] not in DONE or not loads_it or loads_it.get("status") == "retired":
+                    return
+                pid = str(loads_it["pipeline_id"])
+            if out_of_step(self.g, pid):
                 self.start_job("gaia-pipe-draft", again=True)
         except Exception as e:  # the decision stands, and the release says what is missing
-            log.warning("couldn't start the pipeline draft for %s: %s", row.get("pipeline_id"), e)
+            log.warning("couldn't start the pipeline draft for %s: %s", pid, e)
 
     def build_stopped(self, art: Row) -> bool:
         """Approved code whose table isn't built while no run is building it: the run was cut off or never started.
@@ -3828,6 +3844,11 @@ class AppModel:
 
     def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
         row = self.review.retire(item_type, item_id, self.actor, reason=reason)
+        if item_type == "pipeline_expectation":
+            # Gaia itself retires a check that left the code. One a person takes out has to leave the code first,
+            # so it counts as turned down, and the code is written again without it (D-222).
+            self.review.reopen(item_type, item_id, self.actor, note=reason)
+            return self.reject(item_type, item_id, reason)
         self._withdraw(item_type, row)
         return row
 
@@ -4362,6 +4383,37 @@ class AppModel:
         if not s.table_exists("gaia_pipelines"):
             return []
         return s.select("gaia_pipelines", {"is_current": True}, order_by="subject_area")
+
+    def pipeline_of(self, project_id: str) -> Row | None:
+        """The pipeline that loads this mapping's table, also one that was retired. None when there is none."""
+        return next(
+            (p for p in self.pipelines() if project_id in (items.loads(p.get("project_ids_json"), []) or [])),
+            None,
+        )
+
+    def outside_pipelines(self) -> dict[str, list[str]]:
+        """Mapping projects with code whose newest approved version no pipeline loads: ``new`` ones are in no
+        pipeline yet and can go in, ``newer`` ones keep their approved code while newer code waits, and the pipeline
+        of ``retired`` ones was retired."""
+        out: dict[str, list[str]] = {"new": [], "newer": [], "retired": []}
+        if not self.g.store.table_exists("gaia_map_artifacts"):
+            return out
+        arts = {
+            str(a["project_id"]): a for a in self.g.store.select("gaia_map_artifacts", {"is_current": True})
+        }
+        for p in self.mapping_projects():
+            art = arts.get(str(p["project_id"]))
+            if art is None or (p.get("status") or "active") != "active":
+                continue
+            pipe = self.pipeline_of(str(p["project_id"]))
+            loaded = pipe is not None
+            if pipe is not None and pipe["status"] == "retired":
+                out["retired"].append(str(p["name"]))
+            elif loaded and art["status"] in items.WAITING:
+                out["newer"].append(str(p["name"]))
+            elif not loaded and art["status"] in DONE:
+                out["new"].append(str(p["name"]))
+        return out
 
     def next_pipeline(self, pid: str) -> Row | None:
         """Another pipeline whose code waits for a decision, to move on to after this one."""
@@ -7187,7 +7239,9 @@ class AppModel:
             going = "not built yet" if stopped else "being built"
             built = f"{art['published']} built" + (f", {art['approved']} {going}" if art["approved"] else "")
             if project and not art["published"] and self._built_before(project):
-                built = "Built. New code " + (f"is {going}" if art["approved"] else "waits")
+                built = "Built. New code " + (
+                    f"is {going}" if art["approved"] else "waits" if art["waiting"] else "was sent back"
+                )
             return [
                 Step(
                     "project",
