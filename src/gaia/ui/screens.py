@@ -38,7 +38,8 @@ from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.regroup import NotGrouped
 from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
-from gaia.services.semantics.brief import without_ids
+from gaia.services.semantics.brief import version_name, without_ids
+from gaia.services.semantics.today import outside_words
 from gaia.ui import (
     asks,
     brand,
@@ -1905,6 +1906,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                     )
                 )
                 edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
+                edits = _meaning_too(m, item_type, row, edits, f"chg_{item_id}")
                 note = st.text_input("Why the change", key=f"chg_note_{item_id}")
                 if (
                     need.button("Save change", needs=edits, say="Change something first.", type="primary")
@@ -2104,6 +2106,23 @@ def _open_by_id(current: tuple[str, str] | None) -> None:
 
 def _part(title: str) -> None:
     st.markdown(f'<div class="panel-title part">{html.escape(title)}</div>', unsafe_allow_html=True)
+
+
+def _meaning_too(
+    m: AppModel, item_type: str, row: dict[str, Any], edits: dict[str, Any] | None, key: str
+) -> dict[str, Any] | None:
+    """A KPI whose formula was changed and whose words weren't: offer words for the new formula, taken unless the
+    person says no."""
+    if item_type != "kpi" or not edits or "expression_sql" not in edits or "business_definition" in edits:
+        return edits
+    said = m.kpi_words(str(row["source_asset"]), str(edits["expression_sql"]))
+    st.warning(
+        "You changed the formula, and its meaning still describes the one before.",
+        icon=":material/edit_note:",
+    )
+    if said and st.checkbox(f"Change the meaning to: “{md_plain(said)}”", value=True, key=f"{key}_words"):
+        return {**edits, "business_definition": said}
+    return edits
 
 
 INLINE_EDIT = ("column_meaning", "table_meaning", "table_description", "dq_rule")
@@ -2385,6 +2404,13 @@ def _item_details(
             _own_rows(dr["samples"])
     if d.get("today"):
         st.markdown(f"**On today's data this gives:** {html.escape(d['today'])}")
+        if item_type == "kpi" and not ro:
+            from gaia.ui import build
+
+            got = build.kpi_day(m, [row], "item").get(item_id)
+            build.kpi_numbers_said(got)
+    if item_type == "kpi" and not ro and (used := m.kpi_uses([row]).get(item_id)):
+        st.markdown(f"**Used:** {html.escape(used)}")
     if item_type == "dq_correction":
         from gaia.ui.steps import corrected_home, correction_values
 
@@ -2395,7 +2421,10 @@ def _item_details(
             st.warning(f"Not in the corrected table yet: {row['publish_error']}")
     if d.get("variants"):
         _part("Variants side by side")
-        shown = [{k: x for k, x in v.items() if not k.startswith("used_by")} for v in d["variants"]]
+        shown = [
+            {**{k: x for k, x in v.items() if not k.startswith("used_by")}, "variant_id": version_name(str(v.get("variant_id") or ""))}
+            for v in d["variants"]
+        ]  # fmt: skip
         _table(_df(shown), hide_index=True)
     if d.get("validation") and item_type == "map_artifact":
         from gaia.ui import build
@@ -2458,9 +2487,11 @@ def _item_details(
         a, b = st.columns(2)
         gone = not dr.get("platform_value")
         a.text_area(
-            "In Databricks now", "It isn't there any more." if gone else dr["platform_value"], disabled=True
+            "In Databricks now",
+            "It isn't there any more." if gone else outside_words(dr["platform_value"]),
+            disabled=True,
         )
-        b.text_area("Approved in Gaia", dr.get("gaia_value") or "", disabled=True)
+        b.text_area("Approved in Gaia", outside_words(dr.get("gaia_value")), disabled=True)
         by = dr.get("changed_by")
         st.caption(
             (f"Changed by {by}. " if by else "Databricks doesn't say who changed it. ")
@@ -2736,6 +2767,7 @@ def _decide(
     if not in_place and item_type != "dq_correction":  # what was tried is what is approved
         with a.popover("Edit and approve"):
             edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
+            edits = _meaning_too(m, item_type, row, edits, f"edit_{item_id}")
             if item_type == "kpi":
                 st.caption(
                     "If you change the formula, it is saved and "
@@ -4495,6 +4527,11 @@ def _review_list(
     page = min(int(st.session_state.get(f"{key}_page", 0)), pages - 1)
     start = page * page_size
     going = desk.going(m, f"approve_{key}")
+    day: dict[str, dict[str, str]] = {}
+    if kpis := [r for r in rows[start : start + page_size] if r["item_type"] == "kpi"]:
+        from gaia.ui.build import kpi_day
+
+        day = kpi_day(m, kpis, f"wait_{key}")
     for r in rows[start : start + page_size]:
         t, iid = r["item_type"], r["item_id"]
         # already being approved with the others
@@ -4502,6 +4539,10 @@ def _review_list(
         with st.container(border=True, key=f"rc_{key}_{iid}"):
             c = st.columns([3, 1.4], vertical_alignment="center")
             c[0].markdown(_card(r, thr), unsafe_allow_html=True)
+            if t == "kpi" and (now := day.get(str(r["kpi_id"]))):
+                c[0].markdown(f"**{md_plain(now['says'])}**")
+                if now["copies"]:
+                    c[0].warning(now["copies"], icon=":material/content_copy:")
             act = c[1].container(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
@@ -5490,13 +5531,33 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         definition = st.text_area("Business definition", str(k.get("business_definition") or ""), height=80)
         note = st.text_input("Note (optional)", key=f"{key}_note_{kid}", placeholder="Why this change")
         saved = st.form_submit_button(button, type="primary")
+    asks = f"{key}_words_{kid}"
+    if saved:
+        st.session_state.pop(asks, None)
+        old = str(k.get("business_definition") or "").strip()
+        if sql.strip() != str(k["expression_sql"]).strip() and definition.strip() == old:
+            st.session_state[asks] = (sql, picked, definition, note, m.kpi_words(str(k["source_asset"]), sql))
+    if held := st.session_state.get(asks):  # the formula was changed and what it means wasn't
+        sql, picked, definition, note, said = held
+        st.warning(
+            "You changed the formula, and the definition still describes the one before."
+            + (f" Gaia suggests: “{said}”" if said else " Change it above, or save it as it is."),
+            icon=":material/edit_note:",
+        )
+        bar = button_row(f"{asks}_bar")
+        new = bool(said) and bar.button("Save with these words", type="primary", key=f"{asks}_new")
+        saved = new or bar.button("Save with the old words", key=f"{asks}_old")
+        definition = said if new else definition
     if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note)) is not None:
+        st.session_state.pop(asks, None)
         _formula_waits(row)
         if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
             m.start_job(PUBLISH_JOB, again=True)
-        _shut()
         _run().clear()
-        st.rerun()
+        if _waits(row):
+            _shut()
+            st.rerun()
+        _done(f"{k['name']} is saved as version {row['version']}. Gaia publishes it now.")
 
 
 def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
@@ -5509,7 +5570,18 @@ def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
         cols = m.kpi_columns(str(k["source_asset"]))
         dims = ", ".join(cols.get(d, d) for d in fix.get("dimensions") or [])
         st.caption(f"Broken down by {dims}." if dims else "No breakdown columns.")
-        if fix.get("same_number"):
+        if fix.get("built") is False:
+            st.caption(
+                "Gaia tried it on the table, and it runs. The app may not make views here, so it couldn't try it in the "
+                "metric view. When you approve it, the publishing job does that first, and it replaces nothing "
+                "if it fails."
+            )
+            if not fix.get("same_number"):
+                st.warning(
+                    "The formula that failed gives no number to compare with. Check that this one means the same.",
+                    icon=":material/warning:",
+                )
+        elif fix.get("same_number"):
             st.caption("Tested: it publishes and gives the same number as the certified calculation.")
         else:
             st.warning(

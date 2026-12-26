@@ -23,7 +23,13 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService, kpi_owner, same_formula
 from gaia.services.semantics.discover import slug
-from gaia.services.semantics.sql import check_expr, check_measure, measure_columns, not_a_number, variant_sql
+from gaia.services.semantics.sql import (
+    check_expr,
+    check_measure,
+    checked_formula,
+    measure_columns,
+    variant_sql,
+)
 
 
 @dataclass
@@ -265,7 +271,7 @@ def certify(
             sql, found = str(cand["proposed_sql"]), PROPOSED_FORMULA
         else:
             raise ValueError(f"{c.name}: give a variant or the SQL")
-        sql = check_measure(g, asset, sql)
+        sql = (checked_formula if c.expression_sql else check_measure)(g, asset, sql)
         if c.expression_sql:
             found = _found(cand, variants, sql)
             if found is None:
@@ -456,7 +462,9 @@ def fix_kpi(
         raise ValueError("This KPI was removed. Reopen it first.")
     rv._require(actor, current, "kpi", action="approve")
     asset = str(current["source_asset"])
-    sql = check_measure(g, asset, expression_sql)
+    # words and breakdowns alone don't have to wait for a table that gives nothing today
+    same = same_formula(expression_sql, current["expression_sql"])
+    sql = (check_measure if same else checked_formula)(g, asset, expression_sql)
     dims = clean_dimensions(g, asset, dimensions)
     meaning = definition.strip() or current["business_definition"]
     if not same_formula(sql, current["expression_sql"]) and not _gaias_fix(current, sql):
@@ -615,9 +623,7 @@ def define_kpi(
     )  # the author fixing their own proposal before the owner sees it
     if current is not None and current.get("status") not in replaceable and not own_draft:
         raise ValueError(f"{name} already exists on this table; change it in the library instead")
-    sql = check_measure(g, source_asset, expression_sql)
-    if why := not_a_number(g, source_asset, sql):
-        raise ValueError(why)
+    sql = checked_formula(g, source_asset, expression_sql)
     dims = clean_dimensions(g, source_asset, list(dimensions or []))
     return _by_hand(
         g,

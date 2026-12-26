@@ -139,6 +139,20 @@ def test_nothing_to_compare_with_is_said(base, monkeypatch):
     assert fix["expression_sql"] == "COUNT(*)" and fix["same_number"] is False
 
 
+def test_a_fix_the_app_may_not_try_is_offered_for_the_job_to_check(base, monkeypatch):
+    """The app may not make a view here, so every fix it wrote was thrown away and the page didn't say why."""
+    g, _, _ = _break(base, ["COUNT(*)"], monkeypatch, expr="SUM(GONE_COLUMN) + 0")
+
+    def refuse(view, text):
+        raise RuntimeError("[PERMISSION_DENIED] User does not have CREATE TABLE on schema metrics")
+
+    monkeypatch.setattr(g.publisher, "create_metric_view", refuse)
+    m = AppModel(g, FINANCE)
+    fix = m.find_kpi_fix(_revenue(g)["kpi_id"])
+    assert fix["expression_sql"] == "COUNT(*)" and fix["built"] is False
+    assert "no column called GONE_COLUMN" in fix["tried"][0]["error"] or "failed" in fix["tried"][0]["error"]
+
+
 def test_a_missing_grant_is_not_a_formula_problem(base, monkeypatch):
     g, _, backend = _break(base, [], monkeypatch)
     kpi = _revenue(g)

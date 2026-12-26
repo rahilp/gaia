@@ -1,0 +1,236 @@
+"""What a table's KPIs come to on today's data, and whether exact copies of rows count twice in them.
+
+A row loaded twice is added up twice, and nothing in the number shows it. So the numbers are worked out a second
+time over one of each row when the table has copies. The table is read once for all of its KPIs together. Nothing
+is stored."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import sqlglot
+from sqlglot import exp
+
+from gaia.adapters.base import Row
+from gaia.domain.assets import AssetRef
+from gaia.domain.scrub import scrub_error
+from gaia.services import sqlsafe
+from gaia.services.container import Gaia
+from gaia.services.mapping import copies
+from gaia.services.quality.correct_sql import comparable
+from gaia.services.semantics.sql import formula_error, read_from
+
+log = logging.getLogger(__name__)
+_SHARE = frozenset({"rate", "share", "percent", "percentage", "ratio"})
+
+
+def _safe(sql: str) -> str:
+    tree = sqlsafe.parse_one(sql)
+    sqlsafe.check_expression(tree)
+    return sqlsafe.render(tree)
+
+
+def _values(g: Gaia, table: str, formulas: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """(formula's key -> its value, key -> why there is none). One statement; one that breaks it is found alone."""
+    if not formulas:
+        return {}, {}
+    ids = list(formulas)
+    cols = ", ".join(f"{formulas[k]} AS v{i}" for i, k in enumerate(ids))
+    try:
+        got = g.engine.sql(f"SELECT {cols} FROM {table} AS source")[0]
+        return {k: got[f"v{i}"] for i, k in enumerate(ids)}, {}
+    except Exception as e:
+        if len(ids) == 1:
+            return {}, {ids[0]: scrub_error(formula_error(e), 200)}
+    out: dict[str, Any] = {}
+    why: dict[str, str] = {}
+    for k in ids:
+        one, failed = _values(g, table, {k: formulas[k]})
+        out |= one
+        why |= failed
+    return out, why
+
+
+def numbers(g: Gaia, asset: str, formulas: Mapping[str, str]) -> dict[str, Any]:
+    """``values`` and ``without`` (over one of each row; empty when there are no copies) by the keys of
+    ``formulas``, ``why`` for the ones that don't run, and ``rows`` and ``copies`` of the table the KPIs read."""
+    why: dict[str, str] = {}
+    safe: dict[str, str] = {}
+    for k, sql in formulas.items():
+        try:
+            safe[k] = _safe(sql)
+        except sqlsafe.UnsafeSQL as e:
+            why[k] = str(e)
+    ref = read_from(g, asset)
+    table = g.engine.table_name(ref)
+    values, failed = _values(g, table, safe)
+    out: dict[str, Any] = {
+        "asset": asset,
+        "values": values,
+        "why": {**why, **failed},
+        "without": {},
+        "rows": None,
+        "copies": 0,
+    }
+    try:
+        if values and comparable(g.collector.describe(AssetRef.parse(asset))):
+            out["rows"], out["copies"] = copies.count(g, asset, table)
+        if out["copies"]:
+            each = copies.one_of_each(g, asset, table)
+            out["without"], _ = _values(g, each, {k: safe[k] for k in values})
+    except Exception as e:  # the numbers stand; only the look for copies failed
+        log.info("no look for copies in %s: %s", asset, scrub_error(e, 200))
+    return out
+
+
+# --- in words ---------------------------------------------------------------------------------------------------
+def _bare(n: Any) -> Any:
+    while isinstance(n, exp.Paren | exp.Cast | exp.TryCast | exp.Round | exp.Nullif | exp.Coalesce):
+        n = n.this
+    return n
+
+
+def _one_or_nothing(n: Any) -> bool:
+    """CASE WHEN … THEN 1 ELSE 0 END, or the same with IF."""
+    n = _bare(n)
+    if isinstance(n, exp.If):
+        ends = [n.args.get("true"), n.args.get("false")]
+    elif isinstance(n, exp.Case):
+        ends = [*(x.args.get("true") for x in n.args.get("ifs") or []), n.args.get("default")]
+    else:
+        return False
+    said = [_bare(x) for x in ends if x is not None]
+    return all(
+        isinstance(x, exp.Null) or (isinstance(x, exp.Literal) and x.name in ("0", "1", "0.0", "1.0"))
+        for x in said
+    )
+
+
+def _counts(n: Any) -> str:
+    """ "rows" or "things" for a count of rows or of different values, else nothing."""
+    n = _bare(n)
+    if isinstance(n, exp.Mul):  # 1.0 * COUNT(…), written to get a fraction
+        ones = [x for x in (n.this, n.expression) if _bare(x).name in ("1", "1.0")]
+        n = _bare(n.expression if ones and ones[0] is n.this else n.this) if ones else n
+    if isinstance(n, exp.Filter):
+        n = n.this
+    if isinstance(n, exp.CountIf) or (isinstance(n, exp.Sum) and _one_or_nothing(n.this)):
+        return "rows"
+    if isinstance(n, exp.Count):
+        return "things" if isinstance(n.this, exp.Distinct) else "rows"
+    return ""
+
+
+def is_share(sql: str) -> bool:
+    """Whether a formula divides a part of the rows by all of them, so its number is a percentage."""
+    try:
+        tree = _bare(sqlglot.parse_one(sql, dialect="databricks"))
+    except Exception:
+        return False
+    if isinstance(tree, exp.Avg):
+        return _one_or_nothing(tree.this)
+    if not isinstance(tree, exp.Div):
+        return False
+    top, under = _counts(tree.this), _counts(tree.expression)
+    if top == under == "things":  # members by shop isn't a share, active members of all members is
+        a, b = ({c.name.lower() for c in _bare(x).find_all(exp.Column)} for x in (tree.this, tree.expression))
+        return bool(b) and b <= a
+    return bool(top) and under == "rows"
+
+
+def say(value: Any, name: str = "", sql: str = "") -> str:
+    """A KPI's number for people: a share as a percentage, others with the digits that matter."""
+    v = float(value)
+    if 0 <= v <= 1 and (_SHARE & set(re.findall(r"[a-z]+", name.lower())) or (sql and is_share(sql))):
+        return f"{v:.1%}"
+    if abs(v) < 1 and v:
+        return f"{v:,.4g}"
+    return f"{v:,.2f}".rstrip("0").rstrip(".")
+
+
+def _leave_out(g: Gaia, asset: str) -> str:
+    """What a person does so that the copies no longer count, from where this table stands."""
+    found = []
+    if g.store.table_exists("gaia_dq_corrections"):
+        found = g.store.select(
+            "gaia_dq_corrections", {"asset_id": asset, "kind": "drop_copies", "is_current": True}
+        )
+    states = {str(r["status"]) for r in found}
+    use = "then choose Use the corrected data for this table's KPIs there"
+    if states & {"approved", "published"}:
+        return "Under Data quality, choose Use the corrected data for this table's KPIs"
+    if states & {"proposed", "needs_owner"}:
+        return f"Under Data quality, approve the correction that drops exact copies, {use}"
+    return (
+        "Under Data quality, approve or add the rule that the ID of this table is unique. When it fails, Gaia drafts the "
+        f"correction that drops the copies. Approve it, {use}"
+    )
+
+
+def copies_said(g: Gaia, asset: str, seen: Mapping[str, Any], key: str, name: str = "", sql: str = "") -> str:
+    """What exact copies do to this KPI's number and what to do about them. Empty when they change nothing."""
+    n, before, after = int(seen.get("copies") or 0), seen["values"].get(key), seen["without"].get(key)
+    if not n or before is None or after is None or say(before, name, sql) == say(after, name, sql):
+        return ""
+    table = AssetRef.parse(asset).table
+    are = "row is an exact copy" if n == 1 else "rows are exact copies"
+    return (
+        f"{n:,} of the {int(seen['rows'] or 0):,} {are} of another row in {table}, so {'it counts' if n == 1 else 'they count'} "
+        f"twice. Without {'it' if n == 1 else 'them'} this KPI is {say(after, name, sql)}, not {say(before, name, sql)}. "
+        f"Gaia recommends leaving the extra copies out. {_leave_out(g, asset)}."
+    )
+
+
+KIND_TOTAL, KIND_SHARE, KIND_AVERAGE = "total", "share", "average"
+_FILLER = frozenset(
+    {"total", "sum", "average", "avg", "mean", "rate", "share", "percent", "percentage", "ratio", "number", "count"}
+    | {"flag", "is", "of", "the", "per", "by", "all", "a", "an", "and", "in", "for"}
+)  # fmt: skip
+
+
+def kind_of(name: str, sql: str = "") -> str:
+    said = set(re.findall(r"[a-z]+", name.lower()))
+    if said & _SHARE or (sql and is_share(sql)):
+        return KIND_SHARE
+    if said & {"average", "avg", "mean", "per"}:
+        return KIND_AVERAGE
+    try:
+        tree = _bare(sqlglot.parse_one(sql, dialect="databricks")) if sql else None
+    except Exception:
+        tree = None
+    return KIND_AVERAGE if isinstance(tree, exp.Avg | exp.Div) else KIND_TOTAL
+
+
+def same_as_official(name: str, asset: str, kpis: Sequence[Row], sql: str = "") -> Row | None:
+    """The KPI of this table that already says what ``name`` would: the same kind of number about the same words.
+    Two of them would show two numbers for one thing."""
+    from gaia.domain.unfamiliar import words
+
+    about = {w.lower() for w in words(name)} - _FILLER
+    kind = kind_of(name, sql)
+    for k in kpis:
+        if str(k["source_asset"]).lower() != asset.lower():
+            continue
+        other = {w.lower() for w in words(str(k["name"]))} - _FILLER
+        near = bool(about and other) and (about <= other or other <= about)
+        if near and kind_of(str(k["name"]), str(k["expression_sql"])) == kind:
+            return k
+    return None
+
+
+def outside_words(text: Any) -> str:
+    """A measure as a drift event keeps it, in words: its formula and its meaning, without Gaia's date stamp."""
+    from gaia.services.semantics.metricview import _CERT
+
+    try:
+        m = json.loads(str(text or ""))
+    except ValueError:
+        return str(text or "")
+    if not isinstance(m, dict) or not m.get("expr"):
+        return str(text or "")
+    meaning = _CERT.sub("", str(m.get("comment") or "")).strip()
+    return f"Formula: {m['expr']}" + (f"\nMeaning: {meaning}" if meaning else "")

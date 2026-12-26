@@ -67,7 +67,23 @@ class Fake:
 
     def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
         self.drafted.append((name, asset))
-        return {"expression_sql": "SUM(revenue)", "definition": "All of it.", "dimensions": [], "value": 12.0}
+        twice = self.kpi_copies(asset, "SUM(revenue)", name)
+        return {
+            "expression_sql": "SUM(revenue)",
+            "definition": "All of it.",
+            "dimensions": [],
+            "value": 12.0,
+            "copies": twice,
+        }
+
+    def kpi_copies(self, asset: str, sql: str, name: str = "") -> str:
+        return "40 of the 540 rows are exact copies" if "revenue" in sql else ""
+
+    def kpi_like(self, name: str, asset: str, sql: str = "") -> dict[str, Any] | None:
+        return {"name": "Load revenue"} if name == "Revenue of loads" else None
+
+    def kpi_words(self, asset: str, sql: str) -> str:
+        return "The average of gallons."
 
     def define_kpi(self, name: str, asset: str, *a: Any, **k: Any) -> dict[str, Any]:
         self.added.append(asset)
@@ -103,7 +119,7 @@ def _press(at: AppTest, label: str) -> AppTest:
 
 def test_the_likeliest_table_first_and_the_others_named():
     fit = Fake().kpi_fit("Revenue per load Total revenue divided by the number of loads", FUEL)
-    assert fit["missing"] == ["revenue", "load", "loads"]
+    assert fit["missing"] == ["revenue", "load"]
     assert [x["asset"] for x in fit["tables"]] == [LOADS, SITES]  # a tie no longer means a blank
     assert Fake().kpi_fit("Fuel cost", FUEL)["missing"] == []
     assert Fake().kpi_fit("Happiness", FUEL) == {"tables": [], "missing": []}
@@ -145,6 +161,15 @@ def test_a_person_may_keep_their_table_and_check_their_own_formula(fake):
     assert "31.8%" in _say(at)
     _press(at, "Start over")
     assert at.selectbox(key="nkpi_asset").value is None and at.text_area(key="nkpi_words").value == ""
+
+
+def test_copies_and_a_second_official_kpi_are_said_before_adding(fake):
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue of loads").run()
+    at.text_area(key="nkpi_words").set_value("All revenue of loads").run()
+    _press(at, "Draft it")
+    warned = " ".join(w.value for w in at.warning)
+    assert "40 of the 540 rows are exact copies" in warned and "Load revenue" in warned
 
 
 def test_gaia_recommends_the_table_when_nobody_chose_one(fake):
