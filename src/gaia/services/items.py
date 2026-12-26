@@ -323,28 +323,36 @@ PAUSE = {
 }
 
 
-def follow_scope(store: StateStore, inside: Collection[str]) -> None:
+def follow_scope(store: StateStore, inside: Collection[str], *, actor: str = "gaia:discover") -> None:
     """Drafts on tables that left what Gaia reads stop waiting for a person, and wait again when the table is
-    back. Nothing is decided and nothing is lost: an approved item stays approved."""
+    back. Nothing is decided and nothing is lost: an approved item stays approved.
+
+    Each move is a change of the draft's status like any other, with its audit rows (D-298). It is made only
+    from the status that was read, so a draft somebody decided meanwhile keeps that decision. Written past
+    the log, every draft on hold read to the nightly check as changed behind it (``item_changed``), and more
+    than ``audit_chain.MAX_ITEM_CHANGES`` of them pushed a real one off its list."""
     again = {v: k for k, v in PAUSE.items()}
     for name in ON_ONE_TABLE:
         t = ITEM_TYPES[name]
         if not store.table_exists(t.table):
             continue
-        move: dict[str, list[str]] = {}
+        move: dict[str, list[Row]] = {}
         for r in store.select(t.table, {"is_current": True, "status": [*PAUSE, *again]}):
             old = str(r["status"])
             if name == "gov_control" and (loads(r.get("params_json"), {}) or {}).get("pipeline"):
                 continue  # Governance looks after what the pipelines build, also outside the scope
             if (old in PAUSE) != (str(r["asset_id"]) in inside):
-                move.setdefault(old, []).append(str(r[t.id_col]))
-        for old, ids in move.items():
-            for start in range(0, len(ids), 200):
-                store.update(
-                    t.table,
-                    {"status": (PAUSE | again)[old]},
-                    {"is_current": True, "status": old, t.id_col: ids[start : start + 200]},
-                )
+                move.setdefault(old, []).append(r)
+        for old, rows in move.items():
+            to = Status((PAUSE | again)[old])
+            if transactional(store):  # one at a time, so one that was just decided doesn't stop the rest
+                for r in rows:
+                    with decision_stands(f"{name} {r[t.id_col]}"):
+                        set_status(store, name, r, to, actor=actor, actor_type=ActorType.SERVICE)
+                continue
+            for start in range(0, len(rows), TOGETHER):
+                part = [(r, None) for r in rows[start : start + TOGETHER]]
+                set_status_many(store, name, part, to, actor=actor, actor_type=ActorType.SERVICE)
 
 
 def installed_modules(store: StateStore) -> list[str]:
