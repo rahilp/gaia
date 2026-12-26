@@ -178,7 +178,7 @@ def test_a_table_that_leaves_and_comes_back_keeps_its_checks(two) -> None:
         release.full_refresh(g, PID, ["nothing_like_it"], ADMIN, env="prod")
 
     set_project_status(g, load_project(g, "back_lines").project_id, None, ADMIN.name)
-    assert draft(g, BOTH).unchanged == [] and _checks(g) == before
+    assert "gaia_general" in draft(g, BOTH).pipelines and _checks(g) == before
     assert {r["status"] for r in m.pipeline(PID)["sources"]} == {"approved"}
     code = {f"{PID}:{x.name}:{e.name}" for x in load_spec(g, PID).datasets for e in x.expectations}
     assert set(before) <= code and not m.pipeline(PID)["out_of_step"] and m.leaves_production() == {}

@@ -682,7 +682,7 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
             "Gaia turns approved mappings into pipeline code, one pipeline for each subject area. Approved quality "
             "rules become checks on every load.",
             "Draft pipelines now",
-            "You'll find the code under Review code. Nothing is deployed yet.",
+            "You'll find the code under Review code. Drafting changes nothing in production.",
         )
     # what the last run said may be over by now
     waiting = m.not_ready(m.last_stats("gaia-pipe-draft").get("waiting") or {})
@@ -778,7 +778,7 @@ def _runs_meanwhile(d: dict[str, Any]) -> str:
     """The status is about the newest code, and what runs can be older."""
     if not d["deployed"].get("prod") or _here(d, "prod"):
         return ""
-    return "<br>The version before it runs in production"
+    return "<br>An earlier version runs in production"
 
 
 def _leaving(m: AppModel, pls: list[dict[str, Any]], only: str | None = None) -> set[str]:
@@ -1730,7 +1730,7 @@ def _back_today(m: AppModel, d: dict[str, Any], pid: str) -> list[dict[str, Any]
 
 def _back_words(back: list[dict[str, Any]]) -> str:
     n = sum(x["seen"].total for x in back)
-    names = _names([ui._short(str(x["of"])) for x in back])
+    names = _names([str(x["of"]).split(".")[-1] for x in back])
     how = f"{n:,} row{'' if n == 1 else 's'}" if all(x["seen"].rows is not None for x in back) else "Rows"
     return (
         f"{how} of {names} that production keeps aside now would be loaded into the table with this version, because "
