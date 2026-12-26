@@ -655,10 +655,15 @@ def _kept_out(
 
 def beside(project: Project, driving: str, conds: Sequence[str]) -> list[tuple[str, str, str]]:
     """The columns of joined tables that these conditions decide by: (the name to show, the table, the column). The
-    main table's own columns don't say why such a row is left out."""
+    main table's own columns don't say why such a row is left out. Neither does a column that is only checked for a
+    blank, such as the key Gaia adds for rows without a match, when another one decides."""
     assets = {v.lower(): k for k, v in project.aliases().items()}
     out: dict[str, tuple[str, str, str]] = {}
-    for col in [c for x in conds for c in sqlsafe.parse_one(x).find_all(exp.Column)]:
+    cols = [c for x in conds for c in sqlsafe.parse_one(x).find_all(exp.Column)]
+    compared = [
+        c for c in cols if not (isinstance(c.parent, exp.Is) and isinstance(c.parent.expression, exp.Null))
+    ]
+    for col in compared or cols:
         parts = [p.name for p in col.parts]
         asset = assets.get(parts[0].lower())
         if asset and len(parts) > 1 and asset.lower() != driving.lower():

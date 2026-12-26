@@ -178,6 +178,7 @@ def test_a_source_that_is_gone_is_said_plainly(g: Any) -> None:
 
 
 def test_someone_who_may_not_see_values_is_told_to_have_someone_look(g: Any, monkeypatch: Any) -> None:
+    _orders(g.extras["data"], [("1", "Ada", 5), (None, "Di", 7)])
     monkeypatch.setattr(access, "can_view_values", lambda roles: False)
     x = _loses(g, "orders")
     assert x["unread"] and x["said"] == "" and all(p.rows is None for p in x["seen"])
