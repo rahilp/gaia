@@ -1089,7 +1089,13 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
     if "pipelines" not in m.installed():
         return
     if (p := m.pipeline_of(project_id)) is not None:
-        text("A pipeline keeps this table loaded.")
+        text(
+            "The pipeline of this table was retired, so nothing new is released for it."
+            if p["status"] == "retired"
+            else "A pipeline keeps this table loaded."
+            if "prod" in loads(p.get("deployed_json"), {})
+            else "This table is in a pipeline. It loads new rows once the pipeline is released."
+        )
         if st.button("Open its pipeline", key="build_pipe", width="stretch"):
             st.session_state["pipe_next"] = str(p["pipeline_id"])
             ui._open_step("Pipelines")
@@ -1124,7 +1130,10 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             ("Rows", f"About {int(n):,}" if n is not None else ""),
             ("Runs as", e(_runs_as(m))),
             ("Status", "" if waiting else status_chip(status)),
-            ("Approved by", "" if waiting else e(str(art.get("reviewer") or ""))),
+            (
+                "Sent back by" if status == "rejected" else "Approved by",
+                "" if waiting else e(str(art.get("reviewer") or "")),
+            ),
         ]
     )
     if art.get("publish_error"):
@@ -1153,6 +1162,11 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             if status == "approved"
             else e(str(art.get("review_note") or ""))
         )
+        if status == "rejected":
+            text(
+                "Change the mappings in the step Review mappings. Then generate the code again, and it comes back here."
+                + (" Until then the table stays as it is." if m.built_before(str(art["project_id"])) else "")
+            )
         if status == "published":
             _keep_loaded(m, str(art["project_id"]))
         if st.button("Open the full page", key=f"build_open_{aid}", type="tertiary"):

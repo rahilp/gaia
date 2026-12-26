@@ -3732,7 +3732,8 @@ class AppModel:
         pid = str(row.get("pipeline_id") or "")
         try:
             if item_type == "map_artifact":  # a pipeline that loads this table takes its newer code
-                if row["status"] not in DONE or not (loads_it := self.pipeline_of(str(row["project_id"]))):
+                loads_it = self.pipeline_of(str(row["project_id"]))
+                if row["status"] not in DONE or not loads_it or loads_it.get("status") == "retired":
                     return
                 pid = str(loads_it["pipeline_id"])
             if out_of_step(self.g, pid):
@@ -3843,6 +3844,11 @@ class AppModel:
 
     def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
         row = self.review.retire(item_type, item_id, self.actor, reason=reason)
+        if item_type == "pipeline_expectation":
+            # Gaia itself retires a check that left the code. One a person takes out has to leave the code first,
+            # so it counts as turned down, and the code is written again without it (D-222).
+            self.review.reopen(item_type, item_id, self.actor, note=reason)
+            return self.reject(item_type, item_id, reason)
         self._withdraw(item_type, row)
         return row
 
@@ -4379,21 +4385,17 @@ class AppModel:
         return s.select("gaia_pipelines", {"is_current": True}, order_by="subject_area")
 
     def pipeline_of(self, project_id: str) -> Row | None:
-        """The pipeline that loads this mapping's table. None when no pipeline does."""
+        """The pipeline that loads this mapping's table, also one that was retired. None when there is none."""
         return next(
-            (
-                p
-                for p in self.pipelines()
-                if p["status"] not in ("retired", "rejected")
-                and project_id in (items.loads(p.get("project_ids_json"), []) or [])
-            ),
+            (p for p in self.pipelines() if project_id in (items.loads(p.get("project_ids_json"), []) or [])),
             None,
         )
 
     def outside_pipelines(self) -> dict[str, list[str]]:
         """Mapping projects with code whose newest approved version no pipeline loads: ``new`` ones are in no
-        pipeline yet and can go in, ``newer`` ones keep their approved code while newer code waits."""
-        out: dict[str, list[str]] = {"new": [], "newer": []}
+        pipeline yet and can go in, ``newer`` ones keep their approved code while newer code waits, and the pipeline
+        of ``retired`` ones was retired."""
+        out: dict[str, list[str]] = {"new": [], "newer": [], "retired": []}
         if not self.g.store.table_exists("gaia_map_artifacts"):
             return out
         arts = {
@@ -4403,8 +4405,11 @@ class AppModel:
             art = arts.get(str(p["project_id"]))
             if art is None or (p.get("status") or "active") != "active":
                 continue
-            loaded = self.pipeline_of(str(p["project_id"])) is not None
-            if loaded and art["status"] in items.WAITING:
+            pipe = self.pipeline_of(str(p["project_id"]))
+            loaded = pipe is not None
+            if pipe is not None and pipe["status"] == "retired":
+                out["retired"].append(str(p["name"]))
+            elif loaded and art["status"] in items.WAITING:
                 out["newer"].append(str(p["name"]))
             elif not loaded and art["status"] in DONE:
                 out["new"].append(str(p["name"]))
@@ -7234,7 +7239,9 @@ class AppModel:
             going = "not built yet" if stopped else "being built"
             built = f"{art['published']} built" + (f", {art['approved']} {going}" if art["approved"] else "")
             if project and not art["published"] and self._built_before(project):
-                built = "Built. New code " + (f"is {going}" if art["approved"] else "waits")
+                built = "Built. New code " + (
+                    f"is {going}" if art["approved"] else "waits" if art["waiting"] else "was sent back"
+                )
             return [
                 Step(
                     "project",

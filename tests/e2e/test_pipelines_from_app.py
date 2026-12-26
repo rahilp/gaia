@@ -275,3 +275,55 @@ def _screen() -> None:
     from gaia.ui.screens import render
 
     render("Pipelines")
+
+
+def test_a_retired_pipeline_is_left_alone_until_it_is_reopened(app) -> None:
+    g, _ = app
+    m = AppModel(g, ADMIN)
+
+    def status() -> str:
+        return str(m.pipeline(PID)["row"]["status"])
+
+    if status() == "proposed":
+        m.approve("pipeline", PID)
+    m.retire_item("pipeline", PID, "another team loads it")
+    assert m.outside_pipelines()["retired"] == ["app_account"] and m.outside_pipelines()["new"] == []
+    version = m.pipeline(PID)["row"]["version"]
+    stats = draft(g, ["app_account"])
+    assert "was retired" in str(stats.waiting) and m.pipeline(PID)["row"]["version"] == version
+    with pytest.raises(release.ReleaseError, match="retired"):
+        requests.request(g, PID, "promote", ADMIN)
+
+    m.reopen_item("pipeline", PID)
+    m.reject("pipeline", PID, "not at night")
+    assert "the schedule" in requests.undecided(g, PID)  # a schedule nobody agreed to doesn't go live
+    m.reopen_item("pipeline", PID)
+    m.approve("pipeline", PID)
+    assert status() == "approved" and "the schedule" not in requests.undecided(g, PID)
+
+
+def test_a_check_someone_retires_leaves_the_code(app) -> None:
+    """It was called retired, and the pipeline went on with it."""
+    g, _ = app
+    m = AppModel(g, ADMIN)
+    row = next(
+        r for r in m.pipeline(PID)["expectations"] if r["status"] in ("proposed", "approved", "published")
+    )
+    eid, name = str(row["expectation_id"]), str(row["expectation_name"])
+    if row["status"] == "proposed":
+        m.approve("pipeline_expectation", eid)
+    draft(g, ["app_account"])
+    assert any(e.name == name for d in load_spec(g, PID).datasets for e in d.expectations)
+    m.retire_item("pipeline_expectation", eid, "not needed")
+    assert g.runtime.triggered[-1][0] == "gaia-pipe-draft"
+    draft(g, ["app_account"])
+    here = [e.name for d in load_spec(g, PID).datasets if d.name == row["dataset"] for e in d.expectations]
+    assert name not in here and not m.pipeline(PID)["out_of_step"]
+
+
+def test_a_rebuild_with_code_nobody_approved_is_refused_at_once(app) -> None:
+    g, _ = app
+    m = AppModel(g, ADMIN)
+    assert m.pipeline(PID)["artifact"]["status"] == "proposed"
+    with pytest.raises(release.ReleaseError, match="approves it before"):
+        requests.request(g, PID, "full_refresh", ADMIN, {"datasets": ["*"], "env": "dev"})

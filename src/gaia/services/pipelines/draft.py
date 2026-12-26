@@ -193,7 +193,7 @@ def kept(g: Gaia, pid: str, waiting: Sequence[str]) -> list[Kept]:
     pipeline's own code, else from the code a redraft is compared with. Only for a mapping whose code was
     approved before."""
     row = items.get_current(g.store, "pipeline", pid)
-    if row is None or row["status"] in (Status.RETIRED.value, Status.REJECTED.value):
+    if row is None:
         return []
     specs = [PipelineSpec.model_validate_json(row["spec_json"])]
     if (against := compared_with(g, pid)) and (old := _spec_of(g, pid, against[0])):
@@ -727,6 +727,10 @@ def _draft_area(
     waiting: Sequence[str] = (),
 ) -> None:
     pid = pipeline_id(area if style == "sdp" else f"{area} jobs")
+    row = items.get_current(g.store, "pipeline", pid)
+    if row is not None and row["status"] == Status.RETIRED.value:
+        stats.waiting[area] = ["its pipeline was retired. Reopen it to have it drafted again"]
+        return
     keep = kept(g, pid, waiting)
     spec, extra = build_spec(g, area, targets, keep) if style == "sdp" else build_job_spec(g, area, targets)
     _with_kept(spec, extra, keep)

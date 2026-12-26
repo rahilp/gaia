@@ -602,6 +602,8 @@ def _here(d: dict[str, Any], env: str) -> bool:
 
 def _state(d: dict[str, Any]) -> tuple[str, str]:
     art = d["artifact"]
+    if d["row"].get("status") == "retired":
+        return "Retired", ""
     if not art:
         return "No code yet", ""
     if art["status"] in WAITING:
@@ -663,8 +665,15 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
     # what the last run said may be over: look at what the pipelines load now
     now = m.outside_pipelines()
     ready = "Its code is approved. Choose Draft pipelines now to put it in a pipeline."
-    left_out = {k: "; ".join(str(x) for x in v) for k, v in waiting.items() if k not in now["newer"]}
+    left_out = {
+        k: "; ".join(str(x)[:1].upper() + str(x)[1:] for x in v).rstrip(".") + "."
+        for k, v in waiting.items()
+        if k not in now["newer"]
+    }
     left_out |= dict.fromkeys(now["new"], ready)
+    left_out |= dict.fromkeys(
+        now["retired"], "Its pipeline was retired. You can reopen it in the step Release."
+    )
     if left_out:
         with st.expander(f"Not in a pipeline yet ({len(left_out)})", expanded=bool(now["new"])):
             for name, says in left_out.items():
@@ -881,7 +890,10 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
 
 def _open_parts(d: dict[str, Any]) -> tuple[int, bool]:
     """How many checks wait for a decision, and whether the schedule is settled."""
-    return sum(r["status"] in WAITING for r in d["expectations"]), d["row"].get("status") not in WAITING
+    return sum(r["status"] in WAITING for r in d["expectations"]), d["row"].get("status") not in (
+        *WAITING,
+        "rejected",
+    )
 
 
 def _also_open(d: dict[str, Any]) -> None:
@@ -1090,12 +1102,17 @@ def _schedule(m: AppModel, row: dict[str, Any], pid: str) -> None:
         edits["schedule"] = new
     if float(limit) != cap:
         edits["monthly_cost_alert"] = float(limit)
-    waiting = row.get("status") in WAITING
+    turned_down = row.get("status") == "rejected"  # it waits for another one
+    waiting = row.get("status") in WAITING or turned_down
+    if row.get("status") == "retired":
+        return
     if may and st.button(
         "Save schedule" if edits or not waiting else "Approve this schedule",
         key=f"ps_save_{pid}",
         disabled=not edits and not waiting,
     ):
+        if turned_down and ui._guard(m.reopen_item, "pipeline", pid) is None:
+            return
         done = (
             ui._guard(m.approve, "pipeline", pid, edits=edits or None)
             if waiting
@@ -1677,6 +1694,23 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
 
 def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     art, name = d["artifact"], _area(d["row"])
+    if d["row"].get("status") == "retired":
+        title(f"{name} was retired")
+        text(
+            "Gaia doesn't draft or release it any more."
+            + (" What already runs in Databricks keeps running." if d["deployed"] else "")
+        )
+        if note := str(d["row"].get("review_note") or ""):
+            meta(f"{e(str(d['row'].get('reviewer') or ''))}: {e(note)}")
+        if (
+            m.can_run_jobs()
+            and not m.read_only()
+            and st.button("Reopen the pipeline", key=f"reopen_{pid}")
+            and ui._guard(m.reopen_item, "pipeline", pid) is not None
+        ):
+            ui._run().clear()
+            ui._done("It is open again. Agree on when it runs, in the step Review code.")
+        return
     approved = bool(art and art["status"] in DONE)
     word, _, when = _test(d)
     tested = approved and _here(d, "dev") and word == "Passed"
@@ -1908,7 +1942,7 @@ def pipes_watch(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
             meta("An engineer does this.")
         else:
             if now := _running(m, d, pid, "full_refresh"):
-                text(f"{e(now)}. How it ended shows in the list of runs.")
+                text(f"{e(now)}. How it ended shows under Approved actions.")
                 job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
             if st.button("Rebuild a table", key=f"rebuild_{pid}", width="stretch"):
                 st.session_state.pop(f"fr_seen_{pid}", None)

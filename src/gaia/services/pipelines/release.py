@@ -439,7 +439,7 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
     arts = {
         str(a["target_object"]).lower(): a
         for a in g.store.select("gaia_map_artifacts", {"is_current": True})
-        if a["status"] == Status.APPROVED.value
+        if a["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)  # published once its table is built
     }
     for d in spec.published():
         if not d.target or d.layer in ("validation", "quarantine"):
@@ -463,7 +463,8 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
             out.append(f"{d.name}: {got:,} rows, same as the approved mapping")
         else:
             out.append(
-                f"{d.name}: {got:,} rows vs {int(expected):,} in the approved mapping; check quarantine"
+                f"{d.name}: {got:,} rows. The approved mapping had {int(expected):,} when it was checked. Rows that a "
+                "check kept aside, and rows that arrived since, make the difference"
             )
     return out
 
