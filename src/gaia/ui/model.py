@@ -6369,8 +6369,9 @@ class AppModel:
             if r["status"] != "published":
                 continue
             d: dict[str, Any] = {"row": r, "asset": asset, "preview": items.loads(r["preview_json"], [])}
+            total = 0
             if r.get("column_name") and not self.read_only():
-                d["rows"] = self._rows_it_changes(r)
+                d["rows"], total = self._rows_it_changes(r)
             self._guard_values(correct.ITEM, str(r["correction_id"]), d)
             called = d.get("names") or {}
             out.append(
@@ -6379,7 +6380,7 @@ class AppModel:
                     "changed": max(  # the preview holds the values with the most rows, not all of them
                         sum(int(p["rows"]) for p in d["preview"]),
                         int(r.get("before_failed") or 0) - int(r.get("after_failed") or 0),
-                        len(d.get("rows") or []),
+                        total,
                     ),
                     "rows": d.get("rows") or [],
                     "rows_hidden": d.get("rows_hidden") or {},
