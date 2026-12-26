@@ -90,9 +90,14 @@ _WORDS: list[tuple[re.Pattern[str], Any]] = [
 ]
 
 
+SCORE = re.compile(
+    r" ?\((?:\w+ )?score:? [\d.]+\)"
+)  # the model quotes Gaia's own ranking, which says nothing to a person
+
+
 def said(line: Any) -> str:
     """One line of evidence in words. A line that already is stays as it is."""
-    text = " ".join(str(line or "").split())
+    text = SCORE.sub("", " ".join(str(line or "").split()))
     for pattern, words in _WORDS:
         if m := pattern.fullmatch(text):
             return str(words(m))

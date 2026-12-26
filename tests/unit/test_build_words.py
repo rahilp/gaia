@@ -308,3 +308,11 @@ def test_a_source_says_what_really_stops_a_release(path) -> None:
 
     assert refused("rejected") == "how a source is loaded"
     assert refused("draft") is None
+
+
+def test_a_score_the_model_quotes_is_left_out() -> None:
+    from gaia.ui.evidence_words import said
+
+    line = "model: load_id counts the loads (score 0.7433), one per row."
+    assert said(line) == "load_id counts the loads, one per row."
+    assert said("Rank (score: 0.9) fits (score of a game).") == "Rank fits (score of a game)."

@@ -16,7 +16,7 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.nested import parts_of, written
 from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
-from gaia.llm.gateway import Gateway
+from gaia.llm.gateway import AIFailed, Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
@@ -43,7 +43,7 @@ def filter_id(project: Project, asset_id: str, n: int) -> str:
     return f"{project.project_id}:{asset_id.lower()}:filter{n}"
 
 
-def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
+def observations(g: Gaia, project: Project, purpose: str = "") -> list[dict[str, Any]]:
     """Flag columns and test-looking values in each source, with how often each value appears."""
     schemas = SchemaCache(g)
     sens = Sensitivity(g)
@@ -56,7 +56,7 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
         for col, typ in cols.items():
             if not str(typ).lower().startswith(("string", "varchar", "char", "boolean")):
                 continue
-            status = STATUS_NAME.search(col) and ASKS_NO_DELETED.search(project.model.purpose or "")
+            status = STATUS_NAME.search(col) and ASKS_NO_DELETED.search(purpose)
             if FLAG_NAME.search(col) or status:
                 vals = g.engine.sql(
                     f"SELECT CAST({_q(col)} AS STRING) AS v, COUNT(*) AS n FROM {t} GROUP BY {_q(col)} "
@@ -230,7 +230,7 @@ def current(g: Gaia, project: Project, *, approved_only: bool = False) -> list[d
 def propose_filters(
     g: Gaia, gateway: Gateway, project: Project, owner: str, stats: Any, driving: str | None = None
 ) -> list[dict[str, Any]]:
-    obs = observations(g, project)
+    obs = observations(g, project, project.model.purpose or "")
     if not obs:
         return []
     ctx = {
@@ -360,7 +360,7 @@ def _deleted_too(
         row = filter_from_words(
             g, gateway, project, driving, "Leave out deleted rows", f"ai:{g.llm_backend.name}"
         )
-    except (ValueError, KeyError) as e:  # nothing in the data says which rows are deleted
+    except (ValueError, KeyError, AIFailed) as e:  # nothing in the data says which rows are deleted
         log.info("no filter for deleted rows: %s", scrub_error(e, 200))
         return []
     finally:

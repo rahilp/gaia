@@ -348,3 +348,27 @@ def test_a_message_says_what_was_approved():
         {"item_type": "map_branch", "driving_asset": HDR, "target_entity": "t", "title": "t"}
     )
     assert said == "what one row of cust_hdr means"
+
+
+def test_a_purpose_without_deleted_rows_gets_its_filter(kg):
+    """The draft of all filters left it out, so Gaia writes it from the purpose; it is asked, never applied."""
+    asked = []
+
+    def words(ctx):
+        asked.append(ctx)
+        return {
+            "filter_sql": "cust_hdr.CUST_NO NOT LIKE '%1'",
+            "description": "Leave out deleted customers",
+            "rationale": "The purpose says no deleted customers.",
+            "confidence": 0.8,
+            "question": None,
+        }
+
+    g = dataclasses.replace(
+        kg,
+        llm_backend=FakeBackend(responders={**kg.llm_backend.responders, "row_filter_draft": words}),
+    )
+    p = create_project(g, "nodeleted", CUSTOMER, [HDR, ADDR], "eng")
+    assert not propose(g, ["nodeleted"]).errors
+    rows = [r for r in _current(g, "gaia_map_filters", p.project_id) if "deleted" in r["description"]]
+    assert len(asked) == 1 and [r["status"] for r in rows] == ["proposed"] and rows[0]["rows_removed"] > 0
