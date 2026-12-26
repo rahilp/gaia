@@ -252,6 +252,8 @@ class ReviewService:
         self.two_people = two_people or (lambda: True)
         # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
         self.mapping_edit: Callable[[Row, str], Row] | None = None
+        # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
+        self.rule_check: Callable[[Row, bool], object] | None = None
 
     # -- roles ------------------------------------------------------------------------------------
     def roles_for(self, actor: Actor, asset: str | None, *, given: list[Row] | None = None) -> set[Role]:
@@ -376,6 +378,13 @@ class ReviewService:
                 "The source columns come from the SQL, and it reads other ones. Change the SQL to read another column."
             )
         return {**edits, **out}
+
+    def _can_run(self, row: Row, new: Row) -> None:
+        """Raise when this quality rule can't run on its table. One whose check changed, or whose last try failed,
+        is run on today's data first."""
+        if self.rule_check is not None:
+            changed = any(row.get(k) != new.get(k) for k in ("rule_type", "column_name", "params_json"))
+            self.rule_check(new, changed or could_not_run(new))
 
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
@@ -546,6 +555,8 @@ class ReviewService:
                 raise ValueError(problem)
         if item_type == "match_set" and (problem := matching.approval_problem(merged)):
             raise ValueError(problem)
+        if item_type == "dq_rule":
+            self._can_run(row, merged)
         if rewrites:
             if by.startswith("drift:"):
                 raise ValueError(
@@ -837,6 +848,9 @@ class ReviewService:
         edits = self._rewritten(item_type, row, checked_edits(item_type, edits))
         if item_type == "table_key" and (problem := keys.approval_problem({**row, **edits})):
             raise ValueError(problem)
+        if item_type == "dq_rule":
+            self._can_run(row, {**row, **edits})
+            edits = {**edits, "description": rule_words.after_edit(row, {**row, **edits})}
         if item_type == "map_join":
             from gaia.services.mapping.joins import approval_problem as join_problem
             from gaia.services.mapping.joins import typed_edits
@@ -1474,6 +1488,12 @@ class ReviewService:
         if item_type == "dq_rule" and could_not_run(row):
             res.skipped[iid] = "Gaia couldn't try this rule on the data"
             return False
+        if item_type == "dq_rule":
+            try:
+                self._can_run(row, row)
+            except ValueError as e:
+                res.skipped[iid] = str(e)
+                return False
         if item_type == "column_meaning":  # a second model looked and disagreed: a person reads it (D-187)
             from gaia.services import second_opinion as so
 

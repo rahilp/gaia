@@ -946,6 +946,8 @@ READ_ACTIONS = frozenset(
         "suggest_landing",
         "after_system",
         "grouping_sql",
+        "columns_like",
+        "decided_rules",
         "rows_left_out",
         "after_note",
         "matches_of",
@@ -1280,6 +1282,26 @@ class AppModel:
             two_people=lambda: self.g.cfg.review.two_people,
         )
         self.review.mapping_edit = self._mapping_edit
+        self.review.rule_check = self._rule_check
+        self._tried: tuple[str, Any] | None = (
+            None  # the rule the last approval ran on the data, and its result
+        )
+        self._schemas: dict[str, Any] | None = (
+            None  # tables looked up while several rules are approved together
+        )
+
+    def _rule_check(self, row: Row, run: bool) -> None:
+        from gaia.services.quality.can_run import check
+
+        def describe(asset: AssetRef) -> Any:
+            if self._schemas is None:
+                return self.g.collector.describe(asset)
+            if asset.asset_id not in self._schemas:
+                self._schemas[asset.asset_id] = self.g.collector.describe(asset)
+            return self._schemas[asset.asset_id]
+
+        res = check(self.g, row, run=run, describe=describe)
+        self._tried = (str(row["rule_id"]), res) if res is not None else None
 
     def _mapping_edit(self, row: Row, sql: str) -> Row:
         from gaia.services.mapping.reads import after_edit
@@ -2145,7 +2167,11 @@ class AppModel:
     def bulk_approve(self, item_type: str, item_ids: list[str], progress: Any = None) -> Any:
         if item_type in NO_BULK:
             raise ValueError(f"{item_type} items are approved one at a time")
-        return self.review.bulk_approve(item_type, item_ids, self.actor, progress=progress)
+        self._schemas = {}
+        try:
+            return self.review.bulk_approve(item_type, item_ids, self.actor, progress=progress)
+        finally:
+            self._schemas = None
 
     # -- Review item -------------------------------------------------------------------------------
     def item(self, item_type: str, item_id: str) -> dict[str, Any]:
@@ -2176,6 +2202,14 @@ class AppModel:
                 "rows_failed": row.get("dryrun_rows_failed"),
                 "fail_rate": row.get("dryrun_fail_rate"),
                 "samples": _loads(row.get("dryrun_samples_json"), []) or [],
+                "error": next(  # nothing was counted, so its zeros say nothing
+                    (
+                        str(x).partition("(")[2].rstrip(")") or "Gaia couldn't try it"
+                        for x in detail["evidence"]
+                        if str(x).startswith("dry run: could not run")
+                    ),
+                    "",
+                ),
             }
             last = self.table_results(str(row["asset_id"])).get(item_id)
             if last:
@@ -2861,8 +2895,9 @@ class AppModel:
     after_note = ""  # what the person should know right after an approval, besides that it is approved
 
     def _what_came_of_it(self, item_type: str, item_id: str, edits: Row | None) -> str:
-        if item_type == "dq_rule" and set(edits or {}) & {"params_json", "rule_type", "column_name"}:
-            return self._try_again(item_id)
+        if item_type == "dq_rule":
+            tried, self._tried = self._tried, None
+            return self._new_numbers(item_id, tried[1]) if tried and tried[0] == item_id else ""
         now = items.get_current(self.g.store, item_type, item_id) or {}
         if now.get("status") == "approved" and now.get("publish_error"):
             return f"Approved, but it isn't in Databricks yet: {plain_error(str(now['publish_error']))}"
@@ -2870,25 +2905,14 @@ class AppModel:
 
     def try_change(self, rule_id: str, edits: Row) -> dict[str, Any]:
         """What a rule would find with a person's change, before they approve it. Nothing is stored (D-263)."""
-        from gaia.services.quality.executor import RuleToRun, evaluate_asset
-        from gaia.services.quality.rules import spec_from_row
+        from gaia.services.quality.can_run import RuleCantRun, try_rule
 
         none: dict[str, Any] = {"fail_rate": None, "rows_failed": 0, "rows_checked": 0, "samples": []}
+        row = self.review.get("dq_rule", rule_id)
         try:
-            row = {
-                **self.review.get("dq_rule", rule_id),
-                **(self._unlocked("dq_rule", rule_id, edits) or {}),
-            }
-            res = evaluate_asset(
-                self.g,
-                AssetRef.parse(str(row["asset_id"])),
-                [RuleToRun(rule_id, int(row["version"]), spec_from_row(row))],
-                with_stats=False,
-            ).results[0]
-        except Exception as e:  # a half typed value: say so, and leave the page usable
-            return {**none, "error": scrub_error(e, 200)}
-        if res.error:
-            return {**none, "error": scrub_error(res.error, 200)}
+            res = try_rule(self.g, {**row, **(self._unlocked("dq_rule", rule_id, edits) or {})})
+        except (RuleCantRun, ValueError) as e:  # a half typed value: say so, and leave the page usable
+            return {**none, "error": str(e)}
         return {
             "fail_rate": res.fail_rate,
             "rows_failed": res.rows_failed,
@@ -2896,20 +2920,12 @@ class AppModel:
             "samples": res.samples,
         }
 
-    def _try_again(self, rule_id: str) -> str:
-        """Test-run a rule a person changed: the numbers beside it were about the rule before (D-260)."""
+    def _new_numbers(self, rule_id: str, res: Any) -> str:
+        """Keep what the approval's own run found: the numbers beside a changed rule were about the rule before
+        (D-260), and one that couldn't run before can now."""
         from gaia.services.quality.drafting import dryrun_evidence
-        from gaia.services.quality.executor import RuleToRun, evaluate_asset
-        from gaia.services.quality.rules import spec_from_row
 
         row = items.get_current(self.g.store, "dq_rule", rule_id) or {}
-        try:
-            run = RuleToRun(rule_id, int(row["version"]), spec_from_row(row))
-            res = evaluate_asset(
-                self.g, AssetRef.parse(str(row["asset_id"])), [run], with_stats=False
-            ).results[0]
-        except Exception as e:  # the approval stands, and the next check says the same
-            return f"Approved, but Gaia couldn't try the changed rule: {scrub_error(e, 200)}"
         old = [x for x in _loads(row.get("evidence_json"), []) or [] if not str(x).startswith("dry run:")]
         items.set_fields(
             self.g.store,
@@ -2927,13 +2943,9 @@ class AppModel:
             actor=self.actor.name,
             action="test_run",
         )
-        if res.error:
-            return f"Approved, but the changed rule can't run: {scrub_error(res.error, 200)}"
         if res.rows_checked <= 1:
-            return (
-                f"Approved. With your change, the table {'fails' if res.rows_failed else 'passes'} it today."
-            )
-        return f"Approved. With your change, {res.rows_failed:,} of {res.rows_checked:,} rows fail it today."
+            return f"Gaia tried the rule: the table {'fails' if res.rows_failed else 'passes'} it today."
+        return f"Gaia tried the rule: {res.rows_failed:,} of {res.rows_checked:,} rows fail it today."
 
     def failing_query(self, rule_id: str) -> str:
         """The query for every row that fails a rule, for someone to run with their own access."""
@@ -3058,6 +3070,7 @@ class AppModel:
                 self.g, self.review, self.actor, fix, f"Follows the change of {row['target_column']}"
             )
         self._redraft(item_type, row)
+        self.after_note = self._what_came_of_it(item_type, item_id, edits)
         return row
 
     def retire_item(self, item_type: str, item_id: str, reason: str) -> Row:
@@ -3886,12 +3899,68 @@ class AppModel:
             "incidents": s.select("gaia_dq_incidents", order_by="opened_at DESC"),
         }
 
+    def decided_rules(self) -> list[Row]:
+        """Every quality rule that was approved, rejected or retired, by table: what a person looks up later. Each
+        with ``cant_run``, when an approved one couldn't be tried or checked."""
+        from gaia.services.review import could_not_run
+
+        on = {"approved", "published"}
+        broken = set()
+        for r in self.quality()["results"]:
+            got = _loads(r.get("samples_json"), []) or []
+            if isinstance(got, dict) and got.get("error"):
+                broken.add((str(r["rule_id"]), int(r.get("rule_version") or 0)))
+        rows = [
+            {
+                **r,
+                "cant_run": r["status"] in on
+                and (could_not_run(r) or (str(r["rule_id"]), int(r["version"])) in broken),
+            }
+            for r in self.g.store.select("gaia_dq_rules", {"is_current": True})
+            if r["status"] in {*on, "rejected", "retired"}
+        ]
+        return sorted(rows, key=lambda r: (not r["cant_run"], str(r["asset_id"]), str(r["rule_id"])))
+
+    def columns_like(self, words: list[str]) -> dict[str, str]:
+        """asset_id -> its first column whose name or meaning holds every word, for the search on Tables."""
+        out: dict[str, str] = {}
+        if not words:
+            return out
+        for r in self.g.store.select("gaia_column_meanings", {"is_current": True}):
+            col = str(r.get("column_name") or "")
+            meant = "" if r.get("status") == "rejected" else str(r.get("business_name") or "")
+            if all(w in f"{col} {meant}".lower() for w in words):
+                out.setdefault(str(r["asset_id"]), col)
+        return out
+
     def failing_rules(self) -> int:
         """Rules that failed in the last check, whether or not a problem was opened for them."""
         s = self.g.store
         latest = s.select("gaia_dq_results", order_by="evaluated_at DESC", limit=1)
         rows = s.select("gaia_dq_results", {"run_id": latest[0]["run_id"]}) if latest else []
-        return sum(1 for r in rows if not r["passed"] and not str(r["rule_id"]).startswith("stat:"))
+        return len(self._left_to_fix(rows))
+
+    def _left_to_fix(self, results: list[Row]) -> list[Row]:
+        """The rules that fail, without those whose every failing row an approved correction puts right."""
+        from gaia.services.quality import correct, origin
+
+        bad = [r for r in results if not r["passed"] and not str(r["rule_id"]).startswith("stat:")]
+        if not bad or not correct.installed(self.g):
+            return bad
+        used: dict[str, list[Row]] = {}
+        for c in self.g.store.select(correct.TABLE, {"is_current": True, "status": list(correct.APPROVED)}):
+            if not c.get("publish_error"):
+                used.setdefault(str(c["rule_id"]), []).append(c)
+        mine = [r for r in bad if str(r["rule_id"]) in used]
+        found = origin.latest(self.g, [str(r["rule_id"]) for r in mine]) if mine else {}
+        settled = {
+            rid
+            for r in mine
+            if (rid := str(r["rule_id"]))
+            and int(r["rows_failed"] or 0)
+            and not correct.still_failing(int(r["rows_failed"]), used[rid], found.get(rid))
+        }
+        return [r for r in bad if str(r["rule_id"]) not in settled]
 
     def set_incident(self, incident_id: str, status: str, reason: str | None = None) -> None:
         from gaia.services.quality.monitor import set_incident_status
@@ -3999,6 +4068,7 @@ class AppModel:
             str(r["rule_id"]): r
             for r in self.g.store.select("gaia_dq_rules", {"rule_id": rule_ids, "is_current": True})
         }
+        failed_now = {str(r["rule_id"]): int(r["rows_failed"] or 0) for r in self.quality()["results"]}
         for rid in rule_ids:
             mine = []
             for r in rows:
@@ -4027,6 +4097,10 @@ class AppModel:
                 str((o or mine[0])["asset_id"])
             )
             why_not = (o or {}).get("no_draft_reason") or ""
+            failed, left = failed_now.get(rid), None
+            used = [c for c in mine if c["status"] in correct.APPROVED and not c.get("publish_error")]
+            if used and failed is not None:
+                left = correct.still_failing(failed, used, o)
             # the last check wrote it before the correction that settles every row was approved
             if o and any(
                 c["status"] in correct.APPROVED
@@ -4035,6 +4109,18 @@ class AppModel:
                 for c in mine
             ):
                 why_not = ""
+            elif (
+                o
+                and left is not None
+                and any(str(c.get("reviewed_at") or "") > str(o["created_at"]) for c in used)
+            ):
+                # it was written about more rows than are left now; the next check looks at what is left
+                why_not = (
+                    f"{left:,} row{' still fails' if left == 1 else 's still fail'} the rule. The next check looks at "
+                    f"{'it' if left == 1 else 'them'} again."
+                    if left
+                    else ""
+                )
             if hide:  # these can name values
                 if detail.get("leftover"):
                     why_not = "Gaia can't tell what some of the values should be."
@@ -4053,6 +4139,7 @@ class AppModel:
                 "why_not": why_not,
                 "guess": rule.get("rule_type") == "column_comparison"
                 and why_not != correct._CANT["column_comparison"],
+                "left": left,
                 "note": origin.note(o, said, values) if o else "",
                 "corrected": home["target_object"] if home else None,
                 "may_write": not self.read_only()
@@ -4224,8 +4311,39 @@ class AppModel:
             d["row"] = {**rule, "column_name": out["column"]}
             self._guard_values(correct.ITEM, rule_id, d)
             if d.get("values_withheld"):
-                out |= {"values": [], "kinds": [k for k in out["kinds"] if k != "replace"]}
+                out |= {"values": [], "accepted": [], "kinds": [k for k in out["kinds"] if k != "replace"]}
+        ref = (_loads(rule.get("params_json"), {}) or {}).get("ref_asset")
+        if ref and out.get("accepted") and not self._may_see_choices(rule_id, str(ref), out["accepted"]):
+            out["accepted"] = []
         return out
+
+    def _may_see_choices(self, rule_id: str, ref: str, values: list[str]) -> bool:
+        """The valid values are another table's: seeing them takes a role there and is logged like any other look."""
+        from gaia.services import masking_window
+        from gaia.services.quality import correct
+
+        if not self.can_view_values(ref):
+            return False
+        rule = self.review.get("dq_rule", rule_id)
+        col = str((_loads(rule.get("params_json"), {}) or {}).get("ref_column"))
+        mask = masking_window.refresh(self.g)
+        try:
+            access_log.record_view(
+                self.g.store,
+                self.actor,
+                purpose="dq_correction_choices",
+                entity_type=correct.ITEM,
+                entity_id=rule_id,
+                entity_version=int(rule["version"]),
+                asset_id=ref,
+                shown=[Shown(col, masked=False, sensitive=False)],
+                row_count=len(values),
+                masking_on=mask.on,
+                masking_off_id=None if mask.on else mask.masking_off_id,
+            )
+        except AccessLogUnavailable:
+            return False
+        return True
 
     def propose_correction(self, rule_id: str, kind: str, params: dict[str, Any]) -> Row:
         """A correction in this person's words: tried on the table now, then approved like any other (D-209)."""
@@ -4306,7 +4424,11 @@ class AppModel:
         if description.strip():
             rule["description"] = description.strip()
         text = yaml.safe_dump({"asset": asset, "rules": [rule]}, sort_keys=False)
-        return self.import_rules(text, why=f"written in Gaia by {self.actor.name}")
+        out = self.import_rules(text, why=f"written in Gaia by {self.actor.name}")
+        out["errors"] = [
+            str(x).removeprefix(f"{name}: ") for x in out["errors"]
+        ]  # one rule: no need to name it
+        return out
 
     def draft_rule(self, asset: str, words: str) -> Row:
         """A quality rule from a person's sentence: the model writes it, it is test-run, then proposed (D-178)."""
@@ -5786,9 +5908,7 @@ class AppModel:
         if module == "quality":
             c = self.item_counts("dq_rule")
             q = self.quality()
-            failing = sum(
-                1 for r in q["results"] if not r["passed"] and not str(r["rule_id"]).startswith("stat:")
-            )
+            failing = len(self._left_to_fix(q["results"]))
             open_inc = sum(1 for i in q["incidents"] if i["status"] in ("open", "acknowledged"))
             checked = bool(q["results"])
             ran_ids = {str(r["rule_id"]) for r in q["results"]}

@@ -405,6 +405,7 @@ BUSY = {
     "delete_term": "Removing…",
     "import_rules": "Testing the rules on today's data…",
     "write_rule": "Testing the rule on today's data…",
+    "propose_correction": "Trying your correction on the table, with every other rule of it…",
     "run_for_table": "Starting…",
     "set_incident": "Updating…",
     "assign_incident": "Assigning…",
@@ -428,7 +429,8 @@ def _err(e: BaseException | str) -> str:
     do something is Gaia's own sentence, and the person it names is the point of it (D-227)."""
     if isinstance(e, KeyError) and e.args:
         e = str(e.args[0])  # Python shows the text of a KeyError in quotes, which reads as a data value
-    return str(e) if isinstance(e, PermissionDenied) else plain_error(e)
+    own = isinstance(e, PermissionDenied) or getattr(e, "as_written", False)  # names what this person typed
+    return str(e) if own else plain_error(e)
 
 
 def _download(
@@ -1891,7 +1893,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                 ):
                     _formula_waits(saved)
                     _run().clear()
-                    st.rerun()
+                    if _waits(saved):
+                        st.rerun()
+                    _done("Saved as a new approved version.")
         with retire:
             _retire(m, item_type, item_id)
     elif status in ("rejected", "retired") and not m.review.may(m.actor, row, item_type, "reopen"):
@@ -2223,6 +2227,12 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
                     width="content",
                 )
                 fields = _editable(d)
+                if (
+                    item_type == "dq_rule"
+                    and row.get("rule_type") in TABLE_RULES
+                    and not row.get("column_name")
+                ):
+                    fields = [f for f in fields if f != "column_name"]  # it isn't about one column
                 if asks_if_personal(item_type, row):  # answered beside the Approve button
                     fields = [f for f in fields if f != "pii"]
                 edits = _inline_editor(row, fields, f"edit_{item_id}_{row['version']}")
@@ -2303,7 +2313,7 @@ def _try_change(m: AppModel, item_id: str, edits: dict[str, Any]) -> dict[str, A
             st.session_state[key] = {"told": told, **m.try_change(item_id, edits)}
     got: dict[str, Any] = st.session_state[key]
     if got.get("error"):
-        st.warning(f"The rule can't run with your change: {got['error']}")
+        st.warning(f"The rule can't run with your change, so it can't be approved like this. {got['error']}")
     return got
 
 
@@ -2335,11 +2345,21 @@ def _item_details(
         if edits and set(edits) & RULE_ITSELF:
             dr, words = _try_change(m, item_id, edits), "Your change, tried on today's data"
         rate = dr["fail_rate"]
-        st.markdown(
-            f"**{words}:** {rate:.1%} of rows would fail ({dr['rows_failed']:,} of {dr['rows_checked']:,})"
-            if rate is not None
-            else f"**{words}:** not yet"
-        )
+        if dr.get("error") and not (edits and set(edits) & RULE_ITSELF):  # that one says it itself
+            st.warning(
+                f"This rule can't run, so it checks nothing. {_err(str(dr['error']))} "
+                + (
+                    "Change it, or retire it."
+                    if row["status"] in ("approved", "published")
+                    else "Change it first."
+                )
+            )
+        elif not dr.get("error"):
+            st.markdown(
+                f"**{words}:** {rate:.1%} of rows would fail ({dr['rows_failed']:,} of {dr['rows_checked']:,})"
+                if rate is not None
+                else f"**{words}:** not yet"
+            )
         if dr["samples"]:
             _own_rows(dr["samples"])
     if d.get("today"):
@@ -2434,8 +2454,9 @@ def _item_details(
 def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> None:
     """Why Gaia proposed it: evidence, samples, other answers it weighed and the AI call."""
     rows = []
-    # "Why" above says the reason already
-    for ev in evidence_words.lines(d["evidence"], d["row"].get("rationale")):
+    # the proposal above says what the try found, and "Why" says the reason already
+    shown_above = [ev for ev in d["evidence"] if not (d.get("dry_run") and str(ev).startswith("dry run:"))]
+    for ev in evidence_words.lines(shown_above, d["row"].get("rationale")):
         name, sep, rest = ev.partition(": ")
         rows.append((name, rest) if sep and len(name) <= 24 else ("", str(ev)))
     if d.get("samples"):
@@ -2509,6 +2530,8 @@ def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None
     to the list."""
     _recheck_due(item_type)
     _forget_undo()
+    if item_type == "dq_correction":  # its rule comes first in Fix what fails, so what came of it is in sight
+        st.session_state["fix_first"] = item_id
     home = st.session_state.get("item_from")
     if home in _pages() and home not in ("Review queue", "Review item", "Home"):
         _run().clear()
@@ -2697,7 +2720,10 @@ def _decide(
             need.button("Reject it", needs=reason)
             and _guard(m.reject, item_type, item_id, reason) is not None
         ):
-            _after_decision(m, item_type, item_id, f"Rejected: {_item_title(item_type, row, d['asset'])[0]}.")
+            title = (
+                rule_words.said(row) if item_type == "dq_rule" else _item_title(item_type, row, d["asset"])[0]
+            )
+            _after_decision(m, item_type, item_id, f"Rejected: {title}")
     _ask_someone(m, d2, item_type, item_id, row, own, note)
 
 
@@ -3612,8 +3638,8 @@ def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
 
 
 def by_a_person(item_type: str, r: dict[str, Any]) -> bool:
-    """A KPI someone wrote by hand. Gaia didn't work it out, so it can't say how sure it is (D-227)."""
-    return item_type == "kpi" and str(r.get("proposed_by") or "").startswith("user:")
+    """A KPI or a correction someone wrote by hand. Gaia didn't work it out, so it can't say how sure it is (D-227)."""
+    return item_type in ("kpi", "dq_correction") and str(r.get("proposed_by") or "").startswith("user:")
 
 
 def _conf_chip(conf: Any, sure: float = 0.9) -> str:
@@ -4633,6 +4659,7 @@ def quality() -> None:
         from gaia.ui.workbench import review as review_rules
 
         review_rules(m, ["dq_rule"], "wiz_dq", only=set(goal.get("assets") or []) or None)
+        steps.decided_rules(m)
         with _more():
             _rule_files(m)
 
@@ -4719,6 +4746,7 @@ OWN_RULES = {
     "row_count_change": "Row count doesn't jump",
     "custom_sql": "A condition in SQL",
 }
+CHOICE_WORDS["rule_type"] = OWN_RULES
 
 
 def _rule_settings(m: AppModel, asset: str, rtype: str, key: str) -> tuple[dict[str, Any], str]:

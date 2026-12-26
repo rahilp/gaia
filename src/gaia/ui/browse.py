@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
@@ -12,6 +13,7 @@ import streamlit as st
 
 from gaia.domain import rule_words
 from gaia.services.meanings import NOT_READ
+from gaia.services.review import could_not_run
 from gaia.ui import desk, need
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
@@ -112,7 +114,7 @@ def tables() -> None:
     names, scores = m.table_names(), m.table_scores()
     left, right = st.columns([1, 3.35], gap="medium")
     with left:
-        _table_list(assets, aid, names, scores)
+        _table_list(m, assets, aid, names, scores)
     with right:
         _one_table(m, aid, names.get(aid, ""), scores.get(aid))
 
@@ -135,7 +137,9 @@ def _back_and_forth(assets: list[str]) -> None:
     ss["_table_drawn"] = now
 
 
-def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict[str, float]) -> None:
+def _table_list(
+    m: AppModel, assets: list[str], aid: str, names: dict[str, str], scores: dict[str, float]
+) -> None:
     ss = st.session_state
 
     def pick(a: str) -> None:
@@ -147,15 +151,21 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
             q = st.text_input(
                 "Find a table",
                 key="asset_find",
-                placeholder="Find a table",
+                placeholder="Find a table or column",
                 label_visibility="collapsed",
                 icon=":material/search:",
             )
         words = (q or "").lower().split()
         found = [a for a in assets if all(w in f"{a} {names.get(a, '')}".lower() for w in words)]
+        by_column = m.columns_like(words)
+        found += [a for a in assets if a in by_column and a not in found]
         if not found:
             with st.container(key="prow_tables_none"):
-                st.markdown("No table matches.")
+                st.markdown(
+                    f"No table or column is called “{e(q or '')}”. The page still shows "
+                    f"{e(names.get(aid) or aid.split('.')[-1])}.",
+                    unsafe_allow_html=True,
+                )
         with st.container(key="scroll_tables", gap=None):
             for i, a in enumerate(found[:200]):
                 score = scores.get(a)
@@ -163,7 +173,13 @@ def _table_list(assets: list[str], aid: str, names: dict[str, str], scores: dict
                 name = names.get(a) or a.split(".")[-1]
                 with st.container(key=f"pick_{'on_' if a == aid else ''}table_{i}"):
                     st.markdown(
-                        f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span></div>'
+                        f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span>'
+                        + (
+                            f'<span class="gaia-meta">Column {e(by_column[a])}</span>'
+                            if a in by_column
+                            else ""
+                        )
+                        + "</div>"
                         + (
                             f'<span class="score{bad}" title="Data quality, from the last check">'
                             f"{ui._score(score)} quality</span>"
@@ -333,13 +349,27 @@ def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
 def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
     latest = m.table_results(aid)
     rules = [r for r in a["rules"] if r.get("status") not in ("rejected", "retired")]
+    gone = sum(1 for r in a["rules"] if r.get("status") in ("rejected", "retired"))
+    if gone:
+        with st.container(key="pad_rules_gone"):
+            st.markdown(
+                f'<div class="gaia-meta">{gone} rejected or retired rule{"" if gone == 1 else "s"} '
+                f"{'isn’t' if gone == 1 else 'aren’t'} in this list. Find {'it' if gone == 1 else 'them'} in Data "
+                "quality, step Review rules, under Rules already decided.</div>",
+                unsafe_allow_html=True,
+            )
     if not rules:
         with st.container(key="pad_rules"):
-            st.markdown("No quality rules for this table yet.")
+            st.markdown("No quality rules in use for this table.")
         return
 
     def result(r: dict[str, Any]) -> tuple[str, str, str]:
         x = latest.get(str(r["rule_id"]))
+        if x is not None and x.get("rule_version") not in (None, r.get("version")):
+            x = None  # it was about the rule before someone changed it
+        got = json.loads(x["samples_json"] or "[]") if x is not None and x.get("samples_json") else []
+        if could_not_run(r) if x is None else isinstance(got, dict) and got.get("error"):
+            return chip("Can't run", "lo"), "", ""
         if x is None:
             return status_chip(r.get("status")), "", ""
         ok = bool(x.get("passed"))

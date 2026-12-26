@@ -656,6 +656,17 @@ _CANT = {
 }
 
 
+def still_failing(failed: int, used: Sequence[Row], o: Row | None) -> int:
+    """Of the ``failed`` rows of the loaded table, those the approved corrections ``used`` leave wrong. The last
+    check counted them in the corrected copy; until it has, each correction's own try says what it settled."""
+    since = str((o or {}).get("created_at") or "")
+    counted = items.loads(o["detail_json"], {}).get("left") if o else None
+    new = [c for c in used if counted is None or str(c.get("reviewed_at") or "") > since]
+    start = failed if counted is None else int(counted)
+    settled = sum(max(0, int(c["before_failed"] or 0) - int(c["after_failed"] or 0)) for c in new)
+    return min(failed, max(0, start - settled))
+
+
 # Trying a draft ---------------------------------------------------------------------------------------------
 def _to_run(results: Sequence[RuleResult]) -> list[RuleToRun]:
     return [RuleToRun(r.rule_id, r.version, r.spec) for r in results]
@@ -738,7 +749,8 @@ def try_out(
 def _row(case_asset: AssetRef, res: RuleResult, d: Draft, t: Trial, *, by: str) -> Row:
     left = "The rule passes with it." if not t.after else f"{_n(t.after, 'row')} would still fail."
     ev = [
-        f"{t.before:,} rows failed the rule and {t.after:,} would",
+        f"{t.before:,} {'row fails' if t.before == 1 else 'rows fail'} the rule now. "
+        + (f"With this correction {t.after:,} still would" if t.after else "With this correction none would"),
         "Every other rule still does as well as before",
     ]
     if t.not_tried:
@@ -926,7 +938,8 @@ def _record(
                 why = "Gaia couldn't work out a correction this time. It tries again with the next check."
                 sign = ""
         try:  # where one rule's problem began must not cost the other rules their corrections (D-222)
-            origin.save(g, asset, schema, res, run_id, sign, stats, sens, why, leftover)
+            count = left.rows_failed if done and not left.error else None
+            origin.save(g, asset, schema, res, run_id, sign, stats, sens, why, leftover, count)
         except Exception as e:
             log.warning("no origin for %s: %s", res.rule_id, scrub_error(e, 300))
     _drop_stale(g, unneeded)
@@ -1125,7 +1138,7 @@ def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
         steps[f"pad_zeros:{width}"] = step_words(f"pad_zeros:{width}")
     if spec.type == "pattern" and (shape := _date_shape(str(spec.params.get("regex") or ""))):
         steps |= {f"date:{o}:{shape}": step_words(f"date:{o}:{shape}") for o in ("ymd", "mdy", "dmy")}
-    accepted = [str(v) for v in spec.params.get("values") or []] if spec.type == "accepted_values" else []
+    accepted = valid_values(g, spec) if "replace" in kinds else []
     # a blank here would only break the rule that says the column is always filled in
     needed = not col.nullable or any(
         r["rule_type"] == "not_null" and str(r["column_name"]).lower() == col.name.lower()
@@ -1144,6 +1157,89 @@ def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
         ask = "Use Message for the owner to ask the people who load the table to fix them."
         return {**out, "why": why + ask}
     return {**out, "kinds": kinds, "steps": steps, "accepted": accepted, "needed": needed}
+
+
+class TypedWrong(NotCorrectable):
+    """What is wrong with a value this person typed a moment ago. It names it, so it is shown as it is."""
+
+    as_written = True
+
+
+MAX_CHOICES = 200  # valid values offered as a list; with more, a person types one
+
+
+def valid_values(g: Gaia, spec: RuleSpec) -> list[str]:
+    """The values the rule accepts, when they are a short list. [] when they aren't, or may not be shown."""
+    if spec.type == "accepted_values":
+        return [str(v) for v in spec.params.get("values") or []]
+    if spec.type != "referential":
+        return []
+    ref = AssetRef.parse(str(spec.params["ref_asset"]))
+    key = str(spec.params["ref_column"])
+    there = g.collector.describe(ref).column(key)
+    if there is None or Sensitivity(g).verdict(ref.asset_id, there).sensitive:
+        return []
+    q = _q(there.name)
+    rows = g.engine.sql(
+        f"SELECT CAST(k AS STRING) AS v FROM (SELECT DISTINCT {q} AS k FROM {g.engine.table_name(ref)} "
+        f"WHERE {q} IS NOT NULL ORDER BY k LIMIT {MAX_CHOICES + 1})"
+    )
+    vals = [str(r["v"]) for r in rows]
+    return vals if len(vals) <= MAX_CHOICES and _plain(g, vals) else []
+
+
+def _table_said(g: Gaia, ref: AssetRef) -> str:
+    rows = g.store.select(
+        "gaia_table_meanings", {"asset_id": ref.asset_id, "is_current": True, "status": list(APPROVED)}
+    )
+    return str((rows[0].get("business_name") if rows else "") or ref.table)
+
+
+def not_right(case: _Case, typed: Sequence[str]) -> str:
+    """Why a typed value can't be right in this column, or "". Said before the table is tried: afterwards a word in
+    a number column only looks like a blank, and an unknown code like a correction that does nothing."""
+    typed, col, spec = list(dict.fromkeys(typed)), case.col, case.spec
+    if not typed:
+        return ""
+    t = col.data_type.lower()
+    # `s` is what was typed and `v` the same as the column holds it: NULL when it doesn't fit there
+    held = "CAST(s AS STRING)" if is_text(t) else f"try_cast(trim(s) AS {col.data_type})"
+    rows = f"(SELECT i, s, {held} AS v FROM VALUES {', '.join(f'({i}, {_lit(x)})' for i, x in enumerate(typed))} AS x(i, s))"
+    fit = {int(r["i"]) for r in case.g.engine.sql(f"SELECT i FROM {rows} WHERE v IS NOT NULL")}
+    for i, x in enumerate(typed):
+        if i in fit:
+            continue
+        if t.startswith("date"):
+            return f"{x} isn't a date. Write it like 2026-03-25."
+        if t.startswith("timestamp"):
+            return f"{x} isn't a date and time. Write it like 2026-03-25 14:30:00."
+        if t.startswith("boolean"):
+            return f"{x} isn't true or false, and {col.name} holds nothing else."
+        if t.startswith(("tinyint", "smallint", "int", "bigint", "long")):
+            if re.fullmatch(r"[+-]?\d+([.]\d+)?", x.strip()):
+                return f"{x} doesn't fit in {col.name}, which holds whole numbers{'' if '.' in x else ' that are smaller'}."
+            return f"{x} isn't a number, and {col.name} holds numbers."
+        if re.fullmatch(r"[+-]?\d+([.]\d+)?", x.strip()):
+            return f"{x} is too large for {col.name}."
+        return f"{x} isn't a number, and {col.name} holds numbers."
+    if spec.type == "referential":
+        ref = AssetRef.parse(str(spec.params["ref_asset"]))
+        key, there = _q(str(spec.params["ref_column"])), case.g.engine.table_name(ref)
+        got = case.g.engine.sql(
+            f"SELECT s FROM {rows} t LEFT ANTI JOIN (SELECT DISTINCT {key} AS k FROM {there}) r ON t.v = r.k "
+            "ORDER BY i LIMIT 1"
+        )
+        if got:
+            return f"{got[0]['s']} isn't in {_table_said(case.g, ref)}. Choose a value that is there."
+    elif spec.type in GUARDS:
+        held_as = case.schema.model_copy(
+            update={"columns": [ColumnSchema(name="v", data_type=col.data_type)]}
+        )
+        bad = compile_rule(spec.model_copy(update={"column": "v"}), held_as, "x").fail_expr
+        got = case.g.engine.sql(f"SELECT s FROM {rows} WHERE {bad} ORDER BY i LIMIT 1")
+        if got:
+            return f"{got[0]['s']} breaks this rule too. {spec.description or ''}".strip()
+    return ""
 
 
 def propose_own(g: Gaia, rule_id: str, kind: str, params: dict[str, Any], actor: str) -> Row:
@@ -1170,6 +1266,8 @@ def propose_own(g: Gaia, rule_id: str, kind: str, params: dict[str, Any], actor:
         pairs = {str(a): (None if b is None else str(b)) for a, b in (params.get("map") or {}).items()}
         if case.sensitive() or not _plain(g, [*pairs, *(b for b in pairs.values() if b)]):
             raise ValueError("These look like personal data, so Gaia doesn't keep them in a correction.")
+        if wrong := not_right(case, [b for b in pairs.values() if b is not None]):
+            raise TypedWrong(wrong)
         fix = case.fix("replace", {"map": _pairs(pairs)})
         what = f"Replace {_n(len(pairs), 'value')} in {col.name}."
     elif kind == "tidy":

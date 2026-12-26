@@ -384,7 +384,10 @@ KPI owners, engineers and admins can edit it; changes are audited.
 1. **Draft rules**: Gaia proposes rules for each table, such as "Order Date is never in the future", and
    test-runs each on today's data.
 2. **Review rules**: each card says how many rows the rule would fail today. A rule that fails more than 20% is
-   flagged: either the data has a problem or the rule is wrong. Only approved rules run.
+   flagged: either the data has a problem or the rule is wrong. Only approved rules run. A rule that can't run,
+   for example because it names a column that isn't there, can't be approved: Gaia says what is wrong with it.
+   **Rules already decided**, below the list, has every approved, rejected and retired rule. Open one there to
+   change it, retire it, or bring it back.
 3. **Run checks**: approved rules run every day with no AI calls. **Run approved rules** runs them now.
 4. **Fix what fails**: scores, failing rules and incidents. Gaia opens an incident when something jumps, for
    example "Blanks in ZIP Code jumped from 1% to 20%", and sends it to the table's owner. Assign an incident
@@ -409,7 +412,8 @@ fail. Nothing changes until someone approves.
   personal, and Gaia drafts a correction once it has read the table again.
 - **Correct it yourself** is for when you know the answer: say what each value should be, write the values
   differently, fill blanks from another column, or leave bad values blank. Gaia tests it on the table, and it
-  is approved like any other.
+  is approved like any other. A value that can't be right, such as a word in a number column or a code that isn't
+  in the table it points to, is refused with the reason.
 - **Where it started** names the first table that already has the problem, as far back as Databricks has a record.
   **Message for the owner** has a text to copy, so it can be corrected at the source. Gaia doesn't send it.
 

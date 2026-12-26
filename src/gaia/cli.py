@@ -497,6 +497,9 @@ def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
             domains=lambda: g.cfg.ownership.domains,
             two_people=lambda: g.cfg.review.two_people,
         )
+        from gaia.services.quality.can_run import check as rule_can_run
+
+        rv.rule_check = lambda row, run: rule_can_run(g, row, run=run)
         if args.cmd == "queue":
             rows = rv.queue(module=args.module, role=args.role, min_confidence=args.min_confidence)
             for r in rows:
