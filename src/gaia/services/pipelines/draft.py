@@ -779,6 +779,9 @@ def save(
             g, spec, actor=actor
         )  # a check that is in the code can still be missing from the list
         return False
+    if cur is not None and cur["status"] != Status.REJECTED.value and _same_but_labels(g, cur, spec, files):
+        save_expectations(g, spec, actor=actor)
+        return False
     p = g.cfg.pipelines
     against = compared_with(g, pid)
     base = spec_of(g, pid, against[0]) if against else None
@@ -898,6 +901,43 @@ def save(
     save_expectations(g, spec, actor=actor)
     save_sources(g, spec.pipeline_id, sources or [], actor=actor)
     return True
+
+
+_TEXT = r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`)"
+_COMMENT = {".sql": re.compile(_TEXT + r"|--[^\n]*"), ".py": re.compile(_TEXT + r"|#[^\n]*")}
+_LABELS = re.compile(r"(?:'gaia[._][\w.]+'\s*=\s*'(?:[^'\\]|\\.)*'\s*,?\s*)+")
+
+
+def substance(files: dict[str, str]) -> dict[str, str]:
+    """The code without what changes nothing about a table or its rows: comments, and what the labels say that Gaia
+    puts on its own tables and columns to find them again. That a table or a column has them counts, and so does
+    everything else: descriptions, tags with other names, settings."""
+    out = {}
+    for path, text in files.items():
+        comment = _COMMENT.get(path[path.rfind(".") :])
+        text = comment.sub(lambda m: m.group(1) or "", text) if comment else text
+        out[path] = " ".join(_LABELS.sub("label ", text).split())
+    return out
+
+
+def _same_but_labels(g: Gaia, cur: dict[str, Any], spec: PipelineSpec, files: dict[str, str]) -> bool:
+    """Whether only labels and comments differ from the newest version. Nobody has to review, test and release
+    those again: they go along with the next change."""
+    art = items.get_current(g.store, "pipeline_artifact", f"{spec.pipeline_id}:code")
+    if art is None or art["status"] == Status.REJECTED.value:
+        return False
+    if (items.loads(cur.get("project_ids_json"), []) or []) != list(spec.project_ids):
+        return False
+    was = PipelineSpec.model_validate_json(cur["spec_json"])
+    if was.configuration != spec.configuration or _made_from(was) != _made_from(spec):
+        return False
+    return substance(items.loads(art["files_json"], {})) == substance(files)
+
+
+def _made_from(spec: PipelineSpec) -> dict[str, tuple[str, ...]]:
+    """Which mapping, and which version of its code, fills each table: people see it and Gaia works with it."""
+    keys = ("gaia.mapping_project", "gaia.mapping_version")
+    return {d.name: tuple(d.properties.get(k, "") for k in keys) for d in spec.datasets}
 
 
 COMPARED = "Compared with version"

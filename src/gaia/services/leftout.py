@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -78,9 +78,12 @@ class LookFirst(ValueError):
     again inside ``agreed()``, which the window's own button does, goes through. Having seen the window and closed it
     is not a yes, so the next Approve anywhere shows it again."""
 
-    def __init__(self, parts: list[Seen], what: list[str], *, deletes: bool = False) -> None:
+    def __init__(
+        self, parts: list[Seen], what: list[str], *, deletes: bool = False, fails: Sequence[Seen] = ()
+    ) -> None:
         super().__init__(LOOK_FIRST)
         self.parts, self.what, self.deletes = parts, what, deletes
+        self.fails = list(fails)  # rows that fail a check and are loaded all the same: most of the table
 
     @contextmanager
     def agreed(self) -> Iterator[None]:
@@ -118,6 +121,7 @@ class Part:
     project_id: str | None = None
     blanks: str = ""  # the main table, when its rows stay and only what is joined to them is left blank
     personal: frozenset[str] = frozenset()  # columns known to be personal besides what the two above say
+    among: str = ""  # the query for all the rows these are picked from, where a share says something
 
 
 def _fix(row: Row) -> str:
@@ -160,6 +164,22 @@ def signature(item_type: str, item_id: str, row: Row) -> str:
         if leaves_rows(row):  # the main table's rows, and not only those of the table it reads
             said.append("rows")
     return hashlib.sha256(json.dumps([item_type, item_id, *said]).encode()).hexdigest()
+
+
+def counts_only(item_type: str, row: Row) -> bool:
+    """A check whose failing rows are loaded and counted: no row is lost, but most rows failing says that the check or
+    the code is wrong."""
+    return item_type == "pipeline_expectation" and row.get("action") == "warn"
+
+
+def most_fail(g: Gaia, row: Row) -> tuple[Part, int, int] | None:
+    """The rows that fail this check today, how many, and of how many, when it is half of them or more."""
+    (part,) = _check(g, row)
+    got = g.engine.sql(
+        f"SELECT (SELECT COUNT(*) FROM (\n{part.sql}\n) f) AS failed, (SELECT COUNT(*) FROM (\n{part.among}\n) a) AS n"
+    )[0]
+    failed, n = int(got["failed"] or 0), int(got["n"] or 0)
+    return (part, failed, n) if failed and failed * 2 >= n else None
 
 
 def parts(g: Gaia, item_type: str, row: Row) -> list[Part]:
@@ -360,6 +380,7 @@ def _check(g: Gaia, row: Row) -> list[Part]:
             f"SELECT * FROM (\n{' UNION ALL '.join(rows)}\n) t WHERE NOT COALESCE(({test}), FALSE)",
             None,
             str(art["project_id"]),
+            among=" UNION ALL ".join(rows),
         )
     ]
 

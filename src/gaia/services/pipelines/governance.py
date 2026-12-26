@@ -207,7 +207,7 @@ def rows_back(g: Gaia, running: PipelineSpec, new: PipelineSpec) -> list[tuple[Q
     """The rows that production (``running``) keeps aside now and that pass the checks of ``new``. A table that
     ``new`` doesn't have isn't loaded at all, so nothing comes back into it. Where the table is ``streaming`` they
     don't load by themselves: a stream reads each row once, so they stay aside until the table is rebuilt."""
-    from gaia.services.pipelines.change import OUT
+    from gaia.services.pipelines.change import OUT, condition
     from gaia.services.pipelines.release import for_env
     from gaia.services.sqlsafe import parse_one, render
 
@@ -219,9 +219,9 @@ def rows_back(g: Gaia, running: PipelineSpec, new: PipelineSpec) -> list[tuple[Q
         t = aside.get(f"{prod.catalog}.{prod.schema_}.{d.quarantine_name()}")
         if t is None or d.name not in after:
             continue
-        was = {(e.name, e.expr) for e in d.expectations if e.action == "quarantine"}
+        was = {condition(e.expr) for e in d.expectations if e.action == "quarantine"}
         tests = {(e.name, e.expr) for e in after[d.name].expectations if e.action in OUT}
-        if was <= tests:
+        if was <= {condition(x) for _, x in tests}:
             continue
         passes = " AND ".join(f"({render(parse_one(x))})" for _, x in sorted(tests)) or "TRUE"
         whole = rows_aside(g, t)

@@ -483,6 +483,18 @@ RUN_CHIP = {
 }
 
 
+NOT_ALL = ("Not all done", "lo")
+
+
+def run_chip(r: dict[str, Any]) -> tuple[str, str]:
+    """How a run ended: (words, color). One that couldn't do part of its work isn't only finished."""
+    from gaia.services.job_state import unfinished
+
+    if unfinished(r)[0]:
+        return NOT_ALL
+    return RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
+
+
 def took(r: dict[str, Any]) -> str:
     """How long a run took, from its own start and end; nothing when either is missing."""
     import pandas as pd
@@ -644,10 +656,10 @@ def run_result(r: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
 @st.dialog("A run", width="large")
 def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
     """What one run did, how long it took, who asked for it, and what went wrong."""
-    from gaia.services.job_state import when
+    from gaia.services.job_state import unfinished, when
     from gaia.ui import job_status
 
-    word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
+    word, cls = run_chip(r)
     st.markdown(
         f"<b>{e(ui.JOB_TITLES.get(str(r['job']), str(r['job'])))}</b> {chip(word, cls)}",
         unsafe_allow_html=True,
@@ -672,7 +684,9 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
         with st.expander("The full error"):
             st.code(ui._err(str(r["error"]))[-1500:], language=None, wrap_lines=True)
     did, got = run_result(r), items.loads(r.get("stats_json"), {})
-    wrong = [str(x) for x in (got.get("errors") or [])] if isinstance(got, dict) else []
+    n, wrong = unfinished(r)
+    if not n and isinstance(got, dict):  # a run that failed wrote down what went wrong too
+        wrong = [str(x) for x in got.get("errors") or []]
     if did:
         st.markdown(
             html_table(["What it did", "How many"], [[e(a), e(b)] for a, b, _ in did]), unsafe_allow_html=True
@@ -687,11 +701,17 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
         st.markdown("It is still running. What it did shows here when it is done.")
     if wrong:
         st.markdown(f"**{len(wrong)} thing{'' if len(wrong) == 1 else 's'} couldn't be done**")
+        if str(r["job"]) == "gaia-pipe-act":
+            st.markdown(
+                "Put this right first. Then ask for it again on the Pipelines page, where you approved it."
+            )
+        else:
+            st.markdown("Put this right first. Then run the job again. It only does what is left.")
         st.code("\n".join(ui._err(x) for x in wrong[:20]), language=None, wrap_lines=True)
 
 
 def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
-    from gaia.services.job_state import when
+    from gaia.services.job_state import unfinished, when
     from gaia.ui import job_status
 
     ss = st.session_state
@@ -703,7 +723,7 @@ def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
             return
         n = len(rows) if ss.get("runs_all") else 8
         for i, r in enumerate(rows[:n]):
-            word, cls = RUN_CHIP.get(str(r["status"]).lower(), (str(r["status"]).capitalize(), ""))
+            word, cls = run_chip(r)
             line = ", ".join(x for x in (job_status.clock(when(r.get("started_at"))), took(r)) if x)
             with st.container(key=f"prow_run_{i}"):
                 st.markdown(
@@ -711,7 +731,7 @@ def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
                     f'<span class="gaia-meta">{e(line)}</span></div>{chip(word, cls)}</div>',
                     unsafe_allow_html=True,
                 )
-                failed = "What went wrong" if r.get("error") else "Details"
+                failed = "What went wrong" if r.get("error") or unfinished(r)[0] else "Details"
                 if st.button(failed, type="tertiary", key=f"run_open_{i}"):
                     _run_dialog(m, r)
         if len(rows) > n:

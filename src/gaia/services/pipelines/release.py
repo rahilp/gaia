@@ -15,7 +15,7 @@ from typing import Any, cast
 from gaia.adapters.base import GitOps, PipelineOps
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash
+from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash, written_for
 from gaia.domain.review import SELF_APPROVAL, SELF_PROMOTION, Actor, Approval
 from gaia.domain.scrub import plain_error, scrub_error
 from gaia.services import access, items
@@ -274,6 +274,45 @@ def _bundle(g: Gaia, spec: PipelineSpec, art: dict[str, Any]) -> dict[str, str]:
     )
 
 
+def _put(g: Gaia, ops: PipelineOps, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef:
+    """Deploy these files, and check that they are what the pipeline runs now: a file that an earlier version left
+    behind would load its table with the new version."""
+    ref = ops.deploy(spec, files, env, earlier=_earlier(g, spec.pipeline_id))
+    _, there = ops.current_spec(ref)
+    want = approved_part(files)
+    if (got := approved_part(there)) != want:
+        odd = sorted(k for k in {*got, *want} if got.get(k) != want.get(k))
+        raise ReleaseError(
+            f"What is in Databricks isn't exactly this version, so Gaia didn't run it. These files differ: "
+            f"{', '.join(odd[:5])}{' and more' if len(odd) > 5 else ''}. Deploy it again. If it happens again, "
+            "someone else is changing this folder."
+        )
+    return ref
+
+
+def _earlier(g: Gaia, pid: str) -> set[str]:
+    """The files of every version of this pipeline's code."""
+    rows = items.history(g.store, "pipeline_artifact", f"{pid}:code")
+    return {path for r in rows for path in items.loads(r["files_json"], {})}
+
+
+CODE = ("transformations/", "governance/", "tasks/")
+
+
+def approved_part(files: dict[str, str]) -> dict[str, str]:
+    """The files a person approves: ``governance/`` is reviewed and hashed with the code too (D-126)."""
+    return {k: v for k, v in files.items() if k.startswith(CODE)}
+
+
+def _others(ref: DeployedRef) -> list[str]:
+    if not ref.others:
+        return []
+    return [
+        f"The folder of this pipeline also has files that Gaia didn't write: {', '.join(ref.others[:5])}"
+        f"{' and more' if len(ref.others) > 5 else ''}. They don't run with this version, and Gaia left them there."
+    ]
+
+
 def _this_version(art: dict[str, Any]) -> dict[str, Any]:
     """Where a report about this code goes: a newer version can be drafted while the test runs, and it wasn't tested."""
     return {"artifact_id": art["artifact_id"], "version": art["version"]}
@@ -298,7 +337,7 @@ def validate(g: Gaia, pid: str, *, actor: str = "gaia:pipe-validate") -> Release
             ).get("dev")
         },
     ) as w:
-        ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
+        ref = _put(g, ops, spec, _bundle(g, spec, art), "dev")
         w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id)
         _remember(g, pid, ref, actor=actor)  # deployed even if validating fails, so pause/drift see it
         res = ops.validate(ref)
@@ -358,8 +397,9 @@ def deploy_dev(
             target=_target(spec, "dev", code_hash=art["code_hash"]),
             before={"code_hash": prev.code_hash if prev else None},
         ) as w:
-            ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
+            ref = _put(g, ops, spec, _bundle(g, spec, art), "dev")
             w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
+            w.note(others=ref.others)
     except Exception as e:
         _record(
             g, art, "dev", actor=actor, result="failed", error=str(e), attempt_id=w.attempt_id if w else None
@@ -376,7 +416,7 @@ def deploy_dev(
     uid, state, err = _run_update(g, pid, spec, ref, "dev", actor=actor, timeout_s=timeout_s)
     out = ReleaseResult(pid, "dev", "deployed", ok=state == "COMPLETED", update_id=uid)
     if out.ok:
-        out.messages = reconcile(g, spec)
+        out.messages = [*_others(ref), *reconcile(g, spec)]
     else:
         out.messages = [
             f"The run in dev {'was canceled' if state == 'CANCELED' else 'failed'}. "
@@ -408,6 +448,18 @@ def deploy_dev(
     )
     _collect(g, pid)
     return out
+
+
+RUN_ENDED = {
+    "COMPLETED": "The run finished.",
+    "CANCELED": "The run was cancelled.",
+    "TIMED_OUT": "The run hasn't ended yet, and Gaia stopped waiting for it.",
+}
+REBUILD_ENDED = {
+    "COMPLETED": "The tables are rebuilt.",
+    "CANCELED": "The rebuild was cancelled.",
+    "TIMED_OUT": "The rebuild hasn't ended yet, and Gaia stopped waiting for it.",
+}
 
 
 def _run_update(
@@ -489,8 +541,8 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
             out.append(f"{d.name}: {got:,} rows, same as the approved mapping")
         else:
             out.append(
-                f"{d.name}: {got:,} rows. The approved mapping had {int(expected):,} when it was checked. Rows that a "
-                "check kept aside, and rows that arrived since, make the difference"
+                f"{d.name}: {got:,} rows. The approved mapping had {int(expected):,} when it was checked. A check "
+                "can have kept rows aside, or the source has changed since"
             )
     return out
 
@@ -623,7 +675,9 @@ def _deploy_prod(
             },
             approval_ref=approval_ref,
         ) as w:
-            ref = ops.deploy(
+            ref = _put(
+                g,
+                ops,
                 prod,
                 bundle.bundle_files(
                     g,
@@ -635,6 +689,7 @@ def _deploy_prod(
                 "prod",
             )
             w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
+            w.note(others=ref.others)
     except Exception as e:
         _record(
             g,
@@ -667,7 +722,10 @@ def _deploy_prod(
         attempt_id=w.attempt_id if w else None,
     )
     return ReleaseResult(
-        spec.pipeline_id, "prod", "released", messages=[f"Deployed v{art['pipeline_version']} to prod"]
+        spec.pipeline_id,
+        "prod",
+        "released",
+        messages=[f"Version {art['pipeline_version']} runs in production now.", *_others(ref)],
     )
 
 
@@ -740,14 +798,21 @@ def _open_pr(
             intended={"branch": branch, "base": p.release_branch, "code_hash": art["code_hash"]},
             approval_ref=approval_ref,
         ) as w:
-            url = git_ops(g).open_pull_request(
+            git, earlier = git_ops(g), _earlier(g, spec.pipeline_id)
+            left = [  # the bundle runs its whole folder, so what an earlier version left there goes
+                f"{root}/{k}"
+                for k, v in git.files_at(p.release_branch, root).items()
+                if k not in files and k in earlier and written_for(spec, v)
+            ]
+            url = git.open_pull_request(
                 branch,
                 p.release_branch,
                 {f"{root}/{k}": v for k, v in files.items()},
                 f"GAIA: {spec.name} v{version}",
                 body,
+                delete=left,
             )
-            w.note(pr_url=url, branch=branch)
+            w.note(pr_url=url, branch=branch, deleted=left)
     except Exception as e:
         _record(
             g,
@@ -957,7 +1022,7 @@ def run_now(g: Gaia, pid: str, actor: Actor, *, env: str = "prod", timeout_s: fl
         "ran",
         ok=state == "COMPLETED",
         update_id=uid,
-        messages=[f"run {(state or 'failed').lower()}" + (f": {scrub_error(err, 200)}" if err else "")],
+        messages=[RUN_ENDED.get(state, "The run failed.") + (f" {scrub_error(err, 200)}" if err else "")],
     )
 
 
@@ -1077,7 +1142,7 @@ def full_refresh(
                 before={"protected": locked},
                 approval_ref=approval_ref,
             ) as w:
-                ops.deploy(unlocked, files, env)
+                _put(g, ops, unlocked, files, env)
                 w.note(unprotected=locked)
         uid, state, _err = _run_update(
             g,
@@ -1101,7 +1166,9 @@ def full_refresh(
         "refreshed",
         ok=state == "COMPLETED",
         update_id=uid,
-        messages=[f"full refresh {state.lower()}"],
+        messages=[
+            REBUILD_ENDED.get(state, "The rebuild failed. Look at the last run in the step Run and watch.")
+        ],
     )
 
 
@@ -1176,8 +1243,8 @@ def _reprotect(
         critical=critical,
     ) as w:
         try:
-            ops.deploy(spec, files, env)
+            _put(g, ops, spec, files, env)
             w.note(retried=False)
         except Exception as first:
             w.note(retried=True, first_error=scrub_error(first, 200))
-            ops.deploy(spec, files, env)
+            _put(g, ops, spec, files, env)

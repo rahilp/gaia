@@ -5,7 +5,7 @@ The contract test suite in ``tests/contract`` runs against every implementation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -280,7 +280,12 @@ class Runtime(Protocol):
 class PipelineOps(Protocol):
     """Pipelines module (spec 12.11). Called only after the matching approval is recorded."""
 
-    def deploy(self, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef: ...
+    def deploy(
+        self, spec: PipelineSpec, files: dict[str, str], env: str, *, earlier: Collection[str] = ()
+    ) -> DeployedRef:
+        """``earlier``: the files of every version of this pipeline. Those that ``files`` doesn't have are deleted,
+        when Gaia wrote them. Any other file is left alone, doesn't run, and is named in the ref's ``others``."""
+        ...
 
     def validate(self, ref: DeployedRef) -> ValidationResult: ...  # validate-only update
 
@@ -342,7 +347,14 @@ class GitOps(Protocol):
     never a push to the release branch."""
 
     def open_pull_request(
-        self, branch: str, base: str, files: dict[str, str], title: str, body: str
+        self,
+        branch: str,
+        base: str,
+        files: dict[str, str],
+        title: str,
+        body: str,
+        *,
+        delete: Collection[str] = (),
     ) -> str: ...  # the pull request URL
 
     def pull_request_state(self, url: str) -> tuple[str, str | None]: ...  # (open|merged|closed, merge sha)

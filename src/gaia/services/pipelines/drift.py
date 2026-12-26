@@ -19,10 +19,12 @@ from gaia.services.pipelines.release import (
     PROMOTERS,
     ReleaseError,
     _ops,
+    _put,
     _record,
     _remember,
     _set_release_state,
     _target,
+    approved_part,
     content_hash,
     deployed,
     for_env,
@@ -57,8 +59,7 @@ def expected_artifact(g: Gaia, pid: str, env: str) -> dict[str, Any] | None:
 
 
 def _code(files: dict[str, str]) -> dict[str, str]:
-    # governance/ is reviewed and hashed with the code (D-126), so it is compared too
-    return {k: v for k, v in files.items() if k.startswith(("transformations/", "governance/"))}
+    return approved_part(files)
 
 
 def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:
@@ -236,7 +237,7 @@ def restore(g: Gaia, drift_id: str, actor: Actor) -> None:
         target=_target(spec, env, code_hash=art["code_hash"], restore=True),
         before={"platform_value_sha256": evidence.sha256(str(ev.get("platform_value") or ""))},
     ) as w:
-        ref = _ops(g).deploy(spec, files, env)
+        ref = _put(g, _ops(g), spec, files, env)
         w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
     ref = ref.model_copy(
         update={"code_hash": art["code_hash"], "schedule": f"{spec.schedule} {spec.timezone}"}

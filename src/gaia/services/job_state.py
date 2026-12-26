@@ -46,6 +46,26 @@ NEVER_BEGAN = "It was asked for, but it never started. Start it again, or look a
 STOPPED = "The run stopped before it could say how it went."
 
 
+COUNTS_DATA = (
+    "gaia-dq-run",
+    "gaia-pipe-checks",
+)  # their "failed" are rules that rows break, not work left undone
+
+
+def unfinished(row: Mapping[str, Any] | None) -> tuple[int, list[str]]:
+    """What a run that ended well couldn't do: (how many things, the reasons it wrote down). (0, []) when nothing."""
+    if not row or str(row.get("status") or "").lower() != "succeeded":
+        return 0, []
+    got = items.loads(row.get("stats_json"), {})
+    if not isinstance(got, dict):
+        return 0, []
+    failed = None if str(row.get("job")) in COUNTS_DATA else got.get("failed")
+    errors = got.get("errors") if isinstance(got.get("errors"), list) else []
+    said = [*(failed.values() if isinstance(failed, dict) else []), *(errors or [])]
+    n = failed if isinstance(failed, int) else len(failed) if isinstance(failed, list | dict) else 0
+    return max(n, len(said)), [str(x) for x in said]
+
+
 class AlreadyGoing(ValueError):
     """The job is queued or running, so it wasn't started a second time."""
 

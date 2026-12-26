@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -24,6 +24,7 @@ from gaia.domain.pipelines import (
     UpdateStatus,
     ValidationResult,
     code_hash,
+    written_for,
 )
 from gaia.domain.scrub import plain_error
 
@@ -39,6 +40,8 @@ _GONE = re.compile(r"does not exist|not found|was deleted", re.IGNORECASE)
 _TAKEN = re.compile(r"Could not materialize (\S+) because a \w+ table already exists")
 _RESOURCE = re.compile(r"^\$\{resources\.pipelines\.(\w+)\.id\}$")
 CHECKS_JOB, HARVEST_JOB, PRECHECK_JOB = "gaia-pipe-checks", "gaia-pipe-harvest", "gaia-pipe-precheck"
+
+MOST_FILES = 100  # Databricks: a pipeline that names its files one by one can have this many (2026-12-26)
 
 
 _LONG_AGO = datetime.min.replace(tzinfo=UTC)
@@ -140,11 +143,62 @@ class DatabricksPipelineOps:
                 overwrite=True,
             )
 
+    def _walk(self, root: str) -> Iterator[tuple[str, Any]]:
+        """Every file in a workspace folder and its folders: (its path below the folder, the object)."""
+        from databricks.sdk.service.workspace import ObjectType
+
+        stack = [(root, "")]
+        while stack:
+            folder, below = stack.pop()
+            for o in self.w.workspace.list(folder):
+                rel = below + posixpath.basename(str(o.path))
+                if o.object_type == ObjectType.DIRECTORY:
+                    stack.append((str(o.path), f"{rel}/"))
+                else:
+                    yield rel, o
+
+    def _text(self, path: str) -> str:
+        from databricks.sdk.service.workspace import ExportFormat
+
+        data = self.w.workspace.export(path, format=ExportFormat.SOURCE).content or ""
+        return base64.b64decode(data).decode()
+
+    def _clear(
+        self, spec: PipelineSpec, folder: str, files: dict[str, str], earlier: Collection[str]
+    ) -> list[str]:
+        """Delete the files of an earlier version that this one doesn't have: a pipeline runs every file in its
+        folder. Only files that Gaia wrote for this pipeline, by their name and first line. Returns the others."""
+        others = []
+        for path, o in list(self._walk(folder)):
+            if path in files:
+                continue
+            if path in earlier and written_for(spec, self._text(str(o.path))):
+                self.w.workspace.delete(str(o.path))
+            else:
+                others.append(path)
+        return sorted(others)
+
+    @staticmethod
+    def _source(folder: str, files: dict[str, str], others: list[str]) -> list[dict[str, Any]]:
+        """What the pipeline runs: its whole folder, or the files one by one when somebody else's file is in it."""
+        if not any(x.startswith("transformations/") for x in others):
+            return [{"glob": {"include": f"{folder}/transformations/**"}}]
+        own = [f for f in sorted(files) if f.startswith("transformations/")]
+        if len(own) > MOST_FILES:
+            raise ValueError(
+                f"{folder}/transformations has files that Gaia didn't write: {', '.join(others[:5])}. They would run "
+                "with this version. Move them to another folder, then try again."
+            )
+        return [{"glob": {"include": f"{folder}/{f}"}} for f in own]
+
     # -- PipelineOps -------------------------------------------------------------------------------------
-    def deploy(self, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef:
+    def deploy(
+        self, spec: PipelineSpec, files: dict[str, str], env: str, *, earlier: Collection[str] = ()
+    ) -> DeployedRef:
         spec.order()
         folder = self._folder(spec, env)
         self._upload(folder, files)
+        others = self._clear(spec, folder, files, earlier)
         name = spec.name if env == "prod" else f"{spec.name}_{env}"
         if spec.style == "sql_job":
             jid = self._sql_job(spec, name, folder, env)
@@ -155,6 +209,7 @@ class DatabricksPipelineOps:
                 job_id=jid,
                 code_hash=code_hash(files),
                 spec_hash=spec.spec_hash(),
+                others=others,
             )
         self._schema(spec.catalog, spec.schema_)
         # Raw REST body: the SDK preinstalled on job compute can predate glob libraries and root_path
@@ -164,7 +219,7 @@ class DatabricksPipelineOps:
             "schema": spec.schema_,
             "serverless": True,
             "root_path": folder,
-            "libraries": [{"glob": {"include": f"{folder}/transformations/**"}}],
+            "libraries": self._source(folder, files, others),
             "configuration": dict(spec.configuration),
             "development": env != "prod",
             "tags": {"gaia_pipeline": spec.pipeline_id, "gaia_env": env},
@@ -185,6 +240,7 @@ class DatabricksPipelineOps:
             job_id=job_id,
             code_hash=code_hash(files),
             spec_hash=spec.spec_hash(),
+            others=others,
         )
 
     def _job_id(self, name: str) -> int | None:
@@ -404,9 +460,9 @@ class DatabricksPipelineOps:
             query = {"max_results": 250, "page_token": token}
 
     def current_spec(self, ref: DeployedRef) -> tuple[PipelineSpec, dict[str, str]]:
-        """What's deployed now: GAIA's spec copy plus every file under the pipeline's root folder."""
-        from databricks.sdk.service.workspace import ExportFormat, ObjectType
-
+        """What's deployed now: GAIA's spec copy plus every file under the pipeline's root folder. A file in
+        ``transformations/`` that the pipeline's settings leave out doesn't run, so it isn't there."""
+        runs: list[str] | None = None  # None: the whole folder
         if ref.platform_id.startswith("job:"):
             job = self.w.jobs.get(int(ref.platform_id[4:]))
             first = next(t for t in job.settings.tasks if t.sql_task and t.sql_task.file)
@@ -414,15 +470,15 @@ class DatabricksPipelineOps:
         else:
             got = self.w.api_client.do("GET", f"/api/2.0/pipelines/{ref.platform_id}")
             root = got["spec"]["root_path"]
+            named = [
+                str((x.get("glob") or {}).get("include") or "") for x in got["spec"].get("libraries") or []
+            ]
+            if named and all(x.startswith(f"{root}/") and "*" not in x for x in named):
+                runs = [x[len(root) + 1 :] for x in named]
         files: dict[str, str] = {}
-        stack = [root]
-        while stack:
-            for o in self.w.workspace.list(stack.pop()):
-                if o.object_type == ObjectType.DIRECTORY:
-                    stack.append(o.path)
-                    continue
-                data = self.w.workspace.export(o.path, format=ExportFormat.SOURCE).content or ""
-                files[o.path[len(root) + 1 :]] = base64.b64decode(data).decode()
+        for path, o in self._walk(root):
+            if runs is None or path in runs or not path.startswith("transformations/"):
+                files[path] = self._text(str(o.path))
         spec = PipelineSpec.model_validate_json(files.pop(".gaia/spec.json", "{}"))
         return spec, files
 

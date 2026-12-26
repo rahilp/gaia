@@ -9,7 +9,7 @@ import pytest
 
 from gaia.domain.pipelines import Dataset, Expectation, PipelineSpec
 from gaia.services.leftout import Seen, by_code
-from gaia.services.pipelines.change import classify, let_in
+from gaia.services.pipelines.change import classify, condition, let_in
 from gaia.ui import control
 
 
@@ -117,3 +117,28 @@ def test_an_open_question_about_copies_links_to_it(monkeypatch: Any) -> None:
     assert control._copies_asked(m, "pl:x", "page") == 1
     assert "40 rows are exact copies of another row, so store_sales counts them twice" in said[0]
     assert opened == [("map_filter", "p:t:copies", ("Pipelines", "Back to Pipelines"))]
+
+
+def test_the_same_check_under_another_name_is_not_gone() -> None:
+    """Found live: a check that Gaia drafted again got another name and spelling, and the page said that its rows
+    would load."""
+    was = Expectation(
+        name="id_present", expr="`Id` IS NOT NULL", action="quarantine", description="Id is there"
+    )
+    now = Expectation(name="not_null_id", expr="NOT COALESCE((`id` IS NULL), FALSE)", action="quarantine")
+    assert let_in(spec(was), spec(now), "orders") == []
+    said = classify(spec(was), spec(now)).reasons
+    assert said == ["the same tables and columns, loaded with changed code"]
+    # it only counts them now: that is a change, and it isn't "gone"
+    warn = now.model_copy(update={"action": "warn", "description": "Id is there"})
+    said = classify(spec(was), spec(warn)).reasons
+    assert "orders: 1 check changed" in said and not any("is gone" in x for x in said)
+    assert 'orders: rows that fail "Id is there" are kept aside today, and will load' in said
+
+
+def test_a_condition_is_the_same_only_when_it_tests_the_same() -> None:
+    assert condition("(a > 1)") == condition("`A` > 1")
+    assert condition("(a OR b) AND c") != condition("a OR b AND c")
+    assert condition("COALESCE(a IS NULL, TRUE)") == condition("a IS NULL")
+    assert condition("COALESCE(a > 1, FALSE)") != condition("a > 1")
+    assert condition("s = 'A'") != condition("s = 'a'")

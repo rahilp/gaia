@@ -17,7 +17,17 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from gaia.services import autopilot
-from gaia.services.job_state import CANCELLED, DONE, FAILED, NEVER, NEVER_BEGAN, QUEUED, RUNNING, JobState
+from gaia.services.job_state import (
+    CANCELLED,
+    DONE,
+    FAILED,
+    NEVER,
+    NEVER_BEGAN,
+    QUEUED,
+    RUNNING,
+    JobState,
+    unfinished,
+)
 from gaia.ui import desk, redraw
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
@@ -90,6 +100,8 @@ def state(m: AppModel, job: str, params: Params = None) -> JobState:
 
 def chip(s: JobState) -> str:
     word, cls = ("Waiting", "mid") if s.state == RUNNING and s.waits else CHIP[s.state]
+    if s.state == DONE and unfinished(s.row)[0]:
+        word, cls = "Not all done", "lo"
     return f'<span class="gaia-chip {cls}">{word}</span>'
 
 
@@ -184,7 +196,14 @@ def busy_note(s: JobState, params: Params = None) -> None:
 
 
 def went_wrong(m: AppModel, s: JobState) -> None:
-    """A failed run in plain words, with the full error folded."""
+    """A failed run in plain words, with the full error folded; and what a finished one couldn't do."""
+    if s.state == DONE and (left := unfinished(s.row)[1]):
+        said = " ".join(f"{x.rstrip('.')}." for x in left[:3])
+        more = f" And {len(left) - 3} more." if len(left) > 3 else ""
+        st.markdown(
+            f'<div class="gaia-meta">It couldn\'t do all of its work. {e(ui._err(said))}{more}</div>',
+            unsafe_allow_html=True,
+        )
     if s.state != FAILED:
         return
     if s.row is not None and s.row.get("error"):
