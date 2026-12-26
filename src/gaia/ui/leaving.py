@@ -12,6 +12,7 @@ from typing import Any
 
 import pandas as pd
 import streamlit as st
+from streamlit.errors import StreamlitAPIException
 
 from gaia.services.leftout import LookFirst, Seen
 from gaia.services.mapping.regroup import NotGrouped, Regroup
@@ -34,7 +35,17 @@ def blank_words(main: str) -> str:
 
 
 def look(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-    (_deleted if x.deletes else _left_out)(x, fn, args, kwargs)
+    try:
+        (_deleted if x.deletes else _left_out)(x, fn, args, kwargs)
+    except StreamlitAPIException:  # pressed in a window: one can't open over another, so it takes its place
+        st.session_state["_look_next"] = (x, fn, args, kwargs)
+        st.rerun()
+
+
+def waiting() -> None:
+    """The window for something pressed in another window, which is closed now."""
+    if held := st.session_state.pop("_look_next", None):
+        look(*held)
 
 
 @st.dialog("Look at these rows first", width="large")

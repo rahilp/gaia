@@ -47,40 +47,79 @@ def _condition(tree: exp.Expr) -> bool:
     return isinstance(node, exp.Connector | exp.Predicate | exp.Not | exp.Boolean)
 
 
-def count(g: Gaia, row: Row) -> Counted | None:
-    """None when the rule doesn't say which rows count (a formula, a list of codes, which system wins)."""
+class CantCount(ValueError):
+    """Why Gaia can't try the rule by itself, in words."""
+
+
+@dataclass
+class _Bound:
+    table: str
+    whole: exp.Expr
+    parts: list[exp.Expr]
+    refs: dict[str, list[str]]  # input -> the parts of its column's full name
+    cols: dict[str, str]  # input -> its column, quoted
+
+    def sql(self, node: exp.Expr) -> str:
+        text = node.sql(dialect="databricks")
+        for n in sorted(self.cols, key=len, reverse=True):
+            text = re.sub(rf"\bgaia_in_{re.escape(n)}\b", self.cols[n].replace("\\", r"\\"), text)
+        return sqlsafe.checked_expression(text)
+
+
+def _bind(row: Row) -> _Bound | None:
+    """The rule's condition with its columns filled in. None when the rule doesn't say which rows count (a formula, a
+    list of codes, which system wins)."""
     sql = str(row.get("expression_sql") or "").strip()
     if not sql or row.get("rule_type") not in SAYS_WHICH_ROWS:
         return None
     inputs = {
         str(i["name"]): str(i.get("column") or "") for i in items.loads(row.get("inputs_json"), []) or []
     }
-    refs = {n: parts_of(c) for n, c in inputs.items() if "{" + n + "}" in sql}
+    refs = {n: list(parts_of(c)) for n, c in inputs.items() if "{" + n + "}" in sql}
     if any(len(p) < 4 for p in refs.values()):
-        return Counted(problem="Gaia can't count its rows yet, because an input has no column.")
+        raise CantCount("Gaia can't count its rows yet, because an input has no column.")
     tables = {".".join(p[:3]) for p in refs.values()}
     if len(tables) != 1:
-        return (
-            Counted(problem="Gaia can't count its rows, because it reads more than one table.")
-            if tables
-            else None
-        )
-    table = next(iter(tables))
+        if tables:
+            raise CantCount("Gaia can't count its rows, because it reads more than one table.")
+        return None
     # one name per input, so the parts of the condition can be told apart; the columns go in at the end
+    tree = sqlglot.parse_one(expand(sql, {n: f"gaia_in_{n}" for n in refs}), read="databricks")
+    if not _condition(tree):
+        return None
+    both = tree.unnest()
+    parts = list(both.flatten()) if isinstance(both, exp.And) else [both]
+    cols = {n: ".".join("`" + x.replace("`", "``") + "`" for x in p[3:]) for n, p in refs.items()}
+    return _Bound(next(iter(tables)), both, parts, refs, cols)
+
+
+COULDNT_RUN = "Gaia couldn't run this SQL on the table, so check it before you approve."
+
+
+def left_out(g: Gaia, row: Row) -> tuple[str, str] | None:
+    """(the table, the query for its rows that the rule doesn't count). A condition that is blank for a row doesn't
+    count it either. None as for ``count``."""
     try:
-        tree = sqlglot.parse_one(expand(sql, {n: f"gaia_in_{n}" for n in refs}), read="databricks")
-        if not _condition(tree):
+        b = _bind(row)
+        if b is None:
             return None
-        both = tree.unnest()
-        parts = list(both.flatten()) if isinstance(both, exp.And) else [both]
-        cols = {n: ".".join("`" + x.replace("`", "``") + "`" for x in p[3:]) for n, p in refs.items()}
+        cond = b.sql(b.whole)
+    except CantCount:
+        raise
+    except Exception as e:
+        raise CantCount(COULDNT_RUN) from e
+    table = g.engine.table_name(AssetRef.parse(b.table))
+    return b.table, f"SELECT * FROM {table} WHERE NOT COALESCE(({cond}), FALSE)"
 
-        def bound(node: exp.Expr) -> str:
-            text = node.sql(dialect="databricks")
-            for n in sorted(cols, key=len, reverse=True):
-                text = re.sub(rf"\bgaia_in_{re.escape(n)}\b", cols[n].replace("\\", r"\\"), text)
-            return sqlsafe.checked_expression(text)
 
+def count(g: Gaia, row: Row) -> Counted | None:
+    """None when the rule doesn't say which rows count (a formula, a list of codes, which system wins)."""
+    table = ""
+    try:
+        b = _bind(row)
+        if b is None:
+            return None
+        table, both, parts, refs, cols, bound = b.table, b.whole, b.parts, b.refs, b.cols, b.sql
         wanted = [
             "COUNT(*) AS n",
             f"SUM(CASE WHEN {bound(both)} THEN 1 ELSE 0 END) AS m",
@@ -88,11 +127,11 @@ def count(g: Gaia, row: Row) -> Counted | None:
             *(f"SUM(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END) AS b{i}" for i, c in enumerate(cols.values())),
         ]
         got = g.engine.sql(f"SELECT {', '.join(wanted)} FROM {g.engine.table_name(AssetRef.parse(table))}")[0]
+    except CantCount as e:
+        return Counted(problem=str(e))
     except Exception as e:
         log.info("rows of rule %s not counted: %s", row.get("rule_id"), scrub_error(e))
-        return Counted(
-            table=table, problem="Gaia couldn't run this SQL on the table, so check it before you approve."
-        )
+        return Counted(table=table, problem=COULDNT_RUN)
     out = Counted(rows=int(got["n"] or 0), matching=int(got["m"] or 0), table=table)
     if not out.rows or out.matching:
         return out

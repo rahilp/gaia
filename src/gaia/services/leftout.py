@@ -31,12 +31,18 @@ DECIDES = {
     "map_artifact": ("version",),
     "match_set": ("version",),
     "dq_correction": ("correction_id", "fix_hash"),
+    "business_rule": ("expression_sql", "inputs_json"),
 }
 LOOK_FIRST = "Look at the rows this leaves out before you approve it."
 
 
 class CantShow(ValueError):
     """The rows can't be read, with the reason in words. Nobody can approve what nobody could look at."""
+
+
+class CantTell(CantShow):
+    """What is approved is words and SQL that Gaia can't try by itself, such as a rule over two tables. The person
+    is told so and may go on."""
 
 
 @dataclass
@@ -143,6 +149,8 @@ def takes_out(item_type: str, row: Row) -> bool:
         parts = _report(row).get("left_out")
         # code from before Gaia counted them, and a count that failed: nobody knows, so someone looks
         return parts is None or any(p.get("rows") != 0 for p in parts)
+    if item_type == "business_rule":
+        return row.get("rule_type") == "filter" and bool(str(row.get("expression_sql") or "").strip())
     if item_type == "match_set":
         checks = items.loads(row.get("checks_json"), {}) or {}
         return any(int(s.get("blank") or 0) for s in checks.get("sources") or [])
@@ -371,6 +379,20 @@ def _copies(g: Gaia, row: Row) -> list[Part]:
     return [Part("Copies that are dropped. One of each stays", copies_dropped(g, row), asset)]
 
 
+def _rule(g: Gaia, row: Row) -> list[Part]:
+    """A business rule that says which rows count: the ones that don't."""
+    from gaia.services import rule_counts
+
+    try:
+        got = rule_counts.left_out(g, row)
+    except rule_counts.CantCount as e:
+        raise CantTell(f"This rule leaves rows out, and Gaia can't show which. {e}") from e
+    if got is None:
+        return []
+    asset, sql = got
+    return [Part(f"Rows of {AssetRef.parse(asset).table} this rule leaves out", sql, asset)]
+
+
 def _unmatched(g: Gaia, row: Row) -> list[Part]:
     from gaia.services.matching.check import matcher
     from gaia.services.matching.sets import plan_of
@@ -396,11 +418,13 @@ _PARTS = {
     "pipeline_expectation": _check,
     "dq_correction": _copies,
     "match_set": _unmatched,
+    "business_rule": _rule,
 }
 
 __all__ = [
     "LOOK_FIRST",
     "CantShow",
+    "CantTell",
     "LookFirst",
     "Part",
     "Seen",

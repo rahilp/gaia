@@ -24,7 +24,7 @@ from gaia.services.quality.drafting import AlreadyThere, Asks
 from gaia.services.quality.origin import NOT_ONE_COLUMN
 from gaia.services.quality.problem_words import plain
 from gaia.services.semantics.today import outside_words
-from gaia.ui import desk, job_status, leaving, need, redraw, rule_rows
+from gaia.ui import desk, job_status, layout, leaving, need, redraw, rule_rows
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _filter, _page_foot, chip, html_table, mono, panel_head
 from gaia.ui.model import AppModel
@@ -753,6 +753,8 @@ def decided_rules(m: AppModel) -> None:
     kinds = [k for k in RULE_STATES if count[k]]
     said = ", ".join(f"{count[k]:,} {k.lower()}" for k in kinds)
     ui._keep("decided_rules")  # still open when someone comes back from a rule
+    if st.session_state.pop("decided_rules_shown", False):  # it is below the rules that wait, out of sight
+        layout.bring_into_view("decided_rules")
     with st.expander(f"Rules already decided ({said})", key="decided_rules", on_change="rerun") as box:
         if not box.open:
             return
@@ -884,7 +886,9 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
                 "See the approved rules",
                 key="run_see_rules",
                 type="tertiary",
-                on_click=lambda: st.session_state.update(wizard_quality=1, decided_rules=True),
+                on_click=lambda: st.session_state.update(
+                    wizard_quality=1, decided_rules=True, decided_rules_shown=True
+                ),
             )
         ui._goal_tables_job(m, goal, "gaia-dq-run", "Check")
         if m.can_run_jobs() and m.assets():
@@ -934,7 +938,7 @@ def quality_fix(m: AppModel) -> None:
                 why = f". {inc['close_reason']}" if inc.get("close_reason") else ""
                 row.markdown(
                     f"**{e(_problem_title(m, inc))}**  \n{ui.INCIDENT_STATUS.get(str(inc['status']))}"
-                    f" {ui._near(inc.get('closed_at'))}{e(why)}",
+                    f"{e(_by(m, inc.get('closed_by')))}, {ui._near(inc.get('closed_at'))}{e(why)}",
                     width="stretch",
                 )
                 if (
@@ -946,6 +950,10 @@ def quality_fix(m: AppModel) -> None:
     if q["trend"]:
         with st.expander("Quality score over time"):
             ui._trend(q["trend"])
+
+
+def _by(m: AppModel, who: Any) -> str:
+    return f" by {'you' if m.is_me(str(who)) else ui._who_words(who)}" if who else ""
 
 
 def _problem_title(m: AppModel, inc: dict[str, Any]) -> str:
@@ -1041,7 +1049,10 @@ def _all_late(m: AppModel, late: dict[str, tuple[dict[str, Any], Any]], names: d
             some = [i for i in ids if str(late[i][0]["status"]) != status]
             return all(ui._guard(m.set_incident, i, status, reason) is not None for i in some)
 
-        why = st.text_input("What fixed it", key="late_why", placeholder="Needed to resolve")
+        some = zlib.crc32("|".join(sorted(ids)).encode())  # the next time tables are late is another problem
+        why = ui._typed_in(
+            st.text_input, "What fixed it", key=f"late_why_{some}", placeholder="Needed to resolve"
+        )
         bar = st.container(horizontal=True)
         n = "both" if len(ids) == 2 else f"all {len(ids)}"
         if need.button(
@@ -1065,7 +1076,7 @@ def _all_late(m: AppModel, late: dict[str, tuple[dict[str, Any], Any]], names: d
             ui._run().clear()
             ui._done("It is open again, so others see that it still needs someone.")
         with bar.popover("Not a problem", type="tertiary"):
-            reason = st.text_input("Why?", key="late_dismissed_why")
+            reason = ui._typed_in(st.text_input, "Why?", key=f"late_dismissed_why_{some}")
             if need.button("Dismiss", key="late_dismissed", needs=reason) and each("dismissed", reason):
                 st.rerun()
 
@@ -1119,7 +1130,9 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
         if who and who != inc.get("assignee") and ui._guard(m.assign_incident, iid, str(who)) is not None:
             st.toast(f"Assigned to {who}.")
             inc["assignee"] = who
-        why = b.text_input("What fixed it", key=f"{iid}_resolved_why", placeholder="Needed to resolve")
+        why = ui._typed_in(
+            b.text_input, "What fixed it", key=f"{iid}_resolved_why", placeholder="Needed to resolve"
+        )
         bar = st.container(horizontal=True)
         if (
             need.button(
@@ -1142,7 +1155,7 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
             ui._run().clear()
             ui._done("You are looking into it now. Everyone sees that, here and on Home.")
         with bar.popover("Not a problem", type="tertiary"):
-            reason = st.text_input("Why?", key=f"{iid}_dismissed_why")
+            reason = ui._typed_in(st.text_input, "Why?", key=f"{iid}_dismissed_why")
             if (
                 need.button("Dismiss", key=f"{iid}_dismissed", needs=reason)
                 and ui._guard(m.set_incident, iid, "dismissed", reason) is not None
@@ -1445,15 +1458,19 @@ def _suggested(m: AppModel, f: dict[str, Any]) -> None:
 
 # Corrections (D-209) ----------------------------------------------------------------------------------------
 def correction_values(
-    preview: list[dict[str, Any]], swap: Sequence[str] = (), names: Mapping[str, str] | None = None
+    preview: list[dict[str, Any]],
+    swap: Sequence[str] = (),
+    names: Mapping[str, str] | None = None,
+    params: Mapping[str, Any] | None = None,
 ) -> None:
-    """The loaded value beside what it becomes. ``swap``: the two columns that change places."""
+    """The loaded value beside what it becomes. ``swap``: the two columns that change places. ``params``: what the
+    correction does, to show the zeros it adds as zeros where the other digits are hidden."""
     if not preview:
         return
     seen: dict[tuple[str, str], int] = {}
     for p in preview:
         was = "(blank)" if p.get("was") in (None, "") else f"{p['was']}"
-        now = "(blank)" if p.get("now") is None else f"{p['now']}"
+        now = "(blank)" if p.get("now") is None else _added_zeros(was, f"{p['now']}", params)
         seen[was, now] = seen.get((was, now), 0) + int(p["rows"])
     a, b = (rule_rows.head(c, names) for c in swap) if swap else ("", "")
     ui._table(
@@ -1474,10 +1491,24 @@ def correction_values(
         notes.append(
             "Each digit shows as 9 here, because such a number can be personal. The real digits are kept."
         )
+    if any(_added_zeros(str(p.get("was")), str(p.get("now")), params) != str(p.get("now")) for p in preview):
+        notes.append("The zeros in front are the ones it adds.")
+    if any(was == now for was, now in seen):
+        notes.append("Some look the same before and after, because what changes in them is hidden.")
     if len(preview) >= PREVIEW:
         notes.append("Only the values with the most rows are shown.")
     if notes:
         meta(" ".join(notes))
+
+
+def _added_zeros(was: str, now: str, params: Mapping[str, Any] | None) -> str:
+    """9999 becomes 99999 says nothing: the zeros a correction puts in front come from the correction and not from
+    the data, so they show. Digits that aren't hidden are left as they are."""
+    pads = any(str(x).startswith("pad_zeros:") for x in (params or {}).get("steps") or [])
+    more = len(now) - len(was)
+    if pads and more > 0 and set(now[: more + 1]) == {"9"} and now.endswith(was):
+        return "0" * more + was
+    return now
 
 
 def corrected_home(m: AppModel, asset: str, key: str) -> bool:
@@ -1531,7 +1562,7 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: S
                 meta(e(str(w["rationale"])))
             if w["withheld"]:
                 meta(e(str(w["withheld"])))
-            correction_values(w["preview"], w["swap"], w["names"])
+            correction_values(w["preview"], w["swap"], w["names"], w["params"])
             if not w["may"]:
                 meta("Waiting for an engineer to decide.")
                 continue
@@ -1547,7 +1578,7 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: S
                     ui._run().clear()
                     ui._done("Approved. The corrected table is being updated.")
                 with st.popover("Reject"):
-                    reason = st.text_input("Why is it wrong?", key=f"cor_why_{cid}")
+                    reason = ui._typed_in(st.text_input, "Why is it wrong?", key=f"cor_why_{cid}")
                     if need.button("Reject it", key=f"cor_no_{cid}", needs=reason) and (
                         ui._guard(m.reject, "dq_correction", cid, reason) is not None
                     ):
@@ -1608,7 +1639,9 @@ def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
             return
         with st.popover("Take back"):
             meta("The corrected table shows these values as they were loaded again.")
-            reason = st.text_input("Why?", key=f"cor_off_why_{cid}", placeholder="Needed to take it back")
+            reason = ui._typed_in(
+                st.text_input, "Why?", key=f"cor_off_why_{cid}", placeholder="Needed to take it back"
+            )
             if need.button("Take it back", key=f"cor_off_{cid}", needs=reason) and (
                 ui._guard(m.retire_item, "dq_correction", cid, reason) is not None
             ):
@@ -1877,7 +1910,7 @@ def _rows_dialog(m: AppModel, rule_id: str, what: str) -> None:
         rule_rows.draw(got, d["row"])
         if not got.get("masked"):
             meta("Personal data is not masked right now.")
-        if q := m.failing_query(rule_id):
+        if q := m.failing_query(rule_id, full=True):
             leaving.all_rows(q, "fail_all")
     else:
         text("This rule looks at the whole table, so there are no single rows to show.")

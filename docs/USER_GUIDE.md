@@ -361,7 +361,8 @@ confidence, or **Assigned to me**.
 ### Rows a decision leaves out
 
 Some decisions leave rows out of a table: a filter, a join that keeps only matches, code that keeps one row per key, a
-pipeline check that sets failing rows aside, or a correction that drops copies. Before you approve one, Gaia opens
+pipeline check that sets failing rows aside, a business rule that says which rows count, or a correction that drops
+copies. For a business rule this comes when its formula is approved, after its words. Before you approve one, Gaia opens
 **Look at these rows first** with the exact rows, why each group goes and how many there are in all. Personal data is
 masked. Nothing happens until you press **Leave these rows out and approve**. When nothing would be left out today,
 there is no window. These decisions are never part of **Approve all**.
