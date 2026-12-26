@@ -27,6 +27,20 @@ def forget(keys: Iterable[str] = (), *, prefixes: tuple[str, ...] = ()) -> None:
     ss[_WAITING] = {**was, **{k: ss[k] for k in known if k in which}}
 
 
+def closed(*prefixes: str, endings: tuple[str, ...] = ()) -> Callable[[], None]:
+    """For ``st.dialog(on_dismiss=...)``: a window closed with its cross, Escape or a click beside it forgets what was
+    typed and ticked in it, so it doesn't come back in the next one. Without it Streamlit keeps both, because closing
+    a window doesn't run the page. What is dropped here is gone from the browser too, as this run doesn't draw it."""
+
+    def drop() -> None:
+        ss = st.session_state
+        for k in [str(k) for k in ss]:
+            if (prefixes and k.startswith(prefixes)) or (endings and k.endswith(endings)):
+                del ss[k]
+
+    return drop
+
+
 def waiting() -> set[str]:
     """The fields that are about to start again."""
     return set(st.session_state.get(_WAITING) or ())

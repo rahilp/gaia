@@ -26,7 +26,7 @@ from gaia.services import settings as settings_svc
 from gaia.services.roles import everywhere
 from gaia.ui import address, job_status, journey, need, redraw
 from gaia.ui import screens as ui
-from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head
+from gaia.ui.browse import _draw_foot, _page_foot, chip, html_table, mono, panel_head, windows_table
 from gaia.ui.build import strip
 from gaia.ui.layout import bring_into_view, button_row
 from gaia.ui.model import AppModel
@@ -643,20 +643,19 @@ def _privacy(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 help="Columns with these Unity Catalog tags count as personal. Gaia also looks at names and values.",
             ),
             data_viewer_group=ui._pick(
-                "Group that sees real values",
+                "Group that sees real values when Governance names nobody",
                 "principals",
                 pv.data_viewer_group,
                 "pv_viewers",
                 blank="None",
-                help="Changes the grant script. Run it from Settings → Grants.",
+                help="Governance → Who sees real values comes first. Changes the grant script. Run it from Settings → "
+                "Grants.",
             ),
         )
     save_bar(d, "privacy", ("pv_",))
     if windows := m.masking_windows():
         with st.expander("When masking was off"):
-            ui._table(
-                ui._df(windows, ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"])
-            )
+            st.markdown(windows_table(windows), unsafe_allow_html=True)
 
 
 def _masking(m: AppModel, ms: dict[str, Any], masked: bool) -> None:
@@ -1929,7 +1928,9 @@ def _held(x: dict[str, Any]) -> str:
 
 
 def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
-    st.dialog("Change roles" if name else "Add someone", width="large")(_person_in)(m, name, held)
+    st.dialog("Change roles" if name else "Add someone", width="large", on_dismiss=redraw.closed("per_"))(
+        _person_in
+    )(m, name, held)
 
 
 def _person_in(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
@@ -2000,6 +2001,12 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
             st.warning(f"{name} won't be able to use Gaia, unless a group they're in has a role.")
     is_admin = bool(name) and Role.ADMIN.value in now
     stuck = m.last_admin(name) if is_admin else ""  # said before the last press, not after it
+    if name and held and (n := m.named_in_masks(name)):
+        meta(
+            f"{e(name)} is named in the mask or row filter of {n:,} column{'' if n == 1 else 's'} or table"
+            f"{'' if n == 1 else 's'}, so they see the real values there whatever their roles are. Change that in "
+            "Governance, under Who sees real values."
+        )
     if is_admin and (Role.ADMIN.value not in {r for r, s in want if everywhere(s)}):
         if stuck:
             st.error(stuck)
@@ -2462,7 +2469,8 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 unsafe_allow_html=True,
             )
     meta(
-        "New code is deployed with <code>make upgrade</code> by whoever installed Gaia. Then it shows up here."
+        "Whoever installed Gaia brings a new version into Databricks, with the command <code>make upgrade</code>. After "
+        "that it shows up here, and you choose when to apply it."
     )
 
 
@@ -2560,6 +2568,7 @@ FIELDS = {
     ("llm", "help_chat"): "Let the help chat use AI",
     ("privacy", "phi_store_acknowledged"): "Copies of sensitive data agreed",
     ("privacy", "data_viewer_group"): "Group that sees real values",
+    ("privacy", "masking"): "Masking of personal data",
     ("privacy", "honor_platform_pii_tags"): "Tags that mean personal",
     ("privacy", "send_samples"): "Send a few sample values",
     ("pipelines", "monthly_cost_alert"): "Cost alert, each month (USD)",
