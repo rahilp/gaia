@@ -52,6 +52,16 @@ def number(v: Any) -> str:
     return f"{v:,.6g}" if v != int(v) else f"{int(v):,}"
 
 
+def share(n: int, of: int) -> str:
+    """``n`` of ``of`` as a percentage. Two rows of 7,200 aren't 0.0%, and all but two aren't 100%."""
+    pct = 100 * n / of if of else 0.0
+    if n and pct < 0.1:
+        return "less than 0.1%"
+    if n < of and pct > 99.9:
+        return "more than 99.9%"
+    return f"{pct:.1f}%"
+
+
 def _either(xs: list[str]) -> str:
     return xs[0] if len(xs) == 1 else f"{', '.join(xs[:-1])} or {xs[-1]}"
 
@@ -199,18 +209,70 @@ def said(row: Mapping[str, Any]) -> str:
     names = {str(col).lower(): str(row["column_label"])} if col and row.get("column_label") else {}
     kind = str(row.get("rule_type") or "")
     # the masking of a stored row isn't known here, so a list of values is counted, not shown
-    if words := rule_words(kind, col, row.get("params_json"), names, sensitive=True):
+    usual = row.get("origin") == "baseline"
+    if words := rule_words(kind, col, row.get("params_json"), names, sensitive=True, usual=usual):
         return words
     if sql := _params(row.get("params_json")).get("row_condition"):
         return f"Every row meets this condition: {sql}"
     return kind.replace("_", " ").capitalize()
 
 
-def after_edit(old: Mapping[str, Any], new: Mapping[str, Any]) -> str | None:
+PEOPLE = ("manual", "import", "words")  # origins whose sentence somebody wrote
+_NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?!\w)")
+
+
+def _plain_number(x: str) -> str:
+    return x.rstrip("0").rstrip(".") if "." in x else x
+
+
+def reworded(old: Mapping[str, Any], new: Mapping[str, Any]) -> str | None:
+    """Somebody's own sentence after they changed only a number of the rule: "at least 15" becomes "at least 12".
+    None when the change is another one, or the sentence doesn't say that number exactly once."""
+    text = str(old.get("description") or "")
+    a, b = (json.dumps(_params(x.get("params_json")), sort_keys=True) for x in (old, new))
+    same = all(old.get(k) == new.get(k) for k in ("rule_type", "column_name"))
+    was, now = _NUMBER.findall(a), _NUMBER.findall(b)
+    if not text or not same or _NUMBER.sub("#", a) != _NUMBER.sub("#", b):
+        return None
+    changed = {(_plain_number(x), _plain_number(y)) for x, y in zip(was, now, strict=True) if x != y}
+    if len(changed) != 1:
+        return None
+    ((x, y),) = changed
+    said = [m for m in re.finditer(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", text)]
+    hits = [m for m in said if _plain_number(m[0].replace(",", "").rstrip(".")) == x]
+    if len(hits) != 1:
+        return None
+    m = hits[0]
+    return f"{text[: m.start()]}{number(float(y))}{text[m.end() :]}"
+
+
+def _afresh(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
+    """Gaia's sentence for the changed check, with the name the old sentence gave the column."""
+    name = re.match(
+        r"((?:[^\W\d_][\w-]*)(?: [\w-]+){0,4}) (?:is (?:always|never)|stays in) ",
+        str(old.get("description") or ""),
+    )
+    new = {**new, "description": None}
+    if name and not new.get("column_label") and old.get("column_name") == new.get("column_name"):
+        new["column_label"] = name[1]
+    return said(new)
+
+
+def offer(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
+    """The sentence to suggest to somebody who changed what a rule checks: theirs with the new number, theirs as it is,
+    or Gaia's for the new check."""
+    if said_so := reworded(old, new):
+        return said_so
+    if old.get("origin") in PEOPLE and old.get("description"):
+        return str(old["description"])
+    return _afresh(old, new)
+
+
+def after_edit(old: Mapping[str, Any], new: Mapping[str, Any], *, kept: bool = False) -> str | None:
     """The sentence of a rule a person changed. When they changed what it checks and left its words alone, the
-    old words would describe another rule."""
+    old words would describe another rule. ``kept``: they were asked, and say that the words still hold."""
     words = new.get("description")
     same_check = all(old.get(k) == new.get(k) for k in ("rule_type", "column_name", "params_json"))
-    if same_check or words != old.get("description"):
+    if kept or same_check or words != old.get("description"):
         return words
-    return said({**new, "description": None})
+    return reworded(old, new) or _afresh(old, new)

@@ -241,3 +241,25 @@ def test_background_work_reads_past_the_page_that_asked(store, monkeypatch) -> N
             break
         time.sleep(0.01)
     assert desk.result(m, "k") == 1
+
+
+def test_a_run_that_waits_for_a_place_isnt_called_running(g, monkeypatch) -> None:
+    pytest.importorskip("streamlit")
+    from gaia.ui import job_status
+
+    job = "gaia-dq-run"
+    record(g, job, "succeeded", NOW - timedelta(days=1), pid="7")
+    g.runtime.active = [run(job, "running", "8")]  # the platform has it, and Gaia's own work hasn't begun
+    s = job_state.state(g, job, fresh=True)
+    assert s.state == RUNNING and s.waits and s.busy
+    m: Any = SimpleNamespace(
+        actor=SimpleNamespace(name="a"), usual_run=lambda *a: 60.0, active_jobs=lambda: []
+    )
+    assert "Waiting" in job_status.chip(s) and "waits for a free place" in job_status.sentence(m, s)
+    assert job_status.how_long(m, s) == "Once it starts, it usually takes about 1 minute."
+    assert "waiting for a free place" in job_status.why_off(s)
+    record(g, job, "running", NOW + timedelta(minutes=7), rid="r2", pid="8")
+    s = job_state.state(g, job, fresh=True)
+    assert not s.waits and s.began == NOW + timedelta(minutes=7) and "Running" in job_status.chip(s)
+    # when it should be done counts from when it began
+    assert "11:08" in job_status.how_long(m, s, now=NOW + timedelta(minutes=7, seconds=5))

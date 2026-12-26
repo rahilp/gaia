@@ -104,10 +104,23 @@ def test_changing_the_check_changes_its_sentence():
         "params_json": '{"max": 5}',
         "description": "Quantity is never more than 5.",
     }
-    assert after_edit(old, {**old, "params_json": '{"max": 9}'}) == "QTY is never more than 9."
+    assert after_edit(old, {**old, "params_json": '{"max": 9}'}) == "Quantity is never more than 9."
     mine = {**old, "params_json": '{"max": 9}', "description": "At most nine."}
     assert after_edit(old, mine) == "At most nine."
     assert after_edit(old, {**old, "severity": "error"}) == old["description"]
+
+
+def test_a_changed_list_keeps_the_name_the_column_had():
+    old = {
+        "rule_type": "accepted_values",
+        "column_name": "ST_CD",
+        "params_json": '{"values": ["AK", "AL"]}',
+        "description": "State is always AK or AL.",
+    }
+    new = {**old, "params_json": '{"values": ["AK", "AZ"]}'}
+    assert after_edit(old, new) == "State is always one of 2 allowed values."
+    other = after_edit(old, {**new, "column_name": "ZIP"})  # another column: the old name would be wrong
+    assert other and "State" not in other
 
 
 def _profile(**kw):

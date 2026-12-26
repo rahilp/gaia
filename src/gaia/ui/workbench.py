@@ -18,8 +18,8 @@ from gaia.domain.keys import UNTIL_FIXED, columns_of
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
-from gaia.services.review import approvable_together, asks_if_personal
-from gaia.ui import asks, desk, evidence_words, job_status, need, questions
+from gaia.services.review import approvable_together, asks_if_personal, rows_break_it
+from gaia.ui import asks, desk, evidence_words, job_status, need, questions, rule_rows
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel, question
 
@@ -74,7 +74,12 @@ def _tag(r: dict[str, Any]) -> str:
         word, cls = {"error": ("Error", "lo"), "warn": ("Warning", "mid")}.get(
             str(r.get("severity")), ("Note", "")
         )
-        return f'<span class="gaia-chip {cls}">{word}</span>'
+        bad = int(r.get("dryrun_rows_failed") or 0)
+        whole = r.get("rule_type") in ("freshness", "row_count_change")
+        breaks = "Broken today" if whole else f"{bad:,} row{' breaks' if bad == 1 else 's break'} it"
+        return f'<span class="gaia-chip {cls}">{word}</span>' + (
+            f'<span class="gaia-chip lo">{breaks}</span>' if bad else ""
+        )
     if r["item_type"] == "map_join" and r.get("fan_out"):
         return '<span class="gaia-chip lo">Repeats rows</span>'
     if r["item_type"] == "column_meaning":
@@ -147,6 +152,8 @@ def review(m: AppModel, types: list[str], key: str, **narrow: Any) -> None:
     if (picked := _filters(key)[0]) and not any(_in(r, picked) for r in rows):
         _finished(m, key, picked, len(rows))
         return
+    if "dq_rule" in types:  # what rows break today needs a person most, so it comes first
+        rows = sorted(rows, key=lambda r: not (r["item_type"] == "dq_rule" and rows_break_it(r)))
     rows, closer = ui._sure_banner(m, rows, key, in_focus, within=_within(rows, key, tables))
     if not _from_side(key):
         ui._undo_strip(m, key)
@@ -164,6 +171,8 @@ def _finished(m: AppModel, key: str, picked: str, left: int) -> None:
     def everything() -> None:
         for x in ("table", "page", "at", "sel"):
             st.session_state.pop(f"{key}_{x}", None)
+        # kept for when someone comes back to the list, which would pick the finished table again
+        st.session_state.get("_kept_fields", {}).pop(f"{key}_table", None)
 
     ui._undo_strip(m, key)
     with st.container(key=f"panel_{key}_finished"):
@@ -404,6 +413,9 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
     may = m.review.may(m.actor, r, t, "approve") and not m.read_only()
     if asked := asks.asked_by_someone(r, m.actor.name):
         st.markdown(asked, unsafe_allow_html=True)
+    advice = _advice(m, r) if t == "dq_rule" else None
+    if advice:
+        r = {**r, "advice": advice["says"]}
     if ask := asks.ask_for(t, r, question(t, r)):
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     here = may and t in INLINE_APPROVE
@@ -420,20 +432,26 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             unsafe_allow_html=True,
         )
     # the question has its own box below
-    if facts := [x for x in d["facts"] if x and not x.startswith("Question:")]:
+    if facts := [x for x in d["facts"] if x and not x.startswith(("Question:", "Would fail "))]:
         st.markdown(
             '<div class="gaia-meta">' + "<br>".join(facts) + "</div>",
             unsafe_allow_html=True,
         )
+    if t == "dq_rule":
+        condition = str(_settings(r).get("row_condition") or "")
+        if condition and condition not in html.unescape(d["body"] or "") and m.can_view_values(r["asset_id"]):
+            st.code(condition, language="sql", wrap_lines=True)
+        if rows_break_it(r):  # before the buttons: nobody decides on rows they haven't seen
+            rule_rows.draw(m.failing_rows(iid), r)
     if here:  # before the evidence: the decision stays in sight without scrolling
-        _buttons(m, r, d, text, key, at)
+        _buttons(m, r, d, text, key, at, advice)
     reason = str(r.get("rationale") or "")
     # the facts say the dry run in words
     given = [x for x in _loads(r.get("evidence_json")) if not str(x).startswith("dry run:")]
     why = evidence_words.lines([reason, *given], *(html.unescape(str(x)) for x in d["facts"]))
     if why:
         st.markdown(
-            _bullets("Why Gaia thinks so", [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
+            _bullets(ui.why_title(t, r), [x[:1].upper() + x[1:] for x in why[:5]]), unsafe_allow_html=True
         )
     if (op := r.get("second_opinion")) and op.get("verdict") in ui.SECOND_OPINION:
         words, icon = ui.SECOND_OPINION[str(op["verdict"])]
@@ -494,7 +512,31 @@ def _decided(r: dict[str, Any], key: str, at: int, remember: Callable[[], None])
     st.rerun()
 
 
-def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None, key: str, at: int) -> None:
+def _settings(r: dict[str, Any]) -> dict[str, Any]:
+    try:
+        got = json.loads(r.get("params_json") or "{}")
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _advice(m: AppModel, r: dict[str, Any]) -> dict[str, Any] | None:
+    if not rows_break_it(r):
+        return None
+    with st.spinner("Looking at the rows that break it…"):
+        return m.rule_advice(str(r["item_id"]))
+
+
+def _buttons(
+    m: AppModel,
+    r: dict[str, Any],
+    d: dict[str, Any],
+    text: str | None,
+    key: str,
+    at: int,
+    advice: dict[str, Any] | None = None,
+) -> None:
+    """``advice``: what Gaia recommends for a rule that rows break. Its button is the coloured one."""
     t, iid = str(r["item_type"]), str(r["item_id"])
     changed = text is not None and text.strip() != str(d["text"]).strip()
     edits: dict[str, Any] = {"description": str(text).strip()} if changed else {}
@@ -512,6 +554,26 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
         if said := ui._copies_decision(m, r, key, st.container(key=f"decide2_{key}", horizontal=True)):
             _decided(r, key, at, lambda: None)
         return
+    better = (advice or {}).get("edits")
+    if (
+        better
+        and st.button(
+            ui.better_words(r),
+            key=f"{key}_better",
+            type="primary",
+            icon=":material/check:",
+            width="stretch",
+        )
+        and ui._guard(m.approve, t, iid, edits=better)
+    ):
+        _decided(
+            r,
+            key,
+            at,
+            lambda: ui._remember(
+                key, f"Approved as Gaia recommends: {_name(d)}.", [(t, iid, int(r["version"]))]
+            ),
+        )
     with st.container(key=f"decide2_{key}", horizontal=True):
         if t == "map_join" and r.get("fan_out"):  # can't be approved: Gaia tries first (D-160)
             if m.can_run_jobs() and st.button(
@@ -543,7 +605,7 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
             if r.get("grouping_sql")
             else "Approve",
             key=f"{key}_ok",
-            type="primary",
+            type="secondary" if better or (advice or {}).get("verdict") == "reject" else "primary",
             icon=":material/check:",
             width="stretch",
             disabled=unanswered
@@ -558,7 +620,7 @@ def _buttons(m: AppModel, r: dict[str, Any], d: dict[str, Any], text: str | None
                 r, key, at, lambda: ui._remember(key, f"{said}: {_name(d)}.", [(t, iid, int(r["version"]))])
             )
         with st.popover("Reject", width=116):
-            reason = st.text_input("Why is it wrong?", key=f"{key}_why_{t}_{iid}")
+            reason = st.text_input("Why is it wrong?", ui.reject_reason(advice), key=f"{key}_why_{t}_{iid}")
             if need.button("Reject it", key=f"{key}_no", needs=reason) and ui._guard(
                 m.reject, t, iid, reason
             ):

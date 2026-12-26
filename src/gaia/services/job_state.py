@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -61,6 +61,13 @@ class JobState:
     through: str = ""  # the job whose run this is, when it runs as part of another
     detail: str = ""  # why it failed, when GAIA has no record of the run itself
     row: dict[str, Any] | None = field(default=None, compare=False)  # GAIA's own record
+    # The platform calls a run running from the moment it has it, also while it waits for a free place or a machine.
+    begun: bool = field(default=True, compare=False)  # False: Gaia's own work hasn't started yet
+    began: datetime | None = field(default=None, compare=False)  # when it did, where that is known
+
+    @property
+    def waits(self) -> bool:
+        return self.state == QUEUED or (self.state == RUNNING and not self.begun)
 
     @property
     def busy(self) -> bool:
@@ -334,6 +341,20 @@ def usual(g: Gaia, job: str, jobs: list[str], params: Mapping[str, Any] | None =
     return took[len(took) // 2] if took else None
 
 
+def _begun(s: JobState, row: Mapping[str, Any] | None) -> JobState:
+    """Whether a run the platform calls running has started its work. Its first step writes GAIA's own record."""
+    if s.state != RUNNING or s.through or s.at is None or not s.run_id:
+        return s
+    at = when(row.get("started_at")) if row else None
+    if (
+        row
+        and at
+        and (str(row.get("platform_run_id") or "") == s.run_id or at >= s.at - timedelta(seconds=5))
+    ):
+        return replace(s, began=at)
+    return replace(s, begun=False)
+
+
 def states(g: Gaia, jobs: list[str]) -> dict[str, JobState]:
     """``state`` of many jobs."""
     rows = last_rows(g, jobs)
@@ -353,11 +374,13 @@ def state(
     """Where the job stands now, for everything or for one project or pipeline. ``last``: GAIA's newest record
     of it, when the caller has read that already."""
     going = _going(g, job, params, fresh=fresh, over=over)
-    if going is not None and (last is not None or job in MORE_STEPS or going.through):
+    if going is not None and going.through:
         return going
     row = last[0] if last is not None else _recorded(g, job, params)
+    if going is not None and (last is not None or job in MORE_STEPS):
+        return _begun(going, row)
     if going is not None and (going := _going(g, job, params, over=ended_ids([row]))) is not None:
-        return going
+        return _begun(going, row)
     began = when(row.get("started_at")) if row else None
     if (here := _started_here(g, job, params, began)) is not None:
         return here
