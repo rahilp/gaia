@@ -94,8 +94,7 @@ def page() -> None:
         m,
         MATCH_JOB,
         "Find what to match",
-        "Finds things listed in more than one table, drafts rules to match them and tests each "
-        "rule on your data.",
+        "Finds things listed in more than one table, drafts matching rules and tests each one on your data.",
         "Look now",
         "Nothing is written until someone approves the rules.",
         params={"force": "true"},  # someone who asks wants another look, also when no table changed
@@ -179,11 +178,11 @@ def _rest(m: AppModel, seen: dict[str, Any]) -> None:
         names = ", ".join(ui._short(a) for a in seen["silent"][:5]) + (" and others" if n > 5 else "")
         meta(
             f"The AI model gave no answer for {n} table{'' if n == 1 else 's'} ({e(names)}). Press "
-            "Look now to try again, or name what they list under <b>Did Gaia miss something?</b>"
+            "Look now to try again."
         )
     if not things:
         if seen["looked"] and not seen["silent"] and not seen["sets"]:
-            meta("No records are listed in more than one table. Gaia looks again when tables change.")
+            meta("No records are listed in more than one table.")
         return
     with st.expander(f"Nothing to match, or not drafted yet ({len(things)})"):
         for t in things:
@@ -210,7 +209,7 @@ def _rest(m: AppModel, seen: dict[str, Any]) -> None:
 
 def _missed(m: AppModel, tables: list[str]) -> None:
     with st.expander("Did Gaia miss something?"):
-        text("Name it and choose its tables. Gaia drafts the rules and tests them on your data.")
+        text("Gaia drafts the rules and tests them on your data.")
         name = st.text_input("Name", key="madd_name", placeholder="Your business's name for them")
         about = st.text_input("In one sentence (optional)", key="madd_about")
         picked = st.multiselect("Tables that have it", tables, format_func=ui._short, key="madd_tables")
@@ -409,7 +408,7 @@ def _ask_doubts(m: AppModel, s: dict[str, Any], doubts: list[tuple[int, Any, boo
         ):  # or it reads like a count of the things
             meta(
                 f"A pair is two records from different tables. One {e(_one(s))} that is in all {n} tables "
-                f"makes {n * (n - 1) // 2} pairs, so there are more pairs than {e(_name(s))}."
+                f"makes {n * (n - 1) // 2} pairs."
             )
     if all(x == UNSURE for x in said.values()):
         return True
@@ -472,14 +471,13 @@ def _result(s: dict[str, Any], *, asking: bool = False) -> None:
             text(
                 f"<b>{_count(gone, 'row')}</b> of {int(x['rows']):,} in {e(ui._short(x['asset']))} "
                 f"{'has' if gone == 1 else 'have'} no {e(key or 'ID')} and {'is' if gone == 1 else 'are'} "
-                "left out. To use another ID column, press <b>Change the rules</b>."
+                "left out."
             )
         if (same := int(x.get("shared") or 0)) > int(x["rows"]) // 2:
             key = next((", ".join(k.key) for k in s["plan"].sources if k.asset == x["asset"]), "")
             text(
                 f"<b>{same:,}</b> of the {int(x['rows']):,} rows in {e(ui._short(x['asset']))} have the "
-                f"same {e(key)} as another row, so they count as one record. To use another ID column, "
-                "press <b>Change the rules</b>."
+                f"same {e(key)} as another row, so they count as one record."
             )
     if s["open"] and not asking:
         one = s["open"] == 1
@@ -699,8 +697,7 @@ def _ask_about_rules(
         title("When are two records the same?")
         _brief(
             "There are no rules for these records, so they can't be matched.",
-            "What two records of the same thing have in common. Fill it in below, then press <b>Save "
-            "and check</b>.",
+            "What two records of the same thing have in common.",
         )
     elif unchecked:
         busy = job_status.state(m, MATCH_JOB, {"project": str(row["set_id"])}).busy
@@ -729,10 +726,7 @@ def _ask_about_rules(
                 if "Let a person decide" in problem
                 else ""
             )
-            + (
-                "Then press <b>Save and check</b> at the end of the form. The rules can't be approved as "
-                "they are."
-            ),
+            + ("The rules can't be approved as they are."),
         )
     elif asked := _doubts(s):
         title("What makes two records the same?")
@@ -761,16 +755,15 @@ def _ask_about_rules(
                 " The rows of these tables may be events, such as sales or visits, instead of a list of "
                 f"{e(_name(s))}."
             ),
-            "Press <b>Reject</b> to stop these suggestions. If you know what makes two of these "
-            "records the same, change the rules instead.",
+            "Reject to stop these suggestions. If you know what makes two of these records the same, "
+            "change the rules instead.",
         )
         return
     elif why := _nothing_new(s):
         title("Gaia recommends rejecting these rules")
         _brief(
             e(why),
-            "Press <b>Reject</b> to keep the current rules. To adjust something, press <b>Change the "
-            "rules</b>.",
+            "Reject to keep the current rules, or change these.",
         )
         return
     elif by_person and doubts:
@@ -778,15 +771,14 @@ def _ask_about_rules(
         _brief(
             f"{'You said' if by_person == m.actor.name else e(by_person) + ' says'} that records that meet these "
             f"rules are the same {e(_one(s))}. Nothing else in your tables confirms it.",
-            "Check the numbers and the example below. Approve if they look right. Otherwise change "
-            "or reject the rules.",
+            "Whether the numbers and the example below look right.",
         )
     elif row.get("question_for_owner") or doubts:
         title("Are these the right rules?")
         _brief(
             e(doubts) or "The data alone doesn't confirm these rules.",
             f"{e(str(row.get('question_for_owner') or 'Are records that meet these rules really the same ' + _one(s) + '?'))} "
-            "If yes, approve. If no, or if you aren't sure, change the rules or reject them.",
+            "If you aren't sure, change the rules or reject them.",
         )
     else:
         title("Are these the right rules?")
@@ -800,8 +792,8 @@ def _ask_about_rules(
         )
         _brief(
             f"{start} If they are wrong, different things would be counted as one.",
-            f"Do records that meet these rules always mean the same {e(_one(s))}? If yes, approve. If "
-            "no, or if you aren't sure, change or reject them.",
+            f"Do records that meet these rules always mean the same {e(_one(s))}? If you aren't sure, "
+            "change or reject them.",
         )
     if s["plan"].rules and not unchecked and not problem and not _doubts(s):
         _recommend_rules(s)
@@ -815,8 +807,7 @@ def _recommend_rules(s: dict[str, Any]) -> None:
         which = " and ".join(f"<b>{e(rule_words(s['plan'].rules[i]))}</b>" for i in some)
         text(
             f"Gaia recommends: <b>{ASK_FIRST}</b>. Where {which}, other details of many pairs differ, "
-            "so different things could be counted as one. The button changes the rules and counts "
-            "again before you approve."
+            "so different things could be counted as one."
         )
         return
     if s["checks"].get("warnings"):
@@ -852,7 +843,7 @@ def _save_and_check(m: AppModel, sid: str, plan: MatchPlan, note: str) -> None:
         return
     if m.can_run_jobs():
         ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
-    st.toast("Saved. The matches are being counted. You can then approve the rules.", icon=":material/check:")
+    st.toast("Saved. The matches are being counted.", icon=":material/check:")
     _go(sid, 0)
     _refresh()
 
@@ -911,9 +902,7 @@ def _decide_rules(
                 ui._try(lambda: m.start_job(MATCH_JOB, {"project": sid}, again=True))
             st.toast(f"Rules rejected. {kept}", icon=":material/check:")
             _refresh()
-    if unchecked and job.busy:
-        meta('<span class="cc-spin"></span> You can leave this page.')
-    else:
+    if not (unchecked and job.busy):  # the box above says it is running
         job_status.busy_note(job)
 
 
@@ -935,11 +924,7 @@ def _example(m: AppModel, s: dict[str, Any], sid: str, asked: str = "") -> None:
         )
         meta(
             f"Example {at + 1:,} of {len(rows):,}. "
-            + (
-                "Your answer above counts for all of them."
-                if asked
-                else "This only shows what the rules do. No answer is needed."
-            )
+            + ("Your answer above counts for all of them." if asked else "This only shows what the rules do.")
         )
         hidden = _pair(m, s, rows[at], ask=False, show=0)
         if len(rows) > 1:
@@ -992,7 +977,7 @@ def _every_group(m: AppModel, s: dict[str, Any], sid: str) -> None:
             return
         meta(
             f"Group {skip + 1:,} to {skip + len(found):,} of {total:,}, largest first. Uncertain "
-            "records aren't shown: they stay separate until someone answers in step 2."
+            "records aren't shown."
         )
         for x in found:
             _group(s, x)
@@ -1108,8 +1093,8 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
     if closed:
         with below:
             meta(
-                f"Gaia can't show the columns of {mono(', '.join(ui._short(x) for x in closed))} because "
-                "it has no access. An admin finds the grant script in Settings, Grants."
+                f"Gaia has no access to {mono(', '.join(ui._short(x) for x in closed))}. An admin finds "
+                "the grant script in Settings, Grants."
             )
     kept = {x["asset"] for x in new["sources"]}
     with common:
@@ -1174,14 +1159,14 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
         "Words that mean there is no value",
         ", ".join(plan.ignore),
         key=f"{key}_ig",
-        help="Records aren't matched on these. Add the ones your systems use.",
+        help="Records aren't matched on these.",
     )
     new["ignore"] = [w.strip() for w in ignore.split(",") if w.strip()]
     target = st.text_input(
         "Write the matches to", str(row.get("target_object") or ""), key=f"{key}_t", placeholder="catalog.schema.table"
     )  # fmt: skip
     note = st.text_input("Reason (optional)", key=f"{key}_n")
-    meta("The new rules are tested on your data. Someone then approves them.")
+    meta("The new rules are tested on your data and need approval.")
     if st.button("Save and check", type="primary", key=f"{key}_save"):
         if any(not x["key"] for x in new["sources"]):
             st.error("Choose the column that identifies each record, in every table.")
@@ -1203,9 +1188,7 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     with _pick_pair(m, s, rows, f"mat_{sid}"), st.container(key="panel_match_pairs"):
         if not rows and every:
             title("No matching pairs")
-            text(
-                "None of the remaining pairs has this best guess. Choose <b>All pairs</b> to see the others."
-            )
+            text("None of the remaining pairs has this best guess.")
         elif not rows:
             _no_pairs(s, sid)
         else:
@@ -1234,8 +1217,8 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
                     st.rerun()
                 if blind:
                     text(
-                        "<b>You can't answer this pair now,</b> because its records can't be shown. The reason "
-                        "is above. The two stay separate until someone answers."
+                        "<b>You can't answer this pair now,</b> because its records can't be shown. The two stay "
+                        "separate until someone answers."
                     )
                 else:
                     meta(
@@ -1395,8 +1378,7 @@ def _all_at_once(m: AppModel, s: dict[str, Any], p: dict[str, Any], rows: list[d
         return
     text(
         f"<b>Answer them all at once.</b> {alike:,} of these pairs share one reason: "
-        f"{e(rule_words(r))}. If that always means the same thing, you can say so once. The "
-        "matches are counted, and someone approves the rule in step 1."
+        f"{e(rule_words(r))}. Your answer becomes a rule that needs approval in step 1."
     )
     used = {x.field for x in r.parts}
     against = 0
@@ -1419,7 +1401,7 @@ def _no_pairs(s: dict[str, Any], sid: str) -> None:
     elif not s["checks"].get("groups"):
         text("Unclear pairs appear once the rules have been checked on your data.")
     else:
-        text("Nothing needs an answer. New unclear pairs appear here and on Home.")  # fmt: skip
+        text("Nothing needs an answer. New unclear pairs also appear on Home.")  # fmt: skip
     if s["row"]["status"] in WAITING:
         st.button("Go to the rules", key=f"mgo_{sid}", on_click=_go, args=(sid, 0))
     elif s["in_use"] is not None:
@@ -1488,7 +1470,7 @@ def _other_pairs(m: AppModel, s: dict[str, Any], sid: str, answers: bool) -> Non
 SAVED = {
     "same": "Saved: the same.",
     "different": "Saved: different.",
-    "open": "Answer removed. The pair is open again.",
+    "open": "Answer removed.",
 }
 
 
@@ -1638,7 +1620,7 @@ def _unsure(s: dict[str, Any], pid: str, columns: list[tuple[str, str]], step: i
     text(
         "<b>Optional: show hidden values.</b> A column stays hidden until someone says whether "
         "it is personal data. If you say it isn't, its values appear here, except any that look "
-        "like a phone number or an email. You return here afterwards."
+        "like a phone number or an email."
     )
     bar = button_row(f"unsure_{pid}")
     for name, meaning in columns:
@@ -1705,7 +1687,7 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             text(f"They should go to {mono(target)}. Once the problem above is fixed, {who}.")
         elif not written:
             title("Writing the matches")
-            text(f"They go to {mono(target)}. This page updates when they are ready.")
+            text(f"They go to {mono(target)}.")
         else:
             title("Your matches are ready")
             now = s["in_use"] is row
@@ -1737,14 +1719,12 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             if s["open"]:
                 text(
                     f"{_count(s['open'], 'unclear pair')} {'is' if s['open'] == 1 else 'are'} still kept "
-                    f"separate. Answer {'it' if s['open'] == 1 else 'them'} in step 2 for a more complete "
-                    "result."
+                    "separate."
                 )
             if m.can_create_mapping_project():
                 text(
-                    "<b>Next:</b> combine your tables into one that lists each thing once. This opens "
-                    "Mapping, where you review the new table before it is created. Your own tables never "
-                    "change."
+                    "<b>Next:</b> combine your tables into one that lists each thing once, in Mapping. Your "
+                    "own tables never change."
                 )
                 if st.button(
                     "Combine them into one table", type="primary", key=f"muse_{sid}", icon=":material/merge:"

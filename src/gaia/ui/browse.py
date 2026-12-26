@@ -118,7 +118,7 @@ def tables() -> None:
         shown = [a for a in assets if a in focus[1] or a in (want, found)]
         lens_banner(m, len(shown), len(assets), "tables", "asset")
         if not shown:
-            st.info("None of the goal's tables are here yet. Show everything to choose another table.")
+            st.info("None of the goal's tables are here yet.")
             return
         assets = shown
     else:
@@ -236,7 +236,7 @@ def _table_list(
                     st.button(f"Open {name}", key=f"asset_go_{i}", on_click=pick, args=(a,))
         if len(found) > 200:
             with st.container(key="prow_tables_more"):
-                st.markdown(f"{len(found) - 200:,} more. Type to filter the list.")
+                st.markdown(f"{len(found) - 200:,} more. Type to filter.")
 
 
 def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
@@ -708,13 +708,13 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
     elif str(r["status"]).lower() == "succeeded" and not wrong:
         st.markdown("There was nothing to do.")
     elif str(r["status"]).lower() == "running":
-        st.markdown("Still running. Results appear here when it finishes.")
+        st.markdown("Still running.")
     if wrong:
         st.markdown(f"**{len(wrong)} item{'' if len(wrong) == 1 else 's'} failed**")
         if str(r["job"]) == "gaia-pipe-act":
-            st.markdown("Fix this first. Then request it again on the Pipelines page.")
+            st.markdown("Fix this, then request it again on the Pipelines page.")
         else:
-            st.markdown("Fix this first. Then run the job again. It only does what is left.")
+            st.markdown("Fix this, then run the job again. It only does what is left.")
         st.code("\n".join(ui._err(x) for x in wrong[:20]), language=None, wrap_lines=True)
 
 
@@ -859,7 +859,7 @@ def glossary() -> None:
         if not shown:
             with st.container(key="prow_terms_none"):
                 st.markdown(
-                    "No terms match. Clear the filter to see all."
+                    "No terms match."
                     if rows
                     else "No terms yet. Approve column meanings, certify KPIs, or add a term."
                 )
@@ -971,7 +971,7 @@ def rules() -> None:
     goal = ui._from_goal("Business rules")
     if goal["_fresh"] and goal.get("text"):
         st.session_state["br_text"] = str(goal["text"])[:2000]
-        st.info("Your goal is pasted below under Draft rules. Add its source, then draft.")
+        st.info("Your goal is pasted below under Draft rules.")
     every, edit = m.business_rules(), m.can_edit_rules()
     fresh: set[str] = set()
     if edit:
@@ -990,7 +990,7 @@ def rules() -> None:
         if saved := st.session_state.pop("br_saved", None):  # typed with its SQL
             fresh = {saved}
             every = sorted(every, key=lambda r: str(r["rule_id"]) != saved)
-            st.success(f"Saved {every[0]['name']}. It is waiting for approval, first in the list below.")
+            st.success(f"Saved {every[0]['name']}. It needs approval.")
         waits = {str(r["rule_id"]) for r in every if r["status"] in ui.WAITING}
         if (res := desk.result(m, "business_rules")) is not None:
             if not res.proposed or waits & {str(x) for x in res.proposed}:  # not once they're all decided
@@ -1118,8 +1118,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         placeholder="An order is large when its total is 1,000 or more.",
     )
     st.caption(
-        "Gaia drafts the formula. The business owner approves the wording, then an engineer "
-        "approves the formula."
+        "Gaia drafts the formula. The business owner approves the wording, then an engineer the formula."
     )
     if need.button(
         "Draft the rule",
@@ -1145,7 +1144,7 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
         st.markdown(
             '<div class="panel-title">Draft rules from code or notes</div><div '
             'class="panel-sub">Paste old SQL, a stored procedure or workshop notes. AI drafts the '
-            "rules, and people approve each one.</div>",
+            "rules.</div>",
             unsafe_allow_html=True,
         )
         text = ui._typed_in(

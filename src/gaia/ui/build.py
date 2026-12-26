@@ -271,7 +271,7 @@ def _from_file() -> None:
     ss = st.session_state
     with st.container(key="panel_np_file"):
         title("Upload a file")
-        text("Use the same YAML as the mapping export. It fills in the form below.")
+        text("Use the same YAML as the mapping export.")
         a, b = st.columns(2)
         up = a.file_uploader("Target file (.yaml)", type=["yaml", "yml"], key="np_upload")
         pasted = b.text_area(
@@ -381,9 +381,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             placeholder="Customer 360",
             disabled=editing,
             on_change=_table_from_name,
-            help="Project names can't be changed. Start a new project for a different name."
-            if editing
-            else None,
+            help="Project names can't be changed." if editing else None,
         )
         target = b.text_input("Name of the new table", key="np_target", placeholder="customer")
         slot_target = st.container()
@@ -408,8 +406,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             on_change=None if editing else lambda: _name_it(m),
             placeholder="Find a table",
             help=(
-                "Quality is the latest data quality score. Meanings shows how many columns have an "
-                "approved meaning. More approved meanings give better proposals."
+                "Quality is the latest data quality score. Meanings is how many columns have an approved "
+                "meaning. More approved meanings give better proposals."
             ),
         )
         for a in sources:
@@ -444,8 +442,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 format_func=lambda x: ".".join(str(x).split(".")[2:]) if str(x).count(".") > 2 else str(x),
                 placeholder="No list: one row for each source row",
                 help=(
-                    "For a list inside a column, such as order lines. The new table gets a row for each "
-                    "item, and none for an empty list."
+                    "For a list inside a column, such as order lines. Each item gets a row, and an empty "
+                    "list gets none."
                 ),
             )
         slot_where = st.container()
@@ -807,8 +805,8 @@ def fix_key(m: AppModel, pid: str, key: str) -> None:
     bar = strip(
         f"key_{key}",
         f"{e(' and '.join(gap.key))} doesn't uniquely identify rows of "
-        f"{e(ui._short(gap.asset_id))}: the same value covers several rows. Together with "
-        f"{e(what)}, each row is unique. Gaia recommends adding it to what identifies a row.",
+        f"{e(ui._short(gap.asset_id))}. Together with {e(what)}, each row is unique. Gaia "
+        "recommends adding it.",
     )
     if not m.can_create_mapping_project() or m.read_only():
         return
@@ -958,7 +956,7 @@ def _old_code(m: AppModel, pid: str, here: bool = False) -> None:
         "code_old",
         ("A mapping was changed after this code was written, so the code and its checks are out of date. ")
         + (
-            "It is being rewritten. You approve the new version in the next step."
+            "It is being rewritten."
             if going
             else "Choose <b>Generate and check</b> to write it again."
             if here
@@ -1280,7 +1278,7 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
         return
     text("<b>Next: keep it loaded.</b> The table has today's rows only. A pipeline adds new ones.")
     if job_status.state(m, "gaia-pipe-draft").busy:
-        meta("Pipeline code is being written. It will appear under Pipelines.")
+        meta("Pipeline code is being written.")
         if st.button("Go to Pipelines", key="build_pipes", width="stretch"):
             ui._open_step("Pipelines")
         job_status.watch(m, {"gaia-pipe-draft": None})
@@ -1290,8 +1288,8 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
             and ui._guard(m.start_job, "gaia-pipe-draft", again=True) is not None
         ):
             ui._run().clear()
-            ui._done("Started. Approve the pipeline under Pipelines when it is ready.")
-        meta("Gaia writes the code. Nothing runs until you approve it.")
+            ui._done("Pipeline requested.")
+        meta("Nothing runs until you approve it.")
     else:
         meta("An engineer or admin can draft it under Pipelines.")
 
@@ -1326,7 +1324,7 @@ def _waits_for_build(m: AppModel, art: dict[str, Any]) -> str:
         return f"{said}. It starts automatically in a moment."
     since = f" since {job_status.clock(now.began or now.at).removeprefix('today, ')}" if now.at else ""
     said += f". It waits{since} for its turn." if now.waits else f" and is running{since}."
-    return f"{said} {job_status.how_long(m, now)} The table appears here when it is ready."
+    return f"{said} {job_status.how_long(m, now)}".strip()
 
 
 def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) -> None:
@@ -1355,7 +1353,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
         text(
             "The table isn't built yet, and nothing is building it now. "
             + (
-                "See the message above. Try again once the problem is fixed."
+                "See the message above."
                 if art.get("publish_error")
                 else "The run that builds it stopped too early or didn't start."
             )
@@ -1369,7 +1367,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             ui._done("The table will be built in a few minutes.")
     elif not waiting:
         meta(
-            f"Built {e(ui._near(art.get('published_at')))}. New code comes back here for approval."
+            f"Built {e(ui._near(art.get('published_at')))}."
             if status == "published"
             else e(_waits_for_build(m, art))
             if status == "approved"
@@ -1379,10 +1377,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             _until_built(m, aid)
         if status == "rejected":
             text(
-                (
-                    "Change the mappings in the step Review mappings, then generate the code again for "
-                    "approval here."
-                )
+                ("Change the mappings in the step Review mappings, then generate the code again.")
                 + (" Until then the table stays as it is." if m.built_before(str(art["project_id"])) else "")
             )
         if status == "published":
@@ -1402,10 +1397,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
     if failed:
         who = str(art.get("assigned_to") or "")
         meta(
-            (
-                "A check failed, so this table can't be built. The previous step, Generate code, shows "
-                "what is wrong and what to change."
-            )
+            ("A check failed, so this table can't be built. See the step Generate code.")
             + (f" {e(who)} can also send it back with a note." if "@" in who else "")
         )
     read = st.checkbox("I have read the code", key=f"build_read_{aid}", disabled=failed)
@@ -1513,8 +1505,8 @@ def _reopen(m: AppModel, item_type: str, iid: str, name: str, why: Any) -> None:
 def _open_again(name: str, back: dict[str, Any]) -> str:
     """One that was picked among several versions goes back to the picking, not to the list on this page."""
     if "candidate_id" in back:
-        return f"{name} is open again. Choose its official version under Choose versions."
-    return f"{name} is open again. Approve it at the top of this page."
+        return f"{name} is open again under Choose versions."
+    return f"{name} is open again at the top of this page."
 
 
 def _versions(m: AppModel, cand: dict[str, Any]) -> None:
@@ -1533,7 +1525,7 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
     if ss.get(key) not in ids:
         ss[key] = best if best in ids else (ids[0] if ids else "")
     if cand.get("unfinished"):
-        strip(f"unfinished_{cid}", "This was approved, but no version was made official. Choose one below.")
+        strip(f"unfinished_{cid}", "This was approved, but no version was made official.")
 
     def pick(v: str) -> None:
         ss[key] = v
@@ -1653,15 +1645,14 @@ def _official(
         asks.head(
             asks.Ask(
                 f"Which of these {n} versions of {kpi} is official?",
-                "Reports that use different ones show different numbers. Choose one on the left, check "
-                "its name and definition, then make it official.",
+                "Reports that use different ones show different numbers.",
                 "",
                 "",
             )
             if n > 1
             else asks.Ask(
                 f"Is this the official formula for {kpi}?",
-                "It was found in your queries. Once official, every report can use the same number.",
+                "It was found in your queries.",
                 "",
                 "",
             )
@@ -1818,7 +1809,7 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
             if not live:
                 nothing(
                     "kpis",
-                    "No official KPIs yet. Choose a version in the previous step, or add one yourself.",
+                    "No official KPIs yet.",
                 )
             elif not shown:
                 old = sum(find in str(k["name"]).lower() for k in gone)
@@ -2124,7 +2115,7 @@ def _new_kpi(m: AppModel) -> None:
         ss.pop("nkpi_guess", None)
         ideas = m.suggest_kpis()
         if ideas:
-            meta("Suggested from what your columns mean. Choose one, and Gaia drafts it for you to check.")
+            meta("Suggested from what your columns mean.")
         for n, x in enumerate(ideas):
             if st.button(f"{x['name']} · {ui._short(x['asset'])}", key=f"nkpi_idea_{n}", type="tertiary"):
                 ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = x["name"], x["asset"], x["words"]
@@ -2442,7 +2433,7 @@ def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:
             m,
             PUBLISH_JOB,
             "Publishing is automatic" if auto else "Publish the official KPIs",
-            "Official KPIs become metric views in Databricks, so dashboards and Genie show the same number.",
+            "Official KPIs become metric views in Databricks, for dashboards and Genie.",
             "Publish now",
             primary=not auto and bool(pub["waiting"]) and not pub["blocked"],
         )

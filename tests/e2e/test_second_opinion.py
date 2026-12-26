@@ -246,7 +246,7 @@ def test_the_review_screen_says_what_the_second_model_thought(g, monkeypatch) ->
     rows = [r for r in m.waiting(["column_meaning"]) if r.get("second_opinion")]
     assert rows and {r["second_opinion"]["verdict"] for r in rows} == {"agree"}
     at = _app(g, monkeypatch)
-    assert "A second model checked the column meanings and agrees." in _words(at)
+    assert "A second model agrees with the column meanings." in _words(at)
     sure = re.search(r"High confidence: ([\d,]+) drafts", _words(at))
     assert sure, _words(at)[:400]
     doubted = rows[0]
@@ -259,7 +259,7 @@ def test_the_review_screen_says_what_the_second_model_thought(g, monkeypatch) ->
     words = _words(at)
     n = int(sure.group(1).replace(",", "")) - 1
     assert f"High confidence: {n:,} drafts" in words  # the doubted one left the banner
-    assert "Second model disagrees" in words and "A second model checked the column meanings" in words
+    assert "Second model disagrees" in words and "A second model agrees with the column meanings" in words
 
 
 def test_what_gaia_approved_is_said_on_the_review_screen_with_one_undo(g, monkeypatch) -> None:

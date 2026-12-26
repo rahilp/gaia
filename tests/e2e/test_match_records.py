@@ -705,7 +705,7 @@ def test_pairs_with_one_reason_can_be_answered_at_once(g, page):
     for _ in range(2):  # the pair of the other rule may come first
         if "They are always the same" not in [b.label for b in page.button]:
             _press(page, "Not sure, skip")
-    assert "2 of these pairs are here for the same reason: Part number is the same" in _says(page)
+    assert "2 of these pairs share one reason: Part number is the same" in _says(page)
     _press(page, "They are always the same")
     plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
     assert plan["rules"][0]["outcome"] == "same"

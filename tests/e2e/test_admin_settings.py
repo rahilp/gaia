@@ -873,7 +873,7 @@ def test_try_again_says_which_job_looks_and_that_it_runs(app_env, monkeypatch) -
     at.button(key="scope_try").click().run()
     assert not at.exception, at.exception
     assert [c[0] for c in calls] == ["gaia-core-discover"]
-    assert "updates when it finishes" in _see(at)
+    assert "usually finishes within ten minutes" in _see(at)
 
 
 def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
@@ -960,7 +960,7 @@ def test_the_page_offers_the_schema_that_was_meant(app_env, monkeypatch) -> None
     at.text_input(key="scope_pat").input("gaia_demo.cmr.orders").run()
     at.button(key="scope_pat_add").click().run()
     assert not at.exception, at.exception
-    said = next(w.value for w in at.warning if "no schema called" in w.value)
+    said = next(w.value for w in at.warning if "No schema called" in w.value)
     assert "The name is wrong, or Gaia has no access" in said and "Did you mean" in said
     assert not any("can't read" in i.value for i in at.info)
     # Databricks also says "not found" for a schema Gaia may not see: the grants are there, for this schema only
@@ -969,7 +969,7 @@ def test_the_page_offers_the_schema_that_was_meant(app_env, monkeypatch) -> None
     assert "`cmr`" in script and "`crm`" not in script
     at.button(key="scope_use_gaia_demo.cmr").click().run()
     assert not at.exception and "gaia_demo.crm.orders" in at.text_area(key="scope_adv").value
-    assert not any("no schema called" in w.value for w in at.warning)
+    assert not any("No schema called" in w.value for w in at.warning)
     assert not any("The name is right" in x.label for x in at.expander)
 
 

@@ -202,7 +202,7 @@ def _no_tables(m: AppModel) -> None:
     from gaia.ui import screens as ui
 
     if job_status.state(m, "gaia-core-discover").busy:
-        st.caption("Finding your tables. This takes a few minutes, and the page updates automatically.")
+        st.caption("Finding your tables. This takes a few minutes.")
         job_status.watch(m, {"gaia-core-discover": None})
         return
     st.caption(
@@ -269,7 +269,7 @@ def goal_page(m: AppModel) -> bool:
     sub = (
         "Choose what kind of goal this is."
         if plan is None
-        else "This is a question about your data. Available answers and limits are below."
+        else "This is a question about your data."
         if plan.is_question
         else "Every step is done. If the KPI you need isn't listed, add it on the KPIs page."
         if plan.complete and plan.goal.goal_type == GoalType.KPI
@@ -507,7 +507,7 @@ def _actions(m: AppModel, goal: Goal, row: Any) -> None:
             set_focus(m, None)
         _close(forget=True)
         _say(
-            f"Archived “{goal.title or goal.text}”. It is no longer in the list.",
+            f"Archived “{goal.title or goal.text}”.",
             archived=goal.goal_id,
         )
         st.rerun()

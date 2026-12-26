@@ -40,8 +40,7 @@ def page() -> None:
     m = ui._model()
     head = ui._header(
         "Jobs",
-        "Running and scheduled jobs, and what needs a decision. This page is for engineers. For "
-        "everything else, start from Home.",
+        "Running and scheduled jobs, and what needs a decision. For engineers.",
     )
     if m.is_admin() and head.button("Change schedules", key="jobs_schedules", icon=":material/schedule:"):
         st.session_state["set_page"] = "schedules"
@@ -49,11 +48,11 @@ def page() -> None:
     goal = ui._from_goal("Run")
     if goal.get("job") and not goal.get("failed"):
         name = ui.JOB_TITLES.get(str(goal["job"]), str(goal["job"]))
-        st.info(f"Next for your goal: **{name}**. Press Run now on it below.")
+        st.info(f"Next for your goal: **{name}**.")
     if scope := m.role_tables():
         st.info(
             f"Your role is for {' and '.join(scope)}, so jobs you start work on those tables only. "
-            "Jobs without a button read every table and need an engineer or admin of every table."
+            "Jobs without a button need an engineer or admin of every table."
         )
     jobs = [j for j in m.runnable_jobs() if not j.per_pipeline]
     ui._run()["job_states"] = {(k, ()): s for k, s in m.job_states([j.job for j in jobs]).items()}
@@ -129,7 +128,8 @@ def _now_row(m: AppModel, i: int, s: JobState, about: str, row: dict[str, Any] |
         n = about.count(",") + 1
         says += f". For {ui._short(about)}" if n == 1 else f". For {n} tables"
     if s.busy:
-        says += f". {job_status.how_long(m, s, (row or {}).get('params') or ({'asset': about} if about else None))}"
+        took = job_status.how_long(m, s, (row or {}).get("params") or ({"asset": about} if about else None))
+        says += f". {took}" if took else ""
     if s.state == FAILED:
         says = f"Since {job_status.clock(s.at)}. It has probably stopped. Cancel clears it"
     with st.container(
@@ -147,7 +147,7 @@ def _now_row(m: AppModel, i: int, s: JobState, about: str, row: dict[str, Any] |
             st.markdown(
                 "Removes it from the queue. Nothing has run yet."
                 if row is None
-                else "Stops this run. Saved work stays. Run it again later to finish."
+                else "Stops this run. Saved work stays."
             )
             rid = s.run_id if row is None else str(row["run_id"])
             if st.button("Cancel the run", key=f"cancel_{rid}", type="primary"):

@@ -183,7 +183,7 @@ def test_an_accepted_finding_leaves_the_list_and_the_last_one_starts_the_check(a
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
     assert at.selectbox(key="ack_pick").options == names[1:]  # the first is gone without another check
-    assert [t.value for t in at.toast] == ["Accepted. 1 left to look at."] and not started()
+    assert [t.value for t in at.toast] == ["Accepted. 1 left to review."] and not started()
     assert "found 2 problems" in says(at) and "1 is accepted since" in says(at)
 
     assert at.text_area(key="ack_reason").value == ""

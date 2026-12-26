@@ -150,4 +150,4 @@ def test_the_dialog_shows_text_as_text_and_stops_when_a_number_is_missing(monkey
     assert "<img" not in page and "&lt;img" in page and "No value" in page and asked
     row["failed"], asked[:] = ["corrected"], []
     show(None, "a", True)
-    assert "couldn't calculate n on the corrected data" in out[-1] and not asked
+    assert "n couldn't be calculated on the corrected data" in out[-1] and not asked

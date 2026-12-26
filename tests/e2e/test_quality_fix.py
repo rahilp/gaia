@@ -94,7 +94,7 @@ def test_applying_it_is_a_new_approved_version_and_the_table_is_checked_again(g,
     assert after["review_note"].startswith("Gaia's suggestion: Also accept 'P'")
     assert did["run_id"] and g.runtime.triggered[-1] == ("gaia-dq-run", {"asset": MBR, "force": "false"})
     assert _fixes(g, rid) == [] and fix.get(g, f["fix_id"])["status"] == "applied"
-    with pytest.raises(ValueError, match="changed since"):
+    with pytest.raises(ValueError, match="changed after"):
         admin.apply_dq_fix(f["fix_id"])
     stats = job_run(g, assets=[MBR])
     assert stats.failed == 0 and stats.suggested == 0

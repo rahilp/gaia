@@ -48,8 +48,7 @@ PROBLEM = {
 }
 DO = {
     q.UNCLEAR: (
-        "Compare each guess with the values next to it. Choose <b>Approve</b> if it is right, "
-        "<b>Edit</b> to correct it, or <b>Reject</b> if it is wrong and you don't know the right "
+        "Approve the guess if it is right, edit it, or reject it if you don't know the right "
         "one. A rejected column is left without a meaning."
     ),
     q.HIDDEN: (
@@ -193,9 +192,13 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span><span class="txt"><b>{e(ask)}</b></span>'
     own = next((p.text for p in q.parts(r) if p.cause == q.OWN), "") if f.cause == q.UNCLEAR else ""
     if own and alone:  # the question itself comes first, then what Gaia recommends and what it has to go on
-        guess = f'<b>{e(own)}</b><span class="txt">Gaia recommends: <b>{e(str(r.get("business_name") or "no name"))}</b></span>'
+        sure = "" if r.get("confidence") is None or _held(f, r) else ui._conf_word(r["confidence"])[0]
+        guess = (
+            f'<b>{e(own)}</b><span class="txt">Gaia recommends: <b>{e(str(r.get("business_name") or "no name"))}</b>'
+            f"{f' ({e(sure)})' if sure else ''}</span>"
+        )
     if f.cause == q.UNCLEAR:
-        if r.get("confidence") is not None and not _held(f, r):
+        if r.get("confidence") is not None and not _held(f, r) and not (own and alone):
             guess += f'<span class="txt">Gaia is {e(ui._conf_word(r["confidence"])[0])}</span>'
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span>'
         if r.get("unit"):
@@ -216,15 +219,10 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
             open_ = codes_unsaid(seen, str(r.get("description") or ""))
             # a row that asks something else first has other buttons, and Answer comes after that
             maybe = "; ".join(f"{c} = {w}" for c, w in q.code_guesses(r).items() if c in open_)
-            press = ""
-            if f.cause == q.UNCLEAR and not _held(f, r):
-                press = (
-                    f' Choose <b class="in">Answer</b> to {"correct and approve" if maybe else "write"} it.'
-                )
             guess += (
-                f'<span class="txt">Guess from the letters alone: {e(maybe)}.{press}</span>'
+                f'<span class="txt">Guess from the letters alone: {e(maybe)}.</span>'
                 if maybe
-                else f'<span class="txt">This guess {e(lacks)}.{press}</span>'
+                else f'<span class="txt">This guess {e(lacks)}.</span>'
             )
         if own and not alone:
             guess += f'<span class="txt"><i>Also asked: {e(own)}</i></span>'
@@ -827,16 +825,20 @@ def panel(
                 if owed
                 else "No questions about columns are waiting for you"
             )
-            asks = "These are questions the data doesn’t settle. " if n else ""
-            left = " Answers are saved as you go. Unanswered columns stay drafts." if n else ""
+            asks = (
+                "The data doesn’t settle these. Answers are saved as you go, and unanswered columns stay drafts. "
+                if n
+                else ""
+            )
+            left = ""
             if guesses:
-                left += (
-                    f" Confidence is below {ui.GUESS:.0%} for {it} without a question. Review the best guess "
-                    "in each draft below, then approve or change it."
+                left = (
+                    f" {guesses:,}{' other' if n else ''} draft{' is' if guesses == 1 else 's are'} below {ui.GUESS:.0%} confidence."
+                    f" Review {'it' if guesses == 1 else 'them'} below."
                 )
             st.markdown(
                 f'<div class="panel-title">{lead}</div>'
-                f'<div class="panel-sub">{asks}Answered for {done:,} of {total:,} columns.{left}</div>',
+                f'<div class="panel-sub">{asks}{done:,} of {total:,} answered.{left}</div>',
                 unsafe_allow_html=True,
                 width="content",
             )

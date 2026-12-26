@@ -11,6 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.evidence import canonical_time
+from gaia.domain.governance import sees_words
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
 from gaia.services.leftout import COMPARE, TAKES_OUT
@@ -63,8 +64,8 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
     if tags:
         ours["schema"] = ""
     picks = [
-        *([f"keep the mask functions in {mono(ours['schema'])}"] if ours["schema"] else []),
-        *([f"let {mono(', '.join(ours['groups']))} see real values"] if ours["groups"] else []),
+        *([f"mask functions in {mono(ours['schema'])}"] if ours["schema"] else []),
+        *([f"real values visible to {mono(', '.join(ours['groups']))}"] if ours["groups"] else []),
     ]
     unknown, _ = m.who_to_fix()
     # who approves instead of a name Databricks doesn't know: whoever is left, or else an admin
@@ -112,7 +113,7 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 "values too. "
             )
             + (
-                "A replacement is filled in. Check it and choose <b>Save</b>."
+                "A replacement is filled in below."
                 if ours["groups"]
                 else "Choose a group from your Databricks account, or enter people's emails."
             ),
@@ -121,13 +122,12 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
     if picks:
         strip(
             "gov_suggest",
-            f"Gaia suggests to {' and '.join(picks)}. Adjust if needed, then choose <b>Save</b>. "
+            f"Suggested setup: {', '.join(picks)}. Adjust if needed, then save."
             + (
                 ""
                 if ours["groups"] or gov["sees_values"]
-                else "Also choose who sees real values: a Databricks account group, or people by email. "
-            )
-            + "Nothing changes for anyone until you approve a change.",
+                else " Also choose who sees real values: a Databricks account group, or people by email."
+            ),
             "notestrip",
         )
     _still_sees(m)
@@ -158,12 +158,14 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             a.markdown(
                 '<div class="gaia-meta">They receive every proposal in Review changes. '
                 + (
-                    "Admins can approve them too. Only an admin can approve a change they proposed themselves, and "
-                    "the audit log marks it.</div>"
+                    (
+                        "Admins can approve them too. Only an admin can approve their own proposal, and the "
+                        "audit log marks it.</div>"
+                    )
                     if m.alone()
                     else (
-                        "Nobody can approve their own. You can't add yourself or a group you're in. Another "
-                        "admin has to.</div>"
+                        "Nobody can approve their own proposal, so another admin has to add you or a group "
+                        "you're in.</div>"
                     )
                 ),
                 unsafe_allow_html=True,
@@ -188,9 +190,10 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 if m.still_sees()["old"]
                 else "Everyone else sees masked values."
             )
-            b.markdown(
-                f'<div class="gaia-meta">{e(m.who_really_sees(clear))} {rest}</div>', unsafe_allow_html=True
-            )
+            # the names are in the box above; said again only when nobody or someone else sees them too
+            sees = m.who_really_sees(clear)
+            sees = "" if clear and sees == sees_words(clear) else f"{e(sees)} "
+            b.markdown(f'<div class="gaia-meta">{sees}{rest}</div>', unsafe_allow_html=True)
         styles = _styles(cfg) if not tags else dict(cfg.mask_styles)
     with right, st.container(key="panel_side"):
         title("Before the first change")
@@ -205,8 +208,8 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 "gw_schema",
                 blank="Not set",
                 help=(
-                    "A schema only for these functions, separate from Gaia's own. Never delete it: tables "
-                    "that use the functions can't be read without them."
+                    "Separate from Gaia's own schema. Never delete it: tables that use the functions can't "
+                    "be read without them."
                 ),
             )
             if schema and schema == ours["schema"] and not ours["exists"]:
@@ -446,7 +449,7 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
             "gaia-gov-scan",
             "Find what's exposed",
             "Finds personal data that everyone can read, groups that are too broad, and tables with "
-            "the wrong owner. It proposes fixes and changes nothing.",
+            "the wrong owner. Changes nothing.",
             "Check who can see data",
             f"Suggestions wait for {who} under Review changes."
             if who
@@ -706,7 +709,7 @@ def _outside(m: AppModel, r: dict[str, Any]) -> None:
                     and ui._guard(m.reject, "gov_control", cid, why) is not None
                 ):
                     ui._run().clear()
-                    ui._done("Accepted. Saved in the audit log.")
+                    ui._done("Accepted.")
         elif st.button("Open", key=f"out_open_{cid}"):
             ui._open_item("gov_control", cid)
 
@@ -768,10 +771,10 @@ def pipes_draft(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
             m,
             "gaia-pipe-draft",
             "Draft pipelines",
-            "Turns approved mappings into pipeline code, one pipeline per subject area. Approved "
-            "quality rules become checks on every load.",
+            "Turns approved mappings into pipeline code, one pipeline per subject area. Changes "
+            "nothing in production.",
             "Draft pipelines now",
-            "The code appears under Review code. Drafting changes nothing in production.",
+            "The code appears under Review code.",
         )
     # what the last run said may be over by now
     waiting = m.not_ready(m.last_stats("gaia-pipe-draft").get("waiting") or {})
@@ -1133,8 +1136,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
         with st.container(key="prow_job_pexp_all", horizontal=True, vertical_alignment="center"):
             st.markdown(
                 f'<div class="gaia-meta">{_count(len(todo), "check")} to decide, tested on every row '
-                "loaded. For each check, choose what happens to a failing row, then approve it, or "
-                "reject it to leave it out.</div>",
+                "loaded. Choose what happens to a failing row. A rejected check is left out.</div>",
                 unsafe_allow_html=True,
                 width="stretch",
             )
@@ -1764,7 +1766,7 @@ def _undo(d: dict[str, Any], git: bool, again: bool) -> str:
         return "Close the pull request without merging it. Nothing changes in production."
     stop = (
         f"Pause the job {d['row'].get('name')} in Databricks to stop loading. The tables and "
-        "their rows stay until someone deletes them, and your source tables never change."
+        "their rows stay until someone deletes them."
     )
     back = (
         " To return to the previous version, reverse the change to the mapping or the check and "
@@ -2056,10 +2058,7 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
             text(
                 "<b>Values that change in rows that are in production now:</b><ul>"
                 + "".join(f"<li>{_changing_words(x)}</li>" for x in some)
-                + (
-                    "</ul>Production is compared with the run in dev. The old and the new formula are in the "
-                    "step Review code."
-                )
+                + ("</ul>Production is compared with the run in dev.")
             )
         if unread := [x for x in changing if x.why_not]:
             text(
@@ -2220,10 +2219,10 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
         unsafe_allow_html=True,
     )
     if out and old:
-        text("Production runs the code from before your change. The new code goes through these steps again.")
+        text("Production runs the code from before your change.")
         return
     if out:
-        meta("This is the version in production. New code goes through these steps again.")
+        meta("This is the version in production.")
         _first_run(m, d, pid)
         return
     _copies_asked(m, pid, "page")
@@ -2232,10 +2231,10 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     if asked:
         going = job_status.state(m, "gaia-pipe-act", {"pipeline": pid}).busy
         if going or items.now() - (job_state.when(asked["requested_at"]) or items.now()) < LATE:
-            meta("Approved and in progress. This takes a few minutes, and the page updates when it is done.")
+            meta("Approved and in progress. This takes a few minutes.")
             job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
         else:
-            text("This was approved, but hasn't started. Start it again.")
+            text("This was approved, but hasn't started.")
             ui._pipe_job(m, "gaia-pipe-act", "Carry it out now", pid)
         return
     if pr:

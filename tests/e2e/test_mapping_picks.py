@@ -280,7 +280,7 @@ def test_a_condition_on_a_list_is_drafted_and_one_that_fails_stops_no_other(pk, 
         assert not propose(g, ["listed"]).errors
     assert drafted() == ["BIL"]
     left = AppModel(g, ADMIN).open_conditions(p.project_id)
-    assert [x["words"] for x in left] == [both[0]["words"]] and "couldn't measure" in left[0]["why"]
+    assert [x["words"] for x in left] == [both[0]["words"]] and "couldn't be measured" in left[0]["why"]
     propose(g, ["listed"])
     assert drafted() == ["NY", "BIL"] and AppModel(g, ADMIN).open_conditions(p.project_id) == []
 
@@ -472,7 +472,7 @@ def test_a_filter_that_only_blanks_joined_values_says_so_and_never_changes_by_it
     m = AppModel(pk, ADMIN)
     shown = next(r for r in m.waiting(["map_filter"]) if r["item_id"] == old["filter_id"])
     assert shown["only_blanks"] == "cust_hdr"
-    assert "It leaves no row of cust_hdr out" in str(asks.ask_for("map_filter", shown))
+    assert "No row of cust_hdr is left out" in str(asks.ask_for("map_filter", shown))
     card = str(screens._card_parts(shown))
     assert "Every row of cust_hdr stays" in card and "Leaves out" not in card
     before = _built(pk, "blanks")

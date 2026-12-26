@@ -125,7 +125,7 @@ def test_home_keeps_questions_to_answer_apart_from_drafts_to_review(core) -> Non
     assert question("column_meaning", {**row, "alternatives_json": names}) == (
         "Should this be called “Location Name” or “Store Name”?"
     )
-    assert "2 ways" in question("kpi_candidate", {"status": "needs_owner", "variants_json": "[{}, {}]"})
+    assert "2 versions" in question("kpi_candidate", {"status": "needs_owner", "variants_json": "[{}, {}]"})
     assert question("column_meaning", {"status": "proposed"}) == ""
 
 
@@ -134,7 +134,7 @@ def test_a_step_says_when_a_job_runs_only_if_it_runs_by_itself(core) -> None:
 
     m = AppModel(core, ENGINEER)
     core.cfg.autopilot.enabled = True
-    assert "by itself" in schedule(m, "gaia-dq-draft")
+    assert "automatically" in schedule(m, "gaia-dq-draft")
     core.cfg.autopilot.enabled = False
     assert schedule(m, "gaia-dq-draft") == ""
 

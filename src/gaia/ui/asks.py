@@ -118,7 +118,7 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
             else "The table has no rows yet, so nothing breaks it today."
         )
     else:
-        why = f"Every row passed {when}. If you approve the rule, Gaia flags the table when a row breaks it."
+        why = f"Every row passed {when}."
     return Ask(
         f"Should this always be true for {table}?",
         why,
@@ -152,8 +152,7 @@ def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | N
     if item_type == "column_meaning" and (other := other_name(r)):
         return Ask(
             question,
-            "The data doesn't settle this. Choose the name with the buttons below, and correct the "
-            "description if needed.",
+            "The data doesn't settle this.",
             f"The column gets the name you choose, “{r.get('business_name')}” or “{other}”, with this "
             "description.",
             ask.reject,
@@ -179,15 +178,12 @@ CATALOG = "Comments written by others are kept. The data doesn't change."
 
 
 def _key_waits(r: Mapping[str, Any], cols: str, table: str) -> Ask:
-    later = (
-        "It leaves this list and changes nothing. It is suggested again once a check finds that "
-        "the data allows it."
-    )
+    later = "It is suggested again once a check finds that the data allows it."
     if r.get("kind") == "primary":
         return Ask(
             f"{cols} can't be the key of {table} yet. Set it aside until the data is fixed?",
             "Gaia recommends setting it aside. A key needs a unique value in every row, and some "
-            "rows here have none or share one. Show the rows to whoever loads this table.",
+            "rows here have none or share one.",
             later,
             f"For when {cols} was never meant to be unique. No key is suggested for this table again.",
             "Set aside for now",
@@ -297,8 +293,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
             f"No source was found for {column} in {target}. Leave it empty?",
-            "If you know the source, choose the column with Edit and approve. In a list, that button "
-            "is under Details.",
+            "If you know the source, choose the column with Edit and approve.",
             "The column stays empty. If it is required, the code waits until something fills it.",
             f"{column} has no source, which has the same effect. Gaia looks again when you propose "
             "mappings again.",
@@ -378,7 +373,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "map_artifact":
         return Ask(
             f"Is this code ready to build {target}?",
-            "Gaia wrote it from the approved joins and mappings, and tested it on your data."
+            "Written from the approved joins and mappings, and tested on your data."
             if r.get("validation_status") == "passed"
             else "A check on it failed or hasn't finished, so it can't be approved yet.",
             f"It runs once and writes {r.get('target_object') or 'the table'}. It isn't scheduled.",
@@ -394,7 +389,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "kpi_candidate":
         return Ask(
             f"Should the recommended formula for {r.get('kpi_name') or 'this KPI'} be the official one?",
-            "It was found in your queries and reports. Different formulas give different numbers.",
+            "It was found in your queries and reports.",
             "The recommended formula becomes the official one for everyone.",
             "Gaia doesn't ask again, unless it finds a new formula in use.",
         )
@@ -426,12 +421,12 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             return Ask(
                 "Is this the rule your business follows?",
                 "This approves the wording. The SQL needs a separate approval.",
-                "The wording is agreed. If the rule has SQL, that is approved next.",
+                "If the rule has SQL, that is approved next.",
                 "This version isn't used. A previously approved one stays in use.",
             )
         return Ask(
             "Does this SQL match the wording?",
-            "The wording is approved. This is the second and last approval.",
+            "This is the second and last approval.",
             "KPIs, mappings and quality rules can use the rule. Anything that used an older version "
             "comes back for review.",
             "This version isn't used. A previously approved one stays in use.",
@@ -440,7 +435,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         return Ask(
             f"Should {name or 'this pipeline'} run on this schedule?",
             "The schedule sets how fresh the tables are, and their running cost.",
-            "The schedule is agreed. Nothing runs until the pipeline's code is approved and released.",
+            "Nothing runs until the pipeline's code is approved and released.",
             "The pipeline can't be released until its schedule is agreed.",
         )
     if t == "pipeline_source" and r.get("ingestion_path") == "unity_catalog":
@@ -518,8 +513,8 @@ def waits_for(r: Mapping[str, Any], is_me: Callable[[str], bool] = lambda _: Fal
     """Said in place of the buttons to someone who can't decide this draft."""
     if r.get("assigned_to") and is_me(str(r["assigned_to"])):  # asked, without the role it takes (D-258)
         return (
-            '<div class="gaia-meta">This was sent to you. Your role can\'t decide it on this table, '
-            "but you can send an answer.</div>"
+            '<div class="gaia-meta">Your role can\'t decide this on this table, but you can send an '
+            "answer.</div>"
         )
     who = r.get("assigned_to") or (
         "the table's owner" if r.get("assigned_role") == "owner" else "an engineer"

@@ -687,7 +687,7 @@ def _buttons(
                 key=f"{rk}_later",
                 type="primary",
                 width="stretch",
-                help="It leaves this list and is suggested again once a check finds the data allows it.",
+                help="It is suggested again once a check finds the data allows it.",
             ) and ui._guard(m.reject, t, iid, UNTIL_FIXED):
                 _decided(
                     r,
@@ -725,7 +725,7 @@ def _buttons(
             left = m.review.get(t, iid) if t == "business_rule" else {}
             half = left.get("status") in WAITING
             if half and m.rule_approvals(left)["can_approve"]:
-                said = f"Wording approved. The SQL is next in this list: {_name(d)}."
+                said = f"Wording approved. The SQL is next: {_name(d)}."
             elif half:
                 said = f"Wording approved. An engineer checks the SQL next: {_name(d)}."
             _decided(
@@ -812,7 +812,7 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         # looks whole and its keys keep a form that the finished draft changes (D-240)
         job_status.watch(m, {"gaia-map-propose": {"project": pid}})
         st.info(
-            "Mappings are being drafted and will appear here together. You can leave this page.",
+            "Mappings are being drafted.",
             icon=":material/hourglass_top:",
         )
         if not any(x["status"] in ("approved", "published") for x in w["mappings"]):
@@ -995,7 +995,7 @@ def _join_form(m: AppModel, pid: str, others: list[str], main: str, asset: str, 
         f"Key column of {_table_name(left)}", m.join_columns(left), index=None, key=f"{k}_l_{left}"
     )
     b = st.selectbox(f"The same key in {_table_name(asset)}", m.join_columns(asset), index=None, key=f"{k}_r")
-    st.caption("The join is tested on your data. You see how many rows match before you approve it.")
+    st.caption("The join is tested on your data before you approve it.")
     if (
         st.button("Measure and add", type="primary", key=f"{k}_go", disabled=not (a and b))
         and ui._guard(m.add_join, pid, left, asset, [(a, b)]) is not None
@@ -1003,7 +1003,7 @@ def _join_form(m: AppModel, pid: str, others: list[str], main: str, asset: str, 
         ui._recheck_due("map_join")
         ui._run().clear()
         st.toast(
-            "Join added. Approve it, then choose Propose mappings again to fill columns from it.",
+            "Join added. It needs approval.",
             icon=":material/check_circle:",
         )
         st.rerun()
@@ -1038,8 +1038,7 @@ def _leaves_out(rows: list[dict[str, Any]], key: str) -> None:
     with st.container(key=f"panel_rows_{key}_out"):
         with st.container(key=f"panelhead_{key}_out"):
             st.markdown(
-                '<div class="panel-title">Rows this table leaves out</div><div class="panel-sub">Open '
-                "one to see the rows, change it or retire it.</div>",
+                '<div class="panel-title">Rows this table leaves out</div>',
                 unsafe_allow_html=True,
             )
         for r in rows:
@@ -1597,7 +1596,7 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
 def _not_saved(pressed: tuple[str, str]) -> None:
     st.warning(
         f"Nothing was saved for {pressed[1]}, because it was being updated. It returns to this "
-        "list in a few seconds. Open it and decide again.",
+        "list in a few seconds.",
         icon=":material/warning:",
     )
 
@@ -1634,9 +1633,7 @@ def _several(m: AppModel, key: str) -> None:
         st.markdown("These are still being checked against the tables. Try again in a few minutes.")
         return
     st.markdown(
-        "Select the changes to approve. To select all, use the box at the top left of the list, "
-        "which appears when you point at it. No data is changed or removed: this decides who "
-        "sees the real values."
+        "Select the changes to approve. No data is changed or removed: this decides who sees the real values."
     )
     says, same = _same_ending([str(r["summary"]) for r in rows])
     if same:
@@ -1813,7 +1810,7 @@ def _other_mask(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str) -
             why = " ".join(f"{x.rstrip('.')}." for x in said if x) or "Hidden another way"
             if ui._guard(m.propose_control, "mask", str(row["asset_id"]), values, why) is not None:
                 ui._run().clear()
-                ui._done(f"Changed. Others will see {STRATEGIES[pick]}. Approve it once it has been checked.")
+                ui._done(f"Changed. Others will see {STRATEGIES[pick]}. It is being checked.")
 
 
 def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str, at: int) -> None:
@@ -1893,7 +1890,6 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
                     }.get(str(now), f"The table changed since, so this came back to you: {title}.")
                 )
     st.markdown(
-        '<div class="gaia-meta">The table is read again first. If it changed since, this comes '
-        "back to you.</div>",
+        '<div class="gaia-meta">If the table changed since the last check, this comes back to you.</div>',
         unsafe_allow_html=True,
     )

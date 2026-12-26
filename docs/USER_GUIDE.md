@@ -96,7 +96,7 @@ Nothing is picked for you where a wrong answer would matter: no guess is marked
 right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides
 can't be marked right before someone has said **Personal** or **Not personal**, because approving it would show
 the values. Every answer is saved as you give it and written to the audit log for each column. The line at the
-top says how far along everyone is ("Answered for 12 of 40 columns"), and the page opens on the next open
+top says how far along everyone is ("12 of 40 answered"), and the page opens on the next open
 question. Questions about columns that a key, a link or a mapping uses come first, and say so. **Answers given**
 lists the answers on drafts that still wait, each with **Ask again**. An approved meaning is changed on Meanings
 as before. Gaia no longer asks about `NA` in a column where every other value is a number.

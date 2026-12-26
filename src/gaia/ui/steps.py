@@ -214,7 +214,7 @@ def genie_card(m: AppModel) -> None:
         title("Ask in Genie")
         if sp["pending"]:
             text(
-                "A Genie space built from approved work lets people ask questions in plain words. The "
+                "People can ask questions in plain words in a Genie space built from approved work. The "
                 f"link appears here and on Home {m.publish_wait()} of the first approved meaning or "
                 "official KPI."
             )
@@ -273,10 +273,7 @@ def genie_card(m: AppModel) -> None:
                         st.code(str(w["sql"])[:1500], language="sql", wrap_lines=True)
                     else:
                         meta("Genie didn't answer with a query.")
-                meta(
-                    "The KPI's meaning, or the column meanings it uses, may need clearer wording. It is "
-                    "checked again after the next change."
-                )
+                meta("The KPI's meaning, or the column meanings it uses, may need clearer wording.")
 
 
 def _genie_share(m: AppModel, sp: dict[str, Any]) -> None:
@@ -300,7 +297,7 @@ def _genie_share(m: AppModel, sp: dict[str, Any]) -> None:
                 "Add a group or a person",
                 key="genie_share_who",
                 placeholder="analysts, or name@company.com",
-                help="A Databricks group name or a person's sign-in email. Separate several with commas.",
+                help="A Databricks group name or a sign-in email. Separate several with commas.",
             )
             if need.button(
                 "Share", key="genie_share", type="primary", needs=who, say="Enter a group or person first."
@@ -311,9 +308,8 @@ def _genie_share(m: AppModel, sp: dict[str, Any]) -> None:
         else:
             meta("An engineer or admin can add people.")
         meta(
-            "They can open the space and ask questions. Genie answers only from tables each person "
-            "can already read. Sharing here gives no access to data. To remove someone, use Share in "
-            "the space in Databricks."
+            "They can open the space and ask questions. Sharing here gives no access to data. To "
+            "remove someone, use Share in the space in Databricks."
         )
         st.caption("Link to share")
         st.code(str(sp["url"]), language=None, wrap_lines=True)
@@ -362,10 +358,10 @@ def meanings_find(m: AppModel, goal: dict[str, Any]) -> None:
             m,
             "gaia-core-discover",
             "Find tables and describe them",
-            "Reads the structure, a small masked sample and how people query each table, then drafts "
-            "a meaning for every table and column.",
+            "Drafts a meaning for every table and column from its structure, a small masked sample "
+            "and how people query it.",
             "Find and describe tables",
-            "Drafts appear under Review meanings. Nothing is published until approved.",
+            "Drafts appear under Review meanings.",
             extra=lambda: ui._goal_tables_job(m, goal, "gaia-core-infer-meanings", "Describe"),
         )
     did, c = m.last_stats("gaia-core-infer-meanings"), m.item_counts("column_meaning")
@@ -488,7 +484,7 @@ def meanings_publish(m: AppModel) -> None:
             "incatalog",
             ["Where", "What", "Published"],
             [(_what(t, r), _says(t, r), e(ui._near(r.get("published_at")))) for t, r in got["published"]],
-            "Nothing is in the catalog yet. Approve meanings to publish them.",
+            "Nothing is in the catalog yet.",
             items=[which(*x) for x in got["published"]],
         )
     with right:
@@ -543,13 +539,13 @@ def meanings_sync(m: AppModel) -> None:
                     text(not_there_yet(m) or "The catalog matches what was approved in Gaia.")
                 else:
                     title("Not checked yet")
-                    text("The catalog is compared with approved work once a day. You can also check now.")
+                    text("The catalog is compared with approved work once a day.")
         elif len(changes) > 1:
             meta(f"{len(changes)} items were changed outside Gaia.")
         for ev in changes[:20]:
             _outside_change(m, ev)
         if len(changes) > 20:
-            meta(f"{len(changes) - 20} more. They appear as you answer these.")
+            meta(f"{len(changes) - 20} more appear as you answer these.")
     with right:
         side_job(
             m,
@@ -708,9 +704,7 @@ def _own_rule(m: AppModel) -> None:
         if (asks := ss.get("own_asks")) and asset and words and not desk.going(m, "own_rule"):
             with st.container(key="notestrip_own_asks"):
                 st.markdown(f"<b>Gaia has a question first:</b> {e(str(asks))}", unsafe_allow_html=True)
-                meta(
-                    "If this table doesn't hold this, no rule can check it here. Choose another table above."
-                )
+                meta("If this table doesn't hold this, no rule can check it here.")
                 answer = st.text_input(
                     "Your answer",
                     key=f"own_answer_{zlib.crc32(str(asks).encode())}",
@@ -778,7 +772,7 @@ def decided_rules(m: AppModel) -> None:
             r for r in rows if r["status"] in RULE_STATES[str(kind)] and all(w in about(r) for w in words)
         ]
         if not found:
-            meta("No rules match. Try fewer words, or another choice under Show.")
+            meta("No rules match.")
             return
         start, end = _page_foot("dr", len(found), RULES_PAGE)
         for r in found[start:end]:
@@ -835,8 +829,8 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
             with st.container(key="foot_scores"):
                 text(
                     f"{n:,} approved rule{' hasn' if n == 1 else 's haven'}’t been checked yet, in {some:,} "
-                    f"table{'' if some == 1 else 's'}. Run the approved rules now, or wait for the next "
-                    "scheduled check."
+                    f"table{'' if some == 1 else 's'}. The next scheduled check includes "
+                    f"{'it' if n == 1 else 'them'}."
                 )
         if not by:
             nothing(
@@ -927,7 +921,7 @@ def quality_fix(m: AppModel) -> None:
     for inc in single[:10]:
         _problem(m, inc, names)
     if len(single) > 10:
-        meta(f"{len(single) - 10} more problems. They appear as you close these.")
+        meta(f"{len(single) - 10} more problems appear as you close these.")
     bad = [r for r in q["results"] if not r["passed"] and not str(r["rule_id"]).startswith("stat:")]
     above = {
         str(i.get("rule_id"))
@@ -983,9 +977,7 @@ def _to_decide(m: AppModel, failing_now: Collection[str]) -> None:
         return
     with st.container(key="notestrip_to_decide", horizontal=True, vertical_alignment="center"):
         st.markdown(
-            f"<b>{n} correction{' waits' if n == 1 else 's wait'} for a decision.</b> Gaia drafted "
-            f"{'it' if n == 1 else 'them'} for values that break a rule. "
-            f"{'It is' if n == 1 else 'They are'} listed under "
+            f"<b>{n} correction{' waits' if n == 1 else 's wait'} for a decision.</b> Drafted by Gaia, listed under "
             f"{'its rule' if n == 1 else 'their rules'} below.",
             unsafe_allow_html=True,
             width="stretch",
@@ -1109,14 +1101,14 @@ def _all_late(m: AppModel, late: dict[str, tuple[dict[str, Any], Any]], names: d
             ui._done("Resolved.")
         if not all_ and bar.button("I am looking into it", key="late_acknowledged") and each("acknowledged"):
             ui._run().clear()
-            ui._done("Marked as being looked into. Everyone can see this, here and on Home.")
+            ui._done("Marked as being looked into.")
         if (
             looking
             and bar.button("Stop looking into it" if me else "Put it back to open", key="late_open")
             and each("open")
         ):
             ui._run().clear()
-            ui._done("Open again. Others can see it needs someone.")
+            ui._done("Open again.")
         with bar.popover("Not a problem", type="tertiary"):
             reason = ui._typed_in(st.text_input, "Why?", key=f"late_dismissed_why_{some}")
             if need.button("Dismiss", key="late_dismissed", needs=reason) and each("dismissed", reason):
@@ -1149,7 +1141,7 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
             row = st.container(key=f"small_taken_{iid}", horizontal=True, vertical_alignment="center")
             row.markdown(
                 f"{'You are looking into this' if mine else 'Someone is looking into this'}. It stays "
-                "here until someone enters what fixed it and presses Resolve.",
+                "here until it is resolved.",
                 width="stretch",
             )
             if (
@@ -1157,7 +1149,7 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
                 and ui._guard(m.set_incident, iid, "open") is not None
             ):
                 ui._run().clear()
-                ui._done("Open again. Others can see it needs someone.")
+                ui._done("Open again.")
         a, b = st.columns([1, 1.3])
         people = list(dict.fromkeys(x for x in (str(inc.get("assignee") or ""), *m.reviewers()) if x))
         who = a.selectbox(
@@ -1195,7 +1187,7 @@ def _problem(m: AppModel, inc: dict[str, Any], names: dict[str, str]) -> None:
             and ui._guard(m.set_incident, iid, "acknowledged") is not None
         ):
             ui._run().clear()
-            ui._done("Marked as being looked into. Everyone can see this, here and on Home.")
+            ui._done("Marked as being looked into.")
         with bar.popover("Not a problem", type="tertiary"):
             reason = ui._typed_in(st.text_input, "Why?", key=f"{iid}_dismissed_why")
             if (
@@ -1246,18 +1238,14 @@ def _failing(
                 if checked and not problems
                 else "All approved rules pass."
                 if checked
-                else "Approve rules and run the checks. Failures appear here.",
+                else "Approve rules and run the checks.",
             )
             return set()
         head = st.empty()
         with st.container(key="foot_failing"):
             if rest:
                 text(f"<b>{rest}</b> Failures are added to this list.")
-            text(
-                "Rows in these tables break these rules, most serious first. Approve a drafted "
-                "correction, correct the values yourself, or send the message to the table's owner. If "
-                "the rule is wrong, open it under See rows and change it."
-            )
+            text("Rows in these tables break these rules, most serious first.")
         said = {
             str(r["rule_id"]): r
             for r in m.g.store.select(
@@ -1404,7 +1392,7 @@ def _narrowed(
         and (not table or any(str(r["asset_id"]) == table for r in x))
     ]
     if not out:
-        meta("No failures of this kind in this table. Choose another kind or table.")
+        meta("No failures of this kind in this table.")
     return out
 
 
@@ -1453,10 +1441,7 @@ def _one_failing(
             else:
                 _rows_dialog(m, rid, what)
     if broke:
-        meta(
-            "This rule couldn't be checked, so it shows nothing about your data: "
-            f"{e(plain_error(broke))} Open the rule to change or retire it."
-        )
+        meta(f"This rule couldn't be checked, so it shows nothing about your data: {e(plain_error(broke))}")
         return
     says = ["See the open problem at the top of this page."] if above else []
     if late:
@@ -1518,7 +1503,7 @@ def _tight(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) ->
         st.markdown(
             f'<span class="gmi" aria-hidden="true">lightbulb</span>&ensp;<b>{len(some)} of these '
             "ranges look too tight.</b> A few values fall just outside them and look real. Gaia "
-            "recommends widening the ranges. Look at the rows first.",
+            "recommends widening the ranges.",
             unsafe_allow_html=True,
             width="stretch",
         )
@@ -1529,10 +1514,7 @@ def _tight(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) ->
 
 @st.dialog("Widen these ranges", width="large", on_dismiss=redraw.closed("tight_"))
 def _tight_dialog(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) -> None:
-    text(
-        "Each range below misses a few values that look real. Clear the checkbox where a value "
-        "is wrong, and that range stays as it is."
-    )
+    text("Each range below misses a few values that look real. Clear the checkbox to leave a range as it is.")
     chosen = []
     for f in some:
         rid, fid = str(f["rule_id"]), str(f["fix_id"])
@@ -1637,7 +1619,7 @@ def corrected_home(m: AppModel, asset: str, key: str) -> bool:
         return True
     bar = strip(
         f"nohome_{key}",
-        "Choose where corrected tables go before you approve. Your own table never changes."
+        "Choose where corrected tables go before you approve."
         + ("" if m.is_admin() else " An admin chooses it in Settings, under Modules."),
     )
     if m.is_admin() and bar.button("Choose it", key=f"nohome_go_{key}"):
@@ -1661,7 +1643,7 @@ def _choose_home(m: AppModel) -> None:
         is not None
     ):
         st.toast(
-            f"Saved. Corrected tables go to {home}. You can now approve the correction.",
+            f"Saved. Corrected tables go to {home}.",
             icon=":material/check_circle:",
         )
         ui._reload()
@@ -1727,7 +1709,7 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: S
             if c["note"]:
                 with st.popover("Message for the owner", key=f"note_{rule_id}", on_change="rerun") as box:
                     who = f" to {e(c['owner'])}, who looks after the table" if c["owner"] else ""
-                    meta(f"Copy this and send it{who}. Gaia doesn't send it.")
+                    meta(f"Copy this and send it{who}.")
                     # the rows in it are read, and logged, when someone opens it
                     if (
                         box.open
@@ -1757,7 +1739,7 @@ def _off(m: AppModel, back: dict[str, Any]) -> None:
         pressed = back["may"] and st.button("Reopen", key=f"cor_again_{cid}")
         if pressed and ui._guard(m.reopen_item, "dq_correction", cid) is not None:
             ui._run().clear()
-            ui._done("Reopened. Look at the values, then approve or reject it.")
+            ui._done("Reopened.")
 
 
 def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
@@ -1791,10 +1773,7 @@ def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
                 ui._run().clear()
                 still = any(t["target"] == where and t["leaving"] for t in m.corrected_tables())
                 ui._done(
-                    (
-                        "Taken back. The corrected table keeps these values until it is rebuilt. See Corrected "
-                        "tables on this page."
-                    )
+                    ("Taken back. The corrected table keeps these values until it is rebuilt.")
                     if still
                     else "Taken back. The corrected table shows the loaded values again."
                 )
@@ -1819,7 +1798,7 @@ def _corrected_tables(m: AppModel, shown: set[str]) -> None:
             if t["leaving"]:
                 st.warning(_leaving(m, t))
             elif not t["corrections"]:
-                meta("No corrections in use. It shows the table as it was loaded.")
+                meta("No corrections in use.")
             for c in t["corrections"]:
                 if str(c["correction_id"]) not in shown:
                     _used(m, c, str(t["target"]))
@@ -2012,7 +1991,7 @@ def _kpis_corrected(m: AppModel, asset: str, on: bool) -> None:
     st.markdown(
         (
             f"Corrections to {mono(ui._short(asset))} were approved, but these KPIs still use the "
-            "values as loaded. Review the changes, then confirm."
+            "values as loaded."
         )
         if on
         else (
@@ -2070,7 +2049,7 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
     if not o["kinds"]:
         st.info(o["why"] or "No way to correct these values was found here.")
         return
-    meta("Your own table doesn't change. Once approved, a corrected copy is kept next to it.")
+    meta("Your own table doesn't change. A corrected copy is kept next to it.")
     k = f"own_{rule_id}"
     if len(o["kinds"]) == 1:
         kind = o["kinds"][0]
@@ -2080,11 +2059,7 @@ def _own_correction(m: AppModel, rule_id: str, what: str) -> None:
     params: dict[str, Any] = {}
     if kind == "replace":
         meta(
-            (
-                "1 value fails. Enter the correct value."
-                if len(o["values"]) == 1
-                else f"{len(o['values']):,} different values fail. Enter the correct value for each."
-            )
+            ("1 value fails." if len(o["values"]) == 1 else f"{len(o['values']):,} different values fail.")
             + " Empty rows are not changed."
         )
         blank = {} if o.get("needed") else {"Make blank": False}

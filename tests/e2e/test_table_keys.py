@@ -289,7 +289,7 @@ def test_the_sure_keys_are_all_shown_before_one_approval(core, monkeypatch) -> N
     if others := re.search(r"([\\d,]+) other high-confidence drafts?", said):  # by name too, not only counted
         names = said.split("**The other draft", 1)[1].split("</ul>")[0]
         assert names.count("<li><b>") == int(others[1].replace(",", ""))
-    assert "a load with a blank key fails" in " ".join(x.value for x in at.info)
+    assert "a load that leaves a key blank fails" in " ".join(x.value for x in at.info)
     assert _key(core, pk_id(LOC))["status"] == "proposed"  # seeing them isn't a yes
     next(b for b in at.button if b.key == "t_keys_ok").click().run()
     for _ in range(60):

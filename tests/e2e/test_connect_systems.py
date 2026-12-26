@@ -580,7 +580,7 @@ def test_the_form_says_what_it_knows_and_keeps_what_was_typed(g) -> None:
     at.text_input("sf_system").input("Mainframe").run()
     assert any("No Databricks connector is known" in i.value for i in at.info)
     at.text_input("sf_system").input("Salesforce").run()
-    assert any("ready-made connector for Salesforce" in i.value for i in at.info)
+    assert any("Databricks has a connector for Salesforce" in i.value for i in at.info)
     at.text_input("sf_name").input("CRM").run()
     at.button("sf_go").click().run()
     assert any("List at least one table" in x.value for x in at.error), [x.value for x in at.error]

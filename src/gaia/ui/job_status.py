@@ -149,7 +149,7 @@ def how_long(m: AppModel, s: JobState, params: Params = None, now: datetime | No
         params = next((r.get("params") for r in m.active_jobs() or [] if r["job"] == job), None)
     took = m.usual_run(job, params)
     if took is None:
-        return "No earlier run to estimate the time from." if s.busy else ""
+        return ""
     if not s.busy:
         return f"Usually takes {lasts(took)}."
     if s.waits:
@@ -174,9 +174,9 @@ def why_off(s: JobState) -> str:
         name = ui.JOB_TITLES.get(s.through, s.through)
         return f"{name} is {'waiting to start' if s.waits else 'running'}, and it includes this."
     if s.state == QUEUED:
-        return "Already queued. It starts automatically."
+        return "Queued. Starts automatically."
     if s.waits:
-        return "Waiting for capacity. It starts automatically."
+        return "Waiting for capacity. Starts automatically."
     return "Already running. You can start it again when it's done."
 
 
@@ -192,12 +192,11 @@ def line(m: AppModel, job: str, where: Any = None, params: Params = None) -> Job
 
 
 def busy_note(s: JobState, params: Params = None) -> None:
-    """Under the button while the job is queued or running: why it is off, how long it takes, and that the page may
-    be left."""
+    """Under the button while the job is queued or running: why it is off and how long it takes."""
     if s.busy:
         st.markdown(
             f'<div class="gaia-meta"><span class="cc-spin"></span> {e(why_off(s))} '
-            f"{e(how_long(ui._model(), s, params))} You can leave this page.</div>",
+            f"{e(how_long(ui._model(), s, params))}</div>",
             unsafe_allow_html=True,
         )
 
@@ -261,7 +260,7 @@ def started(run_id: str | None, label: str) -> None:
         st.warning(f"{label} did not start: the job isn't deployed, or the app isn't allowed to run it.")
         return
     ui._run().pop("job_states", None)
-    ui._done(f"Started: {label}. You can leave this page.")
+    ui._done(f"Started: {label}.")
 
 
 def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:

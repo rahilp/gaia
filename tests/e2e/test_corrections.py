@@ -432,7 +432,7 @@ def _chain(world: World, raw: str, clean: str) -> Callable[[], AppModel]:
             "('A'), ('b')",
             "upstream",
             "raw",
-            "already in t_o.raw.c, the first table Gaia can see",
+            "already in t_o.raw.c, the first table Gaia can read",
         ),
         ("('A'), ('B')", "('A'), ('b')", "upstream", "mid", "starts when t_o.mid is loaded"),
         ("('A'), ('B')", "('A'), ('B')", "here", "fin", "appear when t_o.fin is loaded"),

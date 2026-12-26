@@ -85,7 +85,7 @@ def test_a_taken_problem_can_be_given_back(world, monkeypatch) -> None:  # noqa:
     assert m.problems() == {"open": 0, "taken": 1}
     titles = [x["title"] for x in m.needs_you(m.command())]
     assert "Someone is looking into 1 data quality problem" in titles
-    assert not [x for x in titles if "to look at" in x]
+    assert not [x for x in titles if "open data quality problem" in x]
     at.button(key="i1_open").click().run()
     assert not at.exception and m.problems() == {"open": 1, "taken": 0}
 

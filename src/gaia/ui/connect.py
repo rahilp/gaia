@@ -114,7 +114,7 @@ def _create(m: AppModel, r: dict[str, Any]) -> None:
         meta(
             "You approved the setup, so a different engineer has to create it."
             if mine
-            else "Sign in to the connection in Databricks first. Open the setup for the steps."
+            else "Sign in to the connection in Databricks first."
             if r.get("connection_name")
             else "Open the setup for the steps to do first."
         )
@@ -223,7 +223,7 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
             req.get("connection", ""),
             key="sf_conn",
             placeholder="claims_db",
-            help="It doesn't have to exist yet. An admin creates it and signs in there.",
+            help="An admin creates it and signs in there.",
         )
     jar = (
         st.text_input("Driver file", req.get("jar_path", ""), key="sf_jar", placeholder="/Volumes/…/NQjc.jar")
@@ -314,11 +314,9 @@ def _words(cron: str) -> str:
 
 def _verdict(g: Any) -> None:
     if g.connector and g.sure:
-        st.info(f"Databricks has a connector for {g.connector.name}. Gaia drafts the setup.")
+        st.info(f"Databricks has a connector for {g.connector.name}.")
     elif g.connector:
-        st.warning(
-            f"This may be {g.connector.name}. If so, choose it above. Otherwise, choose your data team."
-        )
+        st.warning(f"This may be {g.connector.name}. If so, choose it above.")
     elif g.by_hand:
         st.info(
             f"Databricks has a connector for {g.by_hand}, but Gaia can't draft its setup. Gaia writes "

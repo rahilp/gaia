@@ -95,7 +95,7 @@ def back(m: AppModel) -> None:
     with st.container(
         key="notestrip_setup", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
     ):
-        st.markdown(f"Setup: {done} of {len(steps)} steps done. Save here, then return to the list.")
+        st.markdown(f"Setup: {done} of {len(steps)} steps done.")
         if st.button("Back to Get started", key="setup_back"):
             st.switch_page(ui._pages()["Home"])
 
@@ -152,8 +152,7 @@ def _on_the_way(m: AppModel) -> None:
         vertical_alignment="center",
     ):
         st.markdown(
-            f"Being connected: {said}. Continue on the first page of Pipelines. Tables appear above "
-            "once they are in Databricks.",
+            f"Being connected: {said}. Continue on the first page of Pipelines.",
             unsafe_allow_html=True,
             width="stretch",
         )

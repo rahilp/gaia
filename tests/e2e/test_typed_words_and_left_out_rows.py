@@ -124,7 +124,7 @@ def test_a_decision_can_be_undone_on_the_page_the_item_was_opened_from(g) -> Non
     assert "Approved: City." in _words(at)
     _press(at, "Undo")
     assert _meaning(g, "city")["status"] == "proposed"
-    assert "Undone. It is waiting for your decision again." in _words(at)
+    assert "Undone. It needs a decision again." in _words(at)
 
 
 def _old_page(iid: str) -> None:
@@ -166,7 +166,7 @@ def test_after_the_last_question_every_waiting_meaning_is_counted(g) -> None:  #
         "All questions about your columns are answered. 4 column meanings still wait for a decision below"
         in said
     )
-    assert "the data doesn’t settle" not in said
+    assert "The data doesn’t settle" not in said
 
 
 # Rows -------------------------------------------------------------------------------------------------------

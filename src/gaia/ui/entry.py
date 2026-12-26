@@ -185,7 +185,7 @@ def no_answer(m: Any) -> None:
     Not asked again by itself, since each question can start a warehouse that someone stopped."""
     with _card(
         "Gaia's data is unavailable",
-        "Databricks isn't responding. Saved work is safe, and Gaia opens once Databricks responds again.",
+        "Databricks isn't responding. Saved work is safe.",
     ):
         st.info(
             "Wait a few minutes and try again. If it continues, ask your Databricks admin to check "

@@ -185,11 +185,6 @@ def _watch(w: Work) -> None:
         st.progress(w.part, text=w.says) if w.part is not None else st.markdown(
             f'<div class="gaia-meta"><span class="cc-spin"></span> {w.says}</div>', unsafe_allow_html=True
         )
-        st.markdown(
-            '<div class="gaia-meta">You can leave this page. The result will be here when you come '
-            "back.</div>",
-            unsafe_allow_html=True,
-        )
 
     look()
 

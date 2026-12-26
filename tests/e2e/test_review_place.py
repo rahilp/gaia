@@ -145,4 +145,4 @@ def test_undo_opens_the_list_the_draft_went_back_to(g) -> None:
     next(b for b in at.button if b.label == "Undo").click().run()
     assert not at.exception, at.exception
     assert at.session_state["queue_type"] == "columns"
-    assert "Undone. It waits for your decision again." in _words(at)
+    assert "Undone. It needs a decision again." in _words(at)

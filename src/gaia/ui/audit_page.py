@@ -630,7 +630,7 @@ def page() -> None:
         icon=":material/download:",
         help=(
             "A zip of every source for the dates on the page, with the integrity report and sha256 "
-            "manifest. Other filters don't apply. For filtered entries, use CSV or JSON."
+            "manifest. Other filters don't apply."
         ),
     )
 
@@ -928,7 +928,7 @@ def _people(m: AppModel) -> None:
         ["Name", "", "Can do"],
         [[f"<b>{e(x['name'])}</b>", e(sp._who(m, x)), sp._held(x)] for x in held],
     )
-    st.caption("Admins change these in Settings → Users and roles. Changes are listed in What happened.")
+    st.caption("Admins change these in Settings → Users and roles.")
 
 
 def _integrity(m: AppModel) -> None:
@@ -1045,9 +1045,9 @@ def _notices(m: AppModel, notes: list[Row]) -> list[str]:
             else f"<b>{e(names.get((f['kind'], f['id'])) or f['id'])}</b>, {at(f['at'])}"
         )
         end = (
-            "The change was saved. No action is needed."
+            "The change was saved."
             if f["landed"] == "landed"
-            else "That attempt wasn't saved, but the next one was. No action is needed."
+            else "That attempt wasn't saved, but the next one was."
             if "saved again" in text_
             else "The change wasn't saved. Make it again if you still need it."
         )
@@ -1228,5 +1228,5 @@ def _check_again(m: AppModel) -> str:
         log.warning("couldn't start the audit check after an acceptance: %s", x)
         run = None
     if run:
-        return "Accepted. The whole log is being checked, which takes a few minutes. You can leave this page."
+        return "Accepted. The whole log is being checked, which takes a few minutes."
     return "Accepted. Press Check the log now to check the whole log again."

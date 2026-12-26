@@ -579,8 +579,8 @@ RUNNABLE_JOBS = [
         PUBLISH_JOB,
         "core",
         "Publish approved items",
-        "Publishes approved meanings, rules and KPIs to the catalog now, and builds new tables "
-        "with approved code.",
+        "Publishes approved meanings, rules and KPIs to the catalog, and builds new tables with "
+        "approved code.",
     ),
     RunnableJob(
         "gaia-core-drift",
@@ -695,8 +695,7 @@ RUNNABLE_JOBS = [
         "gaia-gov-scan",
         "governance",
         "Check who can see data",
-        "Finds sensitive columns without a mask, groups that are too broad, and changes made outside Gaia. "
-        "Changes nothing.",
+        "Finds sensitive columns without a mask, groups that are too broad, and changes made outside Gaia.",
     ),
     RunnableJob(
         GOV_APPLY_JOB,
@@ -2029,7 +2028,7 @@ class AppModel:
                 "alert" if failed else "ok" if todo is None else "idle" if todo is steps[0] else "attention"
             )
             line = (
-                f"{_n(h['open_incidents'], 'problem')} to look at"
+                f"{_n(h['open_incidents'], 'open problem')}"
                 if key == "quality" and h.get("open_incidents")
                 else "Last job failed"
                 if failed
@@ -2211,7 +2210,7 @@ class AppModel:
         if not self.can_run_jobs():
             counts = states.get("quality", "off") != "off" and command.get("open_incidents")
             if n := sum(t["problems"] for t in self.my_tables()) if counts else 0:
-                add(0, f"{_n(n, 'data quality problem')} in your tables", "Each one has a likely cause and next step.", "Quality",
+                add(0, f"{_n(n, 'open data quality problem')} in your tables", "", "Quality",
                     "Look", module="quality", step="fix")  # fmt: skip
             return out
         for mod in command["modules"]:
@@ -2221,18 +2220,14 @@ class AppModel:
             if key == "quality" and command.get("open_incidents"):
                 n = int(command["open_incidents"])
                 fail = int(command.get("failing_rules") or 0)
-                more = (
-                    f" {_n(fail, 'rule')} {'fails' if fail == 1 else 'fail'} in total, all listed on the page."
-                    if fail > n
-                    else ""
-                )
+                more = f" {_n(fail, 'rule')} failing in total." if fail > n else ""
                 if taken := int(command.get("taken_incidents") or 0):
                     more += f" Someone is already looking into {_n(taken, 'other problem')}."
-                add(0, f"{_n(n, 'data quality problem')} to look at", "Each one has a likely cause and next step." + more, screen,
+                add(0, f"{_n(n, 'open data quality problem')}", more.strip(), screen,
                     "Look", module=key, step="fix")  # fmt: skip
             elif key == "quality" and command.get("taken_incidents"):  # it stays in sight until it is solved
                 n = int(command["taken_incidents"])
-                add(2, f"Someone is looking into {_n(n, 'data quality problem')}", "Resolve it there when it is fixed.",
+                add(2, f"Someone is looking into {_n(n, 'data quality problem')}", "",
                     screen, "Look", module=key, step="fix")  # fmt: skip
             for job in (mod.get("failed_jobs") or [])[:1]:
                 # Gaia has already run it again, or knows running it again won't help (D-182)
@@ -2383,15 +2378,15 @@ class AppModel:
             what = str(waiting[0]["row"]["name"]) if n == 1 else f"{n} kinds of records"
             tried = all(s["checks"].get("groups") for s in waiting)
             add(2, f"Review how to match {what}",
-                "The rules were tested on your data. Review what they would join."
-                if tried else "Review the rules. What they would join is still being counted.",
+                "Tested on your data."
+                if tried else "What they would join is still being counted.",
                 "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None, match_step=0)  # fmt: skip
         for s in seen["sets"]:
             if s["open"] and s["may"] and s["in_use"]:
                 every = int(s["unclear"])  # what Match records says too
                 add(3, f"Decide {_n(s['open'], 'unclear pair')} for {s['row']['name']}",
-                    "The data doesn't show whether these are the same. Someone who knows them can decide."
-                    + (f" These are the likeliest of {every:,}. The rest follow." if every > s["open"] else ""),
+                    "The data doesn't show whether these are the same."
+                    + (f" These are the likeliest of {every:,}." if every > s["open"] else ""),
                     "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"], match_step=1)  # fmt: skip
 
     # -- Matching records across systems (D-211) -----------------------------------------------------
@@ -4411,7 +4406,7 @@ class AppModel:
         if item_type == "business_rule":
             again, self._sql_again = self._sql_again, ""
             if again == item_id:
-                return "The SQL was rewritten for the new wording. Check it before you approve it."
+                return "The SQL was rewritten for the new wording."
         if item_type == "mapping" and edits and "transform_expr" in edits:
             text = texts.moved(self.g, regroup.project_of(self.g, saved)).get(
                 str(saved["target_column"]).lower()

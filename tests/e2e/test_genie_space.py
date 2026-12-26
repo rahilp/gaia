@@ -579,7 +579,7 @@ def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> N
     from gaia.ui.model import AppModel
 
     first = _app(g, monkeypatch)  # before there is a space it says what it waits for, with nothing to press
-    assert "Ask in Genie" in _words(first) and "A Genie space built from approved work" in _words(first)
+    assert "Ask in Genie" in _words(first) and "a Genie space built from approved work" in _words(first)
     assert not first.get("link_button") and AppModel(g, ENGINEER).genie_space() == {"pending": True}
     _approved_basics(g)
     _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])

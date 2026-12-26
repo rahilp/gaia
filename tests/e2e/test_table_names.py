@@ -73,7 +73,7 @@ def test_the_name_is_changed_on_its_card(gaia_local, monkeypatch) -> None:
     assert not at.exception, at.exception
     name = next(x for x in at.text_input if x.label == "Name")
     assert name.value == "Members"
-    assert "erp.cust has this name too" in " ".join(x.value for x in at.markdown)
+    assert "erp.cust also uses this name" in " ".join(x.value for x in at.markdown)
     next(b for b in at.button if b.label == "Use “Members (CRM)”").click().run()
     assert next(x for x in at.text_input if x.label == "Name").value == "Members (CRM)"
     next(x for x in at.text_input if x.label == "Name").set_value("Gym Members").run()

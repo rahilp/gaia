@@ -121,8 +121,7 @@ and say what the auditor sees.
 
    A full reset deletes roles granted in the app, so do this after every full reset. The scripted prep (2.3)
    can grant both for you: add `ENGINEER=<second engineer>` and `AUDITOR=<auditor>` to `make demo-prep-dev`
-   (it never grants anything to you). Then sign in as each one in its own browser profile. The auditor's sidebar reads "Auditor: read only. Nothing can be changed
-   from this account." and the app opens on **Audit**.
+   (it never grants anything to you). Then sign in as each one in its own browser profile. The auditor's sidebar reads "Auditor: read only." and the app opens on **Audit**.
 5. **Settings → Tables**: confirm the four `gaia_demo` patterns. **Settings → Grants → Download grant
    script** and run it if the scope changed. **Settings → Models and budget → Test the connection** must pass.
 6. **Settings → Modules → Pipelines**: set **Dev tables go to** and **Production tables go to** (for example
@@ -424,7 +423,7 @@ approve a table description that becomes the Unity Catalog table comment.
 
 **Clicks**
 1. **Meanings → Review meanings**. Press **Approve all *N*** beside **High confidence: …**. Point at
-   "Its confidence is 90% or higher", and at **… to check one by one** underneath: GAIA sorted the pile first.
+   "Confidence is 90% or higher", and at **… to check one by one** underneath: GAIA sorted the pile first.
 2. Find **Line Order Date** (`DT1 · pos.txn_dtl`). Press **Details**.
 3. On **Review item**, walk down: **Proposal**, **Why**, then open **Evidence** for the masked samples.
    Press **Approve**. The next item opens by itself.
@@ -855,8 +854,7 @@ backup as `gaia-admin@insightglobal.example`.
 log is intact, without seeing a single data value. Aim it at internal audit and HIPAA buyers.
 
 **Clicks**
-1. Switch to the **auditor** window. Point at the `auditor` pill and "Auditor: read only. Nothing can be
-   changed from this account." The menu has only **Audit**, **Review item** and **Help**. The page says
+1. Switch to the **auditor** window. Point at the `auditor` pill and "Auditor: read only." The menu has only **Audit**, **Review item** and **Help**. The page says
    "Times are UTC. The audit log never shows data values."
 2. **Show**: *Approval exceptions*. Your decisions from this demo are there: *Recorded for someone else*
    (`STATUS`, Elena Ruiz by email, with the evidence you typed), *Admin decided for the owner* (the rule

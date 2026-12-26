@@ -179,7 +179,7 @@ def test_one_question_for_the_columns_asked_the_same_thing(g, monkeypatch) -> No
         "Does NA mean “no value” in 2 columns of crm.members?",
     ]
     words = _words(at)
-    assert "Gaia has 3 questions for you" in words and "Answered for 0 of 7 columns" in words
+    assert "Gaia has 3 questions for you" in words and "0 of 7 answered" in words
     assert "Gaia’s guess" in words and "Guess mdvis" in words
     # a hidden column shows no value, not even its shape; one that may be shown does
     assert SECRET not in words and "Aaaaaa" not in words and "Hidden" in words and "AL" in words
@@ -205,7 +205,7 @@ def test_answer_some_stop_and_a_second_person_goes_on(g, monkeypatch) -> None:
     assert _now(g, "mdvis")["status"] in done and _now(g, "idp")["status"] in done
     assert _now(g, "lfam")["status"] == "needs_owner"
     words = _words(at)
-    assert "Approved Gaia’s guess for 2 columns." in words and "Answered for 2 of 7 columns" in words
+    assert "Approved Gaia’s guess for 2 columns." in words and "2 of 7 answered" in words
     # one column of that question is left: it is asked alone now, in the list
     assert _folds(at)[0] == "Are 2 columns in crm.members personal data?"
     hidden = next(m for m in at.multiselect if m.label == "Which ones does your answer apply to?")
@@ -218,20 +218,20 @@ def test_answer_some_stop_and_a_second_person_goes_on(g, monkeypatch) -> None:
     # another person opens the page later: the same progress, and the next open question first
     other = _app(g, monkeypatch, SECOND)
     words = _words(other)
-    assert "Answered for 3 of 7 columns" in words
+    assert "3 of 7 answered" in words
     assert _folds(other)[0] == "Does NA mean “no value” in 2 columns of crm.members?"
     assert other.multiselect[0].value == ["dep_delay", "lg"]
     _button(other, "NA means no value").click().run()
     assert not other.exception, other.exception
     assert f"{SECOND} said NA means there is no value here" in items.loads(_now(g, "lg")["evidence_json"])
-    assert "Answered for 5 of 7 columns" in _words(other)
+    assert "5 of 7 answered" in _words(other)
 
     # the first person comes back: the answers are there, and one can be opened again
     back = _app(g, monkeypatch, OWNER)
     assert "Answers given (3)" in _folds(back)
     next(b for b in back.button if b.label == "Ask again").click().run()
     assert not back.exception, back.exception
-    assert "Answered for 4 of 7 columns" in _words(back)
+    assert "4 of 7 answered" in _words(back)
     audit = [a["action"] for a in g.store.select("gaia_audit_log", {"entity_type": "column_meaning"})]
     assert (
         sum(a.startswith("answer:") for a in audit) == 3
@@ -281,9 +281,7 @@ def test_when_everything_is_answered_the_page_says_so(g, monkeypatch) -> None:
             )  # has to be answered
             rv.approve("column_meaning", r["meaning_id"], Actor(name=OWNER), edits=said)
     at = _app(g, monkeypatch, OWNER)
-    assert "All questions about your columns are answered" in _words(
-        at
-    ) and "Answered for 7 of 7 columns" in _words(at)
+    assert "All questions about your columns are answered" in _words(at) and "7 of 7 answered" in _words(at)
 
 
 def test_what_gaia_only_guesses_is_said_when_no_question_is_left(g, monkeypatch) -> None:
@@ -293,7 +291,7 @@ def test_what_gaia_only_guesses_is_said_when_no_question_is_left(g, monkeypatch)
     words = _words(_app(g, monkeypatch, g.admin_principal()))
     assert "Every question about your columns is answered" not in words
     assert "No more questions, but confidence is low for one column meaning" in words
-    assert "Review the best guess in each draft below, then approve or change it" in words
+    assert "1 draft is below 70% confidence. Review it below." in words
     assert "This is Gaia's best guess" in words and "Gaia recommends approving it if" in words
 
 
@@ -302,7 +300,7 @@ def test_each_question_says_what_is_wrong_why_it_matters_and_what_to_do(g, monke
     for said in ("The problem", "Why it matters", "What to do"):
         assert words.count(said) == 3
     assert "choose <b>Personal</b> if it holds anything about a person" in words
-    assert "Choose <b>Approve</b> if it is right" in words
+    assert "Approve the guess if it is right" in words
     assert "choose <b>No value</b> if NA means nothing was filled in" in words
 
 
