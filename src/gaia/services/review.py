@@ -120,6 +120,7 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and not asks_if_personal(item_type, row)
         and not (item_type == "dq_rule" and (could_not_run(row) or rows_break_it(row)))
         and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-254)
+        and not (item_type == "map_branch" and keys.missing_part(row))  # it changes the table's key
         # the review queue's own rows don't carry a key's columns; approving checks them again either way
         and not (item_type == "table_key" and row.get("columns_json") and keys.approval_problem(row))
     )

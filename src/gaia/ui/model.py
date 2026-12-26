@@ -34,6 +34,7 @@ from gaia.domain.config import check_viewer, is_group
 from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
+from gaia.domain.keys import missing_part
 from gaia.domain.pipelines import area_name
 from gaia.domain.review import Actor
 from gaia.domain.scrub import (
@@ -1232,6 +1233,9 @@ READ_ACTIONS = frozenset(
         "outside_changes",
         "legal_hold",
         "mapping_projects",
+        "key_card",
+        "mapping_columns",
+        "source_choices",
         "key_gap",
         "mapping_waiting",
         "name_from_sources",
@@ -1514,12 +1518,46 @@ class AppModel:
         row = self.review.get(item_type, item_id)
         if not self.review.may(self.actor, row, item_type, "approve"):
             return None
-        fix = regroup.fix_for(self.g, regroup.project_of(self.g, row), {item_id: edits or {}})
+        project = regroup.project_of(self.g, row)
+        if self._regrouped_after(project, row, edits):
+            return None
+        fix = regroup.fix_for(self.g, project, {item_id: edits or {}})
         if fix is None or str(row["target_column"]) not in {c.column for c in fix.changes}:
             return None
         if not regroup.is_agreed():
             raise regroup.NotGrouped(fix)
         return fix
+
+    def _regrouped_after(self, project: Any, row: Row, edits: Row | None) -> bool:
+        """Whether Gaia works its own waiting grouping out again once this is saved (``_key_moved``): another source for
+        a key can mean another grouping, or none, so there is nothing to agree to yet."""
+        from gaia.services.mapping.grain import aggregation_id
+
+        if not edits or not self._is_key(project, row):
+            return False
+        agg = items.get_current(self.g.store, "map_aggregation", aggregation_id(project))
+        return bool(
+            agg and agg["status"] in WAITING and not str(agg.get("proposed_by") or "").startswith("user:")
+        )
+
+    @staticmethod
+    def _is_key(project: Any, row: Row) -> bool:
+        column = project.model.column(str(row.get("target_column") or ""))
+        return column is not None and bool(column.business_key)
+
+    def _key_moved(self, was: Row, now: Row) -> None:
+        """A key read from somewhere else than before: how many rows share it, and how they are grouped, was counted
+        for the old one (``grain.recount``)."""
+        from gaia.services.mapping.grain import recount
+
+        if str(was.get("transform_expr") or "") == str(now.get("transform_expr") or ""):
+            return
+        try:
+            project = regroup.project_of(self.g, now)
+            if self._is_key(project, now):
+                recount(self.g, project)
+        except Exception as e:  # the decision is saved; proposing mappings again counts it too
+            log.warning("couldn't count the rows again for %s: %s", now.get("mapping_id"), scrub_error(e))
 
     def grouping_fix(self, project_id: str) -> regroup.Regroup | None:
         """The grouping that fits this project's approved mappings, when its code can't be written without it."""
@@ -3554,6 +3592,7 @@ class AppModel:
         self._look_first([(item_type, item_id, edits)])
         fix = self._fits_the_grouping(item_type, item_id, edits)
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
+        widen = item_type == "map_branch" and self._adds_to_key(item_id)
         out = self.review.approve(
             item_type, item_id, self.actor, note=note, edits=edits or None, on_behalf=ob
         )
@@ -3564,10 +3603,24 @@ class AppModel:
         if item_type == "kpi":
             out = self._own_formula_too(out, note, ob)
         if before is not None:
+            self._key_moved(before, out)
             self._regenerate(before)
+        if widen:  # the card asked whether to add it, so approving it does
+            self.fix_target(str(out["project_id"]), key=True)
+            self.after_note = "The key is changed. Gaia is proposing mappings again."
+            return out
         self._redraft(item_type, out)
         self.after_note = self._what_came_of_it(item_type, item_id, edits, out)
         return out
+
+    def _adds_to_key(self, branch: str) -> bool:
+        """Approving this card about a table's rows changes the table's key (``fix_target``)."""
+        row = self.review.get("map_branch", branch)
+        return (
+            bool(missing_part(row))
+            and self.can_create_mapping_project()
+            and self.key_gap(str(row["project_id"])) is not None
+        )
 
     def _own_formula_too(self, row: Row, note: str | None = None, on_behalf: Any = None) -> Row:
         """An admin who may do every step alone and presses Save and approve gets both: their formula is saved, then
@@ -3817,11 +3870,14 @@ class AppModel:
             edits = self._sql_for_the_words(item_id, edits)
         self._look_first([(item_type, item_id, edits)], changing=True)
         fix = self._fits_the_grouping(item_type, item_id, edits)
+        before = self.review.get(item_type, item_id) if item_type == "mapping" else None
         row = self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
         if fix is not None:
             regroup.save(
                 self.g, self.review, self.actor, fix, f"Follows the change of {row['target_column']}"
             )
+        if before is not None:
+            self._key_moved(before, row)
         self._redraft(item_type, row)
         self.after_note = self._what_came_of_it(item_type, item_id, edits, row)
         return row
@@ -3855,7 +3911,18 @@ class AppModel:
                     self.choose_again(item_id)
                     undone += 1
                     continue
+                was = self.review.get(item_type, item_id)
+                if (
+                    item_type == "map_branch"
+                    and was["status"] in ("approved", "published")
+                    and missing_part(was)
+                ):
+                    raise ValueError(
+                        "The table's key was changed with this. Change the table's columns to take it back."
+                    )
                 row = self.review.undo(item_type, item_id, self.actor, version=version)
+                if item_type == "mapping":
+                    self._key_moved(was, row)
             except (ValueError, KeyError, access.PermissionDenied) as e:
                 kept.append(str(e.args[0] if e.args else e))
                 continue
@@ -4047,8 +4114,10 @@ class AppModel:
 
     def _table_keys(self, asset_id: str, row: Row | None) -> tuple[str, list[str]]:
         """("Key", its columns) once one is approved; ("Suggested key", ...) while Gaia's guess is open; nothing after
-        it was turned down (D-262)."""
+        it was turned down (D-262). The guess is part of the description, so approving that settles it, unless the key
+        itself still waits."""
         guess = [str(c) for c in _loads((row or {}).get("key_columns_json"), []) or []]
+        agreed = (row or {}).get("status") in ("approved", "published")
         if self.g.store.table_exists("gaia_table_keys"):
             found = self.g.store.select("gaia_table_keys", {"asset_id": asset_id, "is_current": True})
             mine = [k for k in found if k.get("kind") != "foreign"]
@@ -4057,7 +4126,8 @@ class AppModel:
                     return "Key", [str(c) for c in _loads(k.get("columns_json"), []) or []]
             if any(k["status"] in ("rejected", "retired") for k in mine):
                 return "", []
-        return ("Suggested key", guess) if guess else ("", [])
+            agreed = agreed and not mine
+        return ("Key" if agreed else "Suggested key", guess) if guess else ("", [])
 
     def table_description(self, asset_id: str) -> dict[str, Any]:
         """The table's current description, and what approving or publishing it does to the table comment."""
@@ -5368,6 +5438,60 @@ class AppModel:
             ],
         }
 
+    def mapping_columns(self, mapping: Row) -> dict[str, str]:
+        """The columns a mapping can read, as its SQL writes them (``orders.id``), with their types."""
+        from gaia.domain.nested import leaves, written
+
+        project = regroup.project_of(self.g, mapping)
+
+        def read() -> dict[str, str]:
+            out = {}
+            for asset, alias in project.aliases().items():
+                for c in self.g.collector.describe(AssetRef.parse(asset)).columns:
+                    out[f"{alias}.{written((c.name,))}"] = c.data_type.split("<")[0]
+                    for path, kind in leaves(c.data_type):
+                        out[f"{alias}.{written((c.name, *path))}"] = kind.split("<")[0]
+            return out
+
+        kept: dict[str, str] = self._kept_a_while(("map_columns", *sorted(project.sources)), read)
+        return kept
+
+    def source_choices(self, mapping: Row) -> dict[str, Any]:
+        """The columns a mapping's question asks to choose from: ``recommends``, the one the draft reads, and
+        ``others`` with the SQL that reads them instead. Empty when it doesn't name another one."""
+        from gaia.services.mapping.reads import one_source, with_source
+
+        asked, sql = str(mapping.get("question_for_owner") or ""), str(mapping.get("transform_expr") or "")
+        now = one_source(sql)
+        if (
+            not asked
+            or mapping.get("status") not in WAITING
+            or mapping.get("transform_type") == "code_map"
+            or (sql and now is None)
+        ):
+            return {}
+        try:
+            columns = self.mapping_columns(mapping)
+        except Exception as e:  # the question stays, with its other buttons
+            log.warning("couldn't read the columns for %s: %s", mapping.get("mapping_id"), scrub_error(e))
+            return {}
+        tables = {v: k for k, v in regroup.project_of(self.g, mapping).aliases().items()}
+        named = {}
+        for c in columns:
+            alias, _, name = c.partition(".")
+            ways = {c, f"{tables[alias]}.{name}", f"{AssetRef.parse(tables[alias]).table}.{name}"}
+            if len([x for x in columns if x.partition(".")[2].lower() == name.lower()]) == 1 and "_" in name:
+                ways |= {name} - {str(mapping.get("target_column"))}
+            at = [
+                m.start()
+                for w in ways
+                if (m := re.search(rf"(?<![\w.]){re.escape(w)}(?!\w|\.\w)", asked, re.I))
+            ]
+            if at and c.lower() != str(now or "").lower():
+                named[c] = min(at)
+        others = [{"column": c, "sql": with_source(sql, c)} for c in sorted(named, key=named.__getitem__)[:3]]
+        return {"recommends": now or "", "others": others} if others else {}
+
     def grouping_sql(self, mapping: Row) -> str:
         """What grouping the rows fills this column with when its waiting mapping found nothing, or ""."""
         from gaia.services.mapping.grain import grouping_sql
@@ -6041,6 +6165,18 @@ class AppModel:
 
         return keygap.waiting_gap(self.g, load_project(self.g, project_id))
 
+    def key_card(self, project_id: str) -> str:
+        """The waiting card that asks what ``key_gap`` found and that this person may answer: its id, or ""."""
+        from gaia.services.mapping.grain import branch_id
+        from gaia.services.mapping.project import load_project
+
+        if self.key_gap(project_id) is None:
+            return ""
+        bid = branch_id(load_project(self.g, project_id))
+        row = items.get_current(self.g.store, "map_branch", bid) or {}
+        may = row.get("status") in WAITING and self.review.may(self.actor, row, "map_branch", "approve")
+        return bid if may else ""
+
     def fix_target(self, project_id: str, *, key: bool = False, optional: Sequence[str] = ()) -> str | None:
         """Accept what Gaia recommends for the table itself: the missing part joins the key, or columns that are blank
         in the source are no longer required. Saves a new version of the project, and proposes or writes the code
@@ -6056,6 +6192,8 @@ class AppModel:
         gap = keygap.waiting_gap(self.g, p) if key else None
         if key and gap is None:
             raise ValueError("What identifies a row was changed already. Open the page again to see it now.")
+        if gap and (card := self.key_card(project_id)):  # one question: its card is answered with it
+            self.review.approve("map_branch", card, self.actor)
         create_project(
             self.g, p.name, keygap.changed_target(self.g, p, gap, optional), p.sources, self.actor.name
         )

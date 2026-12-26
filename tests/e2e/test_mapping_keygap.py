@@ -200,6 +200,24 @@ def test_a_wrong_key_gets_the_missing_column_and_not_a_grouping(kg):
     assert not propose(kg, ["gap"]).errors
     assert m.key_gap(p.project_id) is None
     assert _current(kg, "gaia_map_aggregations", p.project_id) == []
+    # one question, one action: the card about the rows was answered with it, and doesn't come back
+    assert _current(kg, "gaia_map_branches", p.project_id)[0]["status"] == "approved"
+
+
+def test_approving_the_card_adds_the_missing_column(kg):
+    p = create_project(kg, "gap card", CUSTOMER, [HDR, ADDR], "eng")
+    propose(kg, ["gap card"])
+    m = AppModel(kg, ADMIN)
+    card = m.key_card(p.project_id)
+    assert card
+    m.approve("map_branch", card)
+    assert [c.name for c in load_project(kg, "gap card").model.business_keys] == [
+        "customer_number",
+        "company_code",
+    ]
+    assert not m.key_card(p.project_id) and m.key_gap(p.project_id) is None
+    propose(kg, ["gap card"])
+    assert _current(kg, "gaia_map_branches", p.project_id)[0]["status"] == "approved"
 
 
 def test_a_column_that_leaves_the_target_takes_its_waiting_mapping_along(kg):

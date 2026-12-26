@@ -1233,6 +1233,18 @@ def _converted(v: dict[str, Any]) -> str:
     return f"✅ It gives {got}, and Gaia converts it to the new column's type.{sure}"
 
 
+def _says_something(v: Any) -> bool:
+    """Whether ``_validation`` has a line to show, so its heading never stands alone."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return True
+    if not isinstance(v, dict):
+        return v is not None
+    return any(k not in SAID_ELSEWHERE and (x or k not in ("joins_used", "blocker")) for k, x in v.items())
+
+
 def _validation(v: Any) -> None:
     if isinstance(v, str):
         try:
@@ -1723,6 +1735,40 @@ FIELD_HELP: dict[str, str] = {
 }
 
 
+def _item_fields(m: AppModel, item_type: str, row: dict[str, Any], fields: list[str], key: str) -> Any:
+    """``_field_editor`` for an item. A mapping's source is picked from the project's columns, and the SQL follows it."""
+    if item_type != "mapping" or not {"source_refs_json", "transform_expr"} <= set(fields):
+        return _field_editor(row, fields, key, LONG_TEXT.get(item_type))
+    from gaia.services.mapping.reads import one_source, with_source
+
+    sql = str(row.get("transform_expr") or "")
+    types = m.mapping_columns(row)
+    was = str(one_source(sql) or "").lower()
+    now = next((c for c in types if c.lower() == was), None)
+    picked = st.selectbox(
+        "Source column",
+        list(types),
+        index=list(types).index(now) if now else None,
+        key=f"{key}_source",
+        format_func=lambda c: f"{c} ({types[c]})",
+        placeholder="Pick a column" if not sql else "The SQL below says it. Pick a column to copy it instead",
+        help="The columns of this project's source tables. The SQL changes with it.",
+    )
+    new = with_source(sql, picked) if picked and picked != now else sql
+    typed = st.text_area(
+        "SQL that fills the column",
+        new,
+        key=f"{key}_transform_expr_{picked}",
+        height=80,
+        help="For a plain copy this is only the column. Change it to work the value out in another way.",
+    )
+    rest = [f for f in fields if f not in ("source_refs_json", "transform_expr")]
+    edits = _field_editor(row, rest, key)
+    if edits is None or typed.strip() == sql.strip():
+        return edits
+    return {**edits, "transform_expr": typed.strip()}
+
+
 # Fields edited in a text area for these item types (a paragraph, not a label).
 LONG_TEXT = {"table_description": {"description"}}
 
@@ -2007,7 +2053,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                         else ""
                     )
                 )
-                edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
+                edits = _item_fields(m, item_type, row, editable, f"chg_{item_id}")
                 if item_type == "dq_rule" and edits and set(edits) & RULE_ITSELF:
                     edits = _sentence_for(m, row, edits, f"chg_{item_id}")
                     if _tried_words(m, item_id, row, edits).get("error"):
@@ -2658,7 +2704,7 @@ def _item_details(
         from gaia.ui import build
 
         build.code_report(d["validation"], str(row.get("target_entity") or ""))
-    elif d.get("validation"):
+    elif d.get("validation") and _says_something(d["validation"]):
         _part("Validation")
         _validation(d["validation"])
     if d.get("join") and not ro:
@@ -2906,6 +2952,8 @@ def _decide(
         shown = {**row, "after_approve": m.after_system(row)}
     if item_type == "mapping" and (counted := m.grouping_sql(row)):
         shown = {**row, "grouping_sql": counted}
+    elif item_type == "mapping":
+        shown = {**row, **m.source_choices(row)}
     advice = m.rule_advice(item_id) if item_type == "dq_rule" and shown is row else None
     if advice:
         shown = {**row, "advice": advice["says"]}
@@ -2997,6 +3045,8 @@ def _decide(
     name = _item_title(item_type, row, d["asset"])[0]
     note = st.text_input("Note (optional)")
     yes = _count_words(str(shown["grouping_sql"])) if shown.get("grouping_sql") and not changed else "Approve"
+    if shown.get("recommends") and not changed:
+        yes = f"Use {shown['recommends']}"
     foot = st.container(key="decide_buttons")
     st.divider()
     on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
@@ -3051,10 +3101,33 @@ def _decide(
     ):
         st.session_state.get("ref_unsaved", {}).pop(item_id, None)
         _after_decision(m, item_type, item_id, _approved_words(res, changed, name), _undoable(res, row))
+    for other in shown.get("others") or [] if not changed else []:
+        if (
+            foot.button(
+                f"Use {other['column']}",
+                key=f"item_use_{other['column']}_{item_id}_{row['version']}",
+                width="stretch",
+                disabled=on_behalf is False,
+            )
+            and (
+                res := _guard(
+                    m.approve,
+                    item_type,
+                    item_id,
+                    note=note or None,
+                    edits={"transform_expr": other["sql"]},
+                    on_behalf=on_behalf or None,
+                )
+            )
+            is not None
+        ):
+            _after_decision(
+                m, item_type, item_id, f"Approved with {other['column']}: {name}.", _undoable(res, row)
+            )
     a = d2 = foot.container(horizontal=True, key="decide_more")
     if not in_place and item_type != "dq_correction":  # what was tried is what is approved
         with a.popover("Edit and approve"):
-            edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
+            edits = _item_fields(m, item_type, row, _editable(d), f"edit_{item_id}")
             edits = _meaning_too(m, item_type, row, edits, f"edit_{item_id}")
             if item_type == "kpi":
                 st.caption(
@@ -3751,8 +3824,8 @@ DESC_STATUS = {
 
 
 def _description_panel(m: AppModel, aid: str) -> None:
-    """The table's description on the Tables screen (D-140): an AI suggestion to accept, edit, dismiss or
-    regenerate, or one written by hand. Accepting is an approval through the review contract."""
+    """The table's description on the Tables screen (D-140): an AI suggestion to approve, edit, reject or
+    regenerate, or one written by hand. Approving goes through the review contract."""
     d = m.table_description(aid)
     if not d["installed"]:
         return
@@ -3762,9 +3835,11 @@ def _description_panel(m: AppModel, aid: str) -> None:
     ai = waiting and str(row.get("proposed_by") or "").startswith("ai:")
     with st.container(key=f"g-inset-descbox_{aid}"):
         st.markdown('<div class="gaia-cardtitle">Description</div>', unsafe_allow_html=True)
+        said = f"desc_{aid}"
+        _undo_strip(m, said)
         if row is None or not row.get("description") or status in ("rejected", "retired"):
             st.caption(
-                ("The last draft was dismissed. " if status == "rejected" else "No description yet. ")
+                ("The last draft was rejected. " if status == "rejected" else "No description yet. ")
                 + (
                     f"{'Regenerate' if row else 'Draft it with AI'} for a new suggestion, or write one."
                     if d["drafting"]
@@ -3823,10 +3898,10 @@ def _description_panel(m: AppModel, aid: str) -> None:
         accept = (
             decides
             and waiting
-            and bar.button("Accept", type="primary", icon=":material/check:", key=f"desc_ok_{aid}")
+            and bar.button("Approve", type="primary", icon=":material/check:", key=f"desc_ok_{aid}")
         )
         if accept and _guard(m.approve, "table_description", aid) is not None:
-            st.toast("Description approved.")
+            _remember(said, "Description approved.", [("table_description", aid, int(row["version"]))])
             st.rerun()
         has_text = row is not None and row.get("description") and status not in ("rejected", "retired")
         if decides:
@@ -3845,13 +3920,17 @@ def _description_panel(m: AppModel, aid: str) -> None:
                     st.toast("Description saved.")
                     st.rerun()
         if decides and waiting:
-            with bar.popover("Dismiss", icon=":material/close:"):
+            with bar.popover("Reject", icon=":material/close:"):
                 reason = st.text_input("Why is it wrong?", key=f"desc_why_{aid}")
                 if (
-                    need.button("Dismiss the draft", key=f"desc_no_{aid}", needs=reason)
+                    need.button("Reject it", key=f"desc_no_{aid}", needs=reason)
                     and _guard(m.reject, "table_description", aid, reason) is not None
                 ):
-                    _shut()
+                    _remember_rejected(
+                        said,
+                        {**row, "item_type": "table_description", "item_id": aid},
+                        "Description rejected.",
+                    )
                     st.rerun()
         work = f"describe_{aid}"
         if d["drafting"] and bar.button(
@@ -4345,6 +4424,8 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         if is_copies(r):
             body = "One of each row stays. The source table keeps them all."
         sub = [e(_short(r.get("asset_id")))]
+        if r.get("target_entity"):  # two new tables can leave out the same rows of one source
+            sub.append(f"for {e(str(r['target_entity']))}")
         if r.get("rows_total"):
             meta.append(f"Leaves out {int(r.get('rows_removed') or 0):,} of {int(r['rows_total']):,} rows")
     elif t == "map_aggregation":

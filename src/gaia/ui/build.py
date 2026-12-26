@@ -684,10 +684,18 @@ def fix_key(m: AppModel, pid: str, key: str) -> None:
         f"{e(ui._short(gap.asset_id))}. Together with {e(what)}, each row has its own. Gaia recommends adding it to what "
         "identifies a row.",
     )
+    if not m.can_create_mapping_project() or m.read_only():
+        return
+    # the same answers as on the card about the table's rows, which isn't shown beside this (``key_card``)
     if (
-        m.can_create_mapping_project()
-        and not m.read_only()
-        and bar.button(f"Add {what}", key=f"key_fix_{key}", type="tertiary")
+        (card := m.key_card(pid))
+        and bar.button("Keep the key as it is", key=f"key_keep_{key}", type="tertiary")
+        and ui._guard(m.reject, "map_branch", card, "The key stays as it is.") is not None
+    ):
+        ui._run().clear()
+        ui._done("The key stays as it is.")
+    if (
+        bar.button(f"Add {what}", key=f"key_fix_{key}", type="tertiary")
         and ui._guard(m.fix_target, pid, key=True) is not None
     ):
         ui._run().clear()
@@ -903,6 +911,12 @@ def _compared(checks: dict[str, Any], grouped: bool = False) -> list[tuple[str, 
     for col, (a, b, ok) in sums.items():
         word = "Same" if round(a, 2) == round(b, 2) else "Close enough" if ok else "Different"
         out.append((_total_name(col), f"{a:,.2f}", f"{b:,.2f}", chip(word, "hi" if ok else "lo")))
+    for r in rec.get("raw") or []:
+        was, now = float(r["source"]), float(r["target"])
+        if round(was, 2) != round(now, 2):
+            word = f"The formula {'adds' if now > was else 'takes off'} {abs(now - was):,.2f}"
+            name = f"{_total_name(str(r['column']))}, before its formula"
+            out.append((e(name), f"{was:,.2f}", f"{now:,.2f}", chip(word, "mid")))
     return out
 
 

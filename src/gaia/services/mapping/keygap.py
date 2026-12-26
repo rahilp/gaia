@@ -15,7 +15,7 @@ import yaml
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
-from gaia.domain.keys import GROUPING_NAME
+from gaia.domain.keys import GROUPING_NAME, missing_part
 from gaia.domain.nested import table_and_column
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -32,7 +32,6 @@ OF_ONE_THING = re.compile(
 )
 WHOLE = ("string", "varchar", "char", "int", "bigint", "smallint", "tinyint", "long")
 FEW = 50  # a column that divides a table into parts has few values
-SAYS = "doesn't identify one row by itself"  # in the rationale of the card about the rows, when a part is missing
 
 
 @dataclass(frozen=True)
@@ -98,7 +97,7 @@ def waiting_gap(g: Gaia, project: Project) -> Gap | None:
     if project.branch or not g.store.table_exists("gaia_map_branches"):
         return None
     row = items.get_current(g.store, "map_branch", branch_id(project))
-    if row is None or SAYS not in str(row.get("rationale") or "") or row["status"] == Status.REJECTED.value:
+    if row is None or not missing_part(row) or row["status"] == Status.REJECTED.value:
         return None
     driving = str(row["driving_asset"])
     key = _key_of(g, project, driving)
