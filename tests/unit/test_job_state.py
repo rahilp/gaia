@@ -263,3 +263,63 @@ def test_a_run_that_waits_for_a_place_isnt_called_running(g, monkeypatch) -> Non
     assert not s.waits and s.began == NOW + timedelta(minutes=7) and "Running" in job_status.chip(s)
     # when it should be done counts from when it began
     assert "11:08" in job_status.how_long(m, s, now=NOW + timedelta(minutes=7, seconds=5))
+
+
+def test_a_setting_saved_by_someone_else_does_not_lose_what_a_person_waits_for(monkeypatch) -> None:
+    """Seen live: an admin saved a setting while Gaia wrote somebody's KPI. Gaia was built again, the draft went with
+    the old one, and the page showed neither a result nor an error."""
+    from gaia.ui import desk, screens
+
+    monkeypatch.setattr(desk, "QUICK", 0.01)
+    monkeypatch.setattr(screens, "config_from_env", lambda: None)
+    monkeypatch.setattr(screens, "build_app_gaia", lambda _: SimpleNamespace(extras={}))
+    screens._gaia.clear()
+    screens._desk.clear()
+    try:
+
+        def person() -> Any:
+            return SimpleNamespace(g=screens._gaia(), actor=SimpleNamespace(name="ann@x.example"))
+
+        hold = threading.Event()
+        before = person()
+        desk.start(before, "draft_kpi", "Writing", lambda _: hold.wait(5) and "SUM(a)", quiet=True)
+        screens._gaia.clear()  # what saving a setting does
+        after = person()
+        assert after.g is not before.g and desk.going(after, "draft_kpi")
+        hold.set()
+        for _ in range(100):
+            if not desk.going(after, "draft_kpi"):
+                break
+            time.sleep(0.02)
+        got: list[str] = []
+        desk.take(after, "draft_kpi", got.append)
+        assert got == ["SUM(a)"]
+    finally:
+        screens._gaia.clear()
+        screens._desk.clear()
+
+
+def test_work_gaia_starts_itself_never_draws_the_page_again_over_a_click(monkeypatch) -> None:
+    """The first look at the numbers drew the page again at once, and a press of Retire it in that draw was lost."""
+    from gaia.ui import desk
+
+    drawn: list[str] = []
+    monkeypatch.setattr(desk, "QUICK", 0.01)
+    monkeypatch.setattr(
+        desk,
+        "st",
+        SimpleNamespace(
+            session_state={},
+            rerun=lambda: drawn.append("again"),
+            fragment=lambda **_: lambda f: f,
+            markdown=lambda *a, **k: None,
+        ),
+    )
+    m = SimpleNamespace(g=SimpleNamespace(extras={}), actor=SimpleNamespace(name="ann@x.example"))
+    desk.start(m, "numbers", "Working out", lambda _: 1, quiet=True)
+    w = desk.Work("numbers", "Working out", "KPIs")
+    w.ended = time.time()  # it ended between the look at it and the line that says it is going
+    desk._watch(w)
+    assert not drawn
+    desk.start(m, "asked", "Working", lambda _: 1)
+    assert drawn == ["again"]

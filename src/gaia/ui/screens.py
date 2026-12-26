@@ -81,11 +81,19 @@ from gaia.ui.session import (
 from gaia.ui.theme import CHART_COLORS
 
 
+@st.cache_resource(show_spinner=False)
+def _desk() -> desk.Desk:
+    """What the app is working on for people. It outlives ``_gaia``: when an admin saves a setting Gaia is built
+    again, and what somebody else was waiting for went with the old one, without a result or an error."""
+    return desk.Desk()
+
+
 @st.cache_resource(show_spinner="Connecting to Gaia...")
 def _gaia() -> Any:
     from gaia.services import app_logs
 
     g = build_app_gaia(config_from_env())
+    g.extras["desk"] = _desk()
     with contextlib.suppress(Exception):  # JSON logs to stderr and gaia_app_logs (D-148); never stops the app
         app_logs.configure(g, process="app")
     return g

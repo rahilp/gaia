@@ -81,7 +81,7 @@ def mine(m: AppModel) -> list[Work]:
 def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float], None]], Any], *, quiet: bool = False) -> None:  # fmt: skip
     """Do ``fn`` in the background, unless the same is going already. ``fn`` gets a function to report how far it
     is, and must not draw. Then draws the page again. ``quiet``: Gaia started it itself, so other pages don't say
-    that it ended."""
+    that it ended, and the page goes on being drawn: drawing it again would lose the click it is answering."""
     d = _desk(m)
     with d.lock:
         old = d.work.get((m.actor.name, key))
@@ -111,7 +111,8 @@ def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float],
     t = threading.Thread(target=run, name=f"gaia-{key}", daemon=True)
     t.start()
     t.join(QUICK)
-    st.rerun()
+    if not quiet:
+        st.rerun()
 
 
 def show(
@@ -156,10 +157,14 @@ def result(m: AppModel, key: str) -> Any:
 
 
 def _watch(w: Work) -> None:
+    drawn = False
+
     @st.fragment(run_every=LOOK)
     def look() -> None:
-        if not w.going:
+        nonlocal drawn
+        if not w.going and drawn:  # not while the page itself is drawn: a click further down would be lost
             st.rerun()
+        drawn = True
         st.progress(w.part, text=w.says) if w.part is not None else st.markdown(
             f'<div class="gaia-meta"><span class="cc-spin"></span> {w.says}</div>', unsafe_allow_html=True
         )

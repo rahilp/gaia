@@ -28,6 +28,13 @@ def demo_data(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module", autouse=True)
+def work_of_its_own() -> None:
+    """The app keeps what it works on for people while Gaia is built again; the next file is another app."""
+    if (screens := sys.modules.get("gaia.ui.screens")) is not None:
+        screens._desk.clear()
+
+
+@pytest.fixture(scope="module", autouse=True)
 def tables_of_its_own(request: pytest.FixtureRequest) -> None:
     """Every file starts without the tables an earlier one built. The Spark session and the demo data are shared,
     and Gaia refuses to build over a table it didn't build itself (D-254)."""

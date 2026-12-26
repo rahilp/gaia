@@ -1382,6 +1382,7 @@ def _brief(m: AppModel, cand: dict[str, Any]) -> None:
         desk.start(
             m, work, "Gaia is running every version on the table…", lambda _: m.kpi_numbers(cid), quiet=True
         )
+        w = desk.get(m, work)
     numbers = w.result if w is not None and not w.going and w.error is None else None
     b = m.kpi_brief(cid, numbers)
     when = ui._near(b["at"]) if b["at"] else ""
@@ -1631,9 +1632,12 @@ def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str, say: bool = True)
         asked = [dict(k) for k in rows]
         desk.start(m, work, "Gaia is working out today's numbers…", lambda _: m.kpis_today(asked), quiet=True)
         w = desk.get(m, work)
+    # always in the same place: a line that comes and goes moves what is below it, which closes an open Retire box
+    here = st.container() if say else None
     if w is not None and w.going:
-        if say:
-            desk.show(m, work)
+        if here is not None:
+            with here:
+                desk.show(m, work)
         return {
             k: v for (k, sql), v in kept.items() if (k, sql) in of
         }  # the numbers it has go on standing there
