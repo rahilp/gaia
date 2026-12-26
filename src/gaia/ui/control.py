@@ -1387,22 +1387,50 @@ def _undo(d: dict[str, Any], git: bool, again: bool) -> str:
     return stop + (back if again else "")
 
 
+def _out_today(m: AppModel, kind: str, iid: str, at: Any) -> list[Any]:
+    """The rows of today's data that this item leaves out. Kept for a minute while ``at`` stays the same, so that a
+    click in the window doesn't read them all again."""
+    kept = st.session_state.setdefault("_out_today", {})
+    got = kept.get((kind, iid))
+    if got is None or got[0] != at or time.monotonic() - got[1] > 60:
+        with st.spinner("Counting the rows that are left out today…"):
+            got = kept[(kind, iid)] = (at, time.monotonic(), m.rows_left_out(kind, iid))
+    seen: list[Any] = got[2]
+    return seen
+
+
 def _fail_today(m: AppModel, d: dict[str, Any]) -> dict[str, list[Any]]:
-    """Check id -> the rows of today's data that it keeps out of the new table, for each approved check that does.
-    Kept for a minute, so that a click in the window doesn't read them all again."""
-    kept = st.session_state.setdefault("_fail_today", {})
-    out = {}
-    for r in d["expectations"]:
-        if r["status"] not in DONE or str(r["action"]) not in TAKES_OUT:
-            continue
-        xid = str(r["expectation_id"])
-        at = (r.get("version"), (d["artifact"] or {}).get("code_hash"))
-        got = kept.get(xid)
-        if got is None or got[0] != at or time.monotonic() - got[1] > 60:
-            with st.spinner("Counting the rows that fail today…"):
-                got = kept[xid] = (at, time.monotonic(), m.rows_left_out("pipeline_expectation", xid))
-        out[xid] = got[2]
+    """Check id -> the rows of today's data that it keeps out of the new table, for each approved check that does."""
+    code = (d["artifact"] or {}).get("code_hash")
+    return {
+        str(r["expectation_id"]): _out_today(
+            m, "pipeline_expectation", str(r["expectation_id"]), (r.get("version"), code)
+        )
+        for r in d["expectations"]
+        if r["status"] in DONE and str(r["action"]) in TAKES_OUT
+    }
+
+
+def _mapping_leaves_out(m: AppModel, pid: str) -> list[tuple[str, list[Any]]]:
+    """Each approved filter and join of the mappings this pipeline loads that can leave rows out: what it is (HTML),
+    and today's rows."""
+    out = []
+    for r in m.pipeline_narrows(pid):
+        if r["item_type"] == "map_filter":
+            what = f"{mono(ui._short(r['asset_id']))} keeps only rows where {mono(r['filter_sql'])}"
+        else:
+            what = f"{mono(ui._short(r['left_asset']))} joined to {mono(ui._short(r['right_asset']))}"
+            if r.get("join_filter_sql"):
+                what += f", only where {mono(r['join_filter_sql'])}"
+        out.append((what, _out_today(m, r["item_type"], r["item_id"], r.get("version"))))
     return out
+
+
+def _out_words(seen: list[Any]) -> str:
+    if any(x.rows is None for x in seen):
+        return "Gaia can't say how many rows this leaves out today."
+    n = sum(x.total for x in seen)
+    return f"It leaves out {n:,} row{'' if n == 1 else 's'} today." if n else "It leaves out no row today."
 
 
 def _fails_words(seen: list[Any]) -> str:
@@ -1449,7 +1477,15 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
         if got := does.get(action):
             text(f"<b>{e(says)}</b>")
             st.markdown("\n".join(f"- {e(x)}" for x in got))
-    if out := [x for seen in fails.values() for x in seen if x.total or x.rows is None]:
+    narrows = _mapping_leaves_out(m, pid)
+    if narrows:
+        text(
+            "<b>The approved mapping leaves these rows out before the checks see them:</b><ul>"
+            + "".join(f"<li>{what}. {_out_words(seen)}</li>" for what, seen in narrows)
+            + "</ul>"
+        )
+    every = [*(seen for _, seen in narrows), *fails.values()]
+    if out := [x for seen in every for x in seen if x.total or x.rows is None]:
         leaving.rows_of(out)
     if n := sum(r["status"] in WAITING for r in d["sources"]):
         meta(
