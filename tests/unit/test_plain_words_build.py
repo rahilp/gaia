@@ -117,10 +117,10 @@ def test_a_table_built_before_is_not_none_built() -> None:
 def _next_page() -> None:
     from gaia.ui.screens import _another_opened
 
-    _another_opened("Approved: Clean up refunds.")
+    _another_opened()  # what was decided is said above it, with its Undo
 
 
 def test_the_next_item_says_it_took_the_place_of_the_last() -> None:
     at = AppTest.from_function(_next_page, default_timeout=60).run()
     assert not at.exception
-    assert at.info[0].value == "Approved: Clean up refunds. This is the next one that waits."
+    assert at.info[0].value == "This is the next one that waits."

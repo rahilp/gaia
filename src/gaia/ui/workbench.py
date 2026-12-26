@@ -19,9 +19,10 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
 from gaia.services.review import approvable_together, asks_if_personal, rows_break_it
-from gaia.ui import asks, desk, evidence_words, job_status, need, questions, rule_rows
+from gaia.ui import address, asks, desk, evidence_words, job_status, need, questions, rule_rows
 from gaia.ui import screens as ui
-from gaia.ui.model import AppModel, question
+from gaia.ui.layout import bring_into_view
+from gaia.ui.model import AppModel, needs_answer, question
 
 MEANING_TYPES = ["table_meaning", "table_description", "table_key", "column_meaning"]
 PAGE = 8
@@ -68,7 +69,7 @@ def describe(r: dict[str, Any]) -> dict[str, Any]:
 
 def _tag(r: dict[str, Any]) -> str:
     """The one flag a row carries."""
-    if question(str(r["item_type"]), r) or asks_if_personal(str(r["item_type"]), r):
+    if needs_answer(str(r["item_type"]), r) or asks_if_personal(str(r["item_type"]), r):
         return '<span class="gaia-chip mid">Needs your answer</span>'
     if r["item_type"] == "dq_rule":
         word, cls = {"error": ("Error", "lo"), "warn": ("Warning", "mid")}.get(
@@ -329,6 +330,9 @@ def _draw_list_and_side(
             _side(m, *here[cur], key=key, at=cur)
     if ss.pop(f"{key}_picked", False):
         _show_side()
+    if ss.pop(f"{key}_left", False) and cur is not None:  # back from the item's own page: to the same place
+        bring_into_view(f"pick_on_{key}_{cur}")
+    address.update()
 
 
 def _show_side() -> None:
@@ -410,6 +414,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         f'<span class="mono">{d["mono"]}</span>',
         unsafe_allow_html=True,
     )
+    if alone := ui.alone_why(t, r, thr):
+        st.markdown(f'<div class="gaia-meta">{e(alone)}</div>', unsafe_allow_html=True)
     may = m.review.may(m.actor, r, t, "approve") and not m.read_only()
     if asked := asks.asked_by_someone(r, m.actor.name):
         st.markdown(asked, unsafe_allow_html=True)
@@ -472,6 +478,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             key=f"{key}_open",
             type="tertiary" if inline else "primary",
         ):
+            st.session_state[f"{key}_sel"], st.session_state[f"{key}_at"] = iid + t, at
+            st.session_state[f"{key}_left"] = True
             ui._open_item(t, iid)
         if (
             not m.read_only()
@@ -541,6 +549,7 @@ def _buttons(
     changed = text is not None and text.strip() != str(d["text"]).strip()
     edits: dict[str, Any] = {"description": str(text).strip()} if changed else {}
     unanswered = False
+    rk = f"{key}_{t}_{iid}_{r['version']}"  # so a second click on a draft that is decided does nothing
     problem = key_problem(r) if t == "table_key" else None  # said above the buttons (D-257)
     if asks_if_personal(t, r):
         pii = personal_answer(r, f"{key}_pii_{t}_{iid}_{r['version']}")
@@ -559,7 +568,7 @@ def _buttons(
         better
         and st.button(
             ui.better_words(r),
-            key=f"{key}_better",
+            key=f"{rk}_better",
             type="primary",
             icon=":material/check:",
             width="stretch",
@@ -587,7 +596,7 @@ def _buttons(
         elif problem:
             if st.button(
                 "Set aside for now",
-                key=f"{key}_later",
+                key=f"{rk}_later",
                 type="primary",
                 width="stretch",
                 help="It leaves this list. Gaia suggests it again once a check finds the data allows it.",
@@ -604,7 +613,7 @@ def _buttons(
             else ui._count_words(str(r["grouping_sql"]))
             if r.get("grouping_sql")
             else "Approve",
-            key=f"{key}_ok",
+            key=f"{rk}_ok",
             type="secondary" if better or (advice or {}).get("verdict") == "reject" else "primary",
             icon=":material/check:",
             width="stretch",
@@ -621,9 +630,7 @@ def _buttons(
             )
         with st.popover("Reject", width=116):
             reason = st.text_input("Why is it wrong?", ui.reject_reason(advice), key=f"{key}_why_{t}_{iid}")
-            if need.button("Reject it", key=f"{key}_no", needs=reason) and ui._guard(
-                m.reject, t, iid, reason
-            ):
+            if need.button("Reject it", key=f"{rk}_no", needs=reason) and ui._guard(m.reject, t, iid, reason):
                 _decided(r, key, at, lambda: ui._remember_rejected(key, r, f"Rejected: {_name(d)}."))
 
 

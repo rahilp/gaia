@@ -43,6 +43,8 @@ def _sample(m: re.Match[str]) -> str:
     cast = " Gaia converts it to the new column's type." if m[3] else ""
     if not n:
         return "Gaia tried it, but there were no rows to try it on." + cast
+    if n == 1:
+        return f"Gaia tried it on 1 row, and it was {'empty' if empty else 'filled in'}.{cast}"
     if empty >= 100:
         said = "it was empty in all of them"
     elif empty:

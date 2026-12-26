@@ -18,9 +18,10 @@ import streamlit as st
 
 from gaia.domain.keys import UNTIL_FIXED
 from gaia.services.audit_view import AUTH_LABELS, FINISHED
-from gaia.ui import job_status, need, redraw
+from gaia.ui import address, job_status, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, html_table, mono, panel_head
+from gaia.ui.layout import bring_into_view
 from gaia.ui.steps import lines, meta, title
 
 if TYPE_CHECKING:
@@ -130,6 +131,8 @@ VERB = {
     "certify": "Made official:",
     "reject": "Rejected",
     "withdraw": "Withdrew",
+    "write": "Wrote the results of",
+    "revert": "Went back to an earlier version of",
     "undo": "Undid a decision on",
     "retire": "Retired",
     "reopen": "Opened again for a decision:",
@@ -321,6 +324,35 @@ def _part(r: Row, key: str) -> dict[str, Any]:
     return v if isinstance(v, dict) else {}
 
 
+def _job_named(target: Any) -> str:
+    """The job a row started, by the name the Jobs page gives it."""
+    if not isinstance(target, dict):
+        return ""
+    name = str(target.get("job") or str(target.get("object") or "").removeprefix("job "))
+    return ui.JOB_TITLES.get(name, name)
+
+
+def _changed(r: Row) -> str:
+    """Which settings a change was about, by the names Settings gives them; never what they were set to."""
+    from gaia.ui.settings_page import FIELDS
+
+    if r.get("entity_type") != "settings" or r.get("entity_id") == "_scope_grants":
+        return ""
+    was, now = _part(r, "before"), _part(r, "after")
+    keys = [k for k in (*was, *now) if was.get(k) != now.get(k)]
+    names = [FIELDS.get((str(r.get("entity_id")), k)) or humanize(k) for k in dict.fromkeys(keys)]
+    return _some(names)
+
+
+def _what(r: Row) -> str:
+    """The sentence, and under it what it was about: the settings that changed, or why a draft was rejected."""
+    more = _changed(r)
+    if not more and str(r.get("action")) in ("status:rejected", "reject"):
+        more = str(r.get("reason") or "")
+        more = "" if more == UNTIL_FIXED else more
+    return f"{e(said(r))}" + (f'<div class="gaia-meta">{e(more)}</div>' if more else "")
+
+
 def said(r: Row) -> str:
     """One audit row as a sentence: "Approved a join"."""
     action, kind = str(r.get("action") or ""), str(r.get("entity_type") or "")
@@ -331,6 +363,8 @@ def said(r: Row) -> str:
         target = _part(r, "after").get("target") or {}
         if tail in TAKEN_OFF and isinstance(target, dict) and target.get("operation") == "remove":
             return TAKEN_OFF[tail] + end
+        if tail == "trigger_job" and (job := _job_named(target)):  # the item column says what it was for
+            return f"Started a job: {job}{end}"
         return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
     if head == "denied":
         what = REFUSED.get(tail) or humanize(tail).lower()
@@ -377,7 +411,7 @@ def who(r: Row, key: str = "actor") -> str:
     if kind in ("service", "ai") or name.startswith(("ai:", "gaia:", "rule:")):
         shown = "Gaia's AI" if kind == "ai" or name.startswith("ai:") else "Gaia"
     else:
-        shown = name or "Gaia"
+        shown = name.removeprefix("user:") or "Gaia"
     return f'<span title="{e(name, quote=True)}">{e(shown)}</span>'
 
 
@@ -468,7 +502,7 @@ SHOWN: dict[str, Sequence[Column]] = {
     "changes": [
         ("When", lambda r: at(r.get("event_at"))),
         ("Who", who),
-        ("What", lambda r: f'<span class="nowrap">{e(said(r))}</span>'),
+        ("What", _what),
         ("Item", item),
         ("How", how),
     ],
@@ -506,7 +540,7 @@ SHOWN: dict[str, Sequence[Column]] = {
     "denials": [
         ("When", lambda r: at(r.get("event_at"))),
         ("Who", who),
-        ("What", lambda r: f'<span class="nowrap">{e(said(r))}</span>'),
+        ("What", _what),
         ("Item", item),
         ("Needs", text("required")),
         ("How", how),
@@ -514,7 +548,7 @@ SHOWN: dict[str, Sequence[Column]] = {
     "exceptions": [
         ("When", lambda r: at(r.get("event_at"))),
         ("Who", who),
-        ("What", lambda r: f'<span class="nowrap">{e(said(r))}</span>'),
+        ("What", _what),
         ("Item", item),
         ("Why it's here", _why),
     ],
@@ -542,11 +576,13 @@ def page() -> None:
     if m.read_only():
         head.html('<span class="gaia-ro">Read only</span>')
     download = head.container(width="content")
+    if (link := address.opened(ui._URLS["Audit"], _address)) is not None:
+        _from_address(m, link)
+    ui._keep("logtab", "audit_src")
+    st.session_state.setdefault("logtab", TABS[0])
     with st.container(key="tabrow"):
         tab = (
-            st.segmented_control(
-                "Audit", TABS, default=TABS[0], key="logtab", label_visibility="collapsed", required=True
-            )
+            st.segmented_control("Audit", TABS, key="logtab", label_visibility="collapsed", required=True)
             or TABS[0]
         )
     ui._crumb(tab)
@@ -558,6 +594,7 @@ def page() -> None:
         _people(m)
     else:
         f = _happened(m)
+    address.update()
     name = f"gaia_audit_export_{_stamp()}.zip"  # the log names the file as the person gets it
     ui._download(
         download,
@@ -576,10 +613,14 @@ def _stamp() -> str:
     return pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
 
 
-def _kept() -> Row:
+def _usual() -> Row:
     today = pd.Timestamp.now(tz="UTC").date()
+    return {"since": today - dt.timedelta(days=30), "until": today}
+
+
+def _kept() -> Row:
     kept: Row = st.session_state.setdefault("audit_f", {})
-    return {"since": today - dt.timedelta(days=30), "until": today, **kept}
+    return {**_usual(), **kept}
 
 
 # What happened ----------------------------------------------------------------------------------------------
@@ -588,11 +629,12 @@ def _happened(m: AppModel) -> Row:
         sources = {k: SHORT.get(k, v) for k, v in m.audit_sources().items()}
         with st.container(key="seg_audit", width="content"):
             labels = list(sources.values())
+            if st.session_state.get("audit_src") not in labels:
+                st.session_state["audit_src"] = labels[0]
             pick = (
                 st.segmented_control(
                     "Show",
                     labels,
-                    default=labels[0],
                     key="audit_src",
                     label_visibility="collapsed",
                     required=True,
@@ -603,6 +645,50 @@ def _happened(m: AppModel) -> Row:
         f = _filters(m, src)
     _source(m, src, f)
     return f
+
+
+TAB_PART = {TABS[1]: "log", TABS[2]: "people"}
+FILTERS = ("actor", "item_type", "item_id", "channel", "module", "outcome")
+
+
+def _source_key() -> str:
+    from gaia.services.audit_view import SOURCES
+
+    shown = str(st.session_state.get("audit_src") or "")
+    return next((k for k, s in SOURCES.items() if shown in (s.label, SHORT.get(k))), "changes")
+
+
+def _address() -> dict[str, str]:
+    """What the address of Audit says: only what differs from how the page opens by itself."""
+    ss, usual = st.session_state, _usual()
+    f, src = _kept(), _source_key()
+    page = (ss.get(f"audit_pg_{src}") or {}).get("page", 1)
+    out = {
+        "tab": TAB_PART.get(str(ss.get("logtab")), ""),
+        "show": "" if src == "changes" else src,
+        **{k: "" if f[k] in (None, usual[k]) else str(f[k]) for k in usual},
+        **{k: str(f.get(k) or "") for k in FILTERS},
+        "action": str((ss.get("audit_actions") or {}).get(src) or ""),
+        "page": "" if page == 1 else str(page),
+    }
+    return {k: v for k, v in out.items() if v}
+
+
+def _from_address(m: AppModel, link: dict[str, str]) -> None:
+    ss = st.session_state
+    src = link["show"] if link.get("show") in m.audit_sources() else "changes"
+    page = int(link["page"]) if link.get("page", "").isdigit() else 1
+    f: Row = {k: link[k] for k in FILTERS if link.get(k)}
+    for k in ("since", "until"):
+        with contextlib.suppress(ValueError):
+            f |= {k: dt.date.fromisoformat(link[k])} if link.get(k) else {}
+    if any(str(k).startswith("audit_") for k in ss):  # Back within the page: its fields are drawn afresh
+        _clear()
+    ss["logtab"] = next((t for t, part in TAB_PART.items() if part == link.get("tab")), TABS[0])
+    label = m.audit_sources()[src]
+    ss["audit_src"] = SHORT.get(src, label)
+    ss["audit_f"], ss["audit_actions"] = f, {src: link.get("action", "")}
+    ss[f"audit_pg_{src}"] = {"page": max(1, page), "size": 50, "sort": None, "desc": True}
 
 
 def _clear() -> None:
@@ -620,12 +706,15 @@ def _choice(where: Any, label: str, options: list[str], now: str, key: str, word
     return str(got or "")
 
 
+DAYS = "Whole days in UTC, the same as in the downloads. The times in the list are in your own time zone."
+
+
 def _filters(m: AppModel, src: str) -> Row:
     """One line of filters, kept while someone moves between the sources and the tabs."""
     f = _kept()
     a, b, c, d, g, h = st.columns(6)
-    since = a.date_input("From", f["since"], key="audit_since")
-    until = b.date_input("To", f["until"], key="audit_until")
+    since = a.date_input("From", f["since"], key="audit_since", help=DAYS)
+    until = b.date_input("To", f["until"], key="audit_until", help=DAYS)
     actor = c.text_input("Person", f.get("actor", ""), key="audit_actor", placeholder="Anyone")
     actions: Row = st.session_state.setdefault("audit_actions", {})  # each source has its own actions
     if src in ACTION_NAME:
@@ -744,7 +833,10 @@ def _foot(key: str, state: Row, res: Row) -> None:
 
     def go(by: int) -> None:
         state["page"] = max(1, res["page"] + by)
+        st.session_state["_audit_turned"] = True
 
+    if st.session_state.pop("_audit_turned", False):  # start reading a new page at its top
+        bring_into_view("panel_rows_audit")
     with st.container(
         key="tfoot_audit", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
     ):
