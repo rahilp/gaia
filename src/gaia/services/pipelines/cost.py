@@ -86,5 +86,5 @@ def estimate(
         "monthly_cap": cap,
         "share_of_cap": round(monthly / cap, 3) if cap else None,
         "source_rows": rows,
-        "basis": "estimate: serverless DBUs per update from datasets and source rows; billing data replaces it",
+        "basis": "This is Gaia's estimate, from the number of tables it fills and of rows it reads.",
     }

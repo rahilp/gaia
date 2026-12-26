@@ -211,6 +211,9 @@ def discover(g: Gaia) -> DiscoverStats:
             g.store.update("gaia_assets", {"in_scope": False}, {"asset_id": row["asset_id"]})
             _scope_audit(g, row, "scope:out", {"in_scope": True}, {"in_scope": False})
             stats.removed.append(row["asset_id"])
+    items.follow_scope(
+        g.store, {str(r["asset_id"]) for r in g.store.select("gaia_assets", {"in_scope": True})}
+    )
     return stats
 
 

@@ -16,7 +16,7 @@ from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.contracts import GrainResponse
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.keys import KEY_NAME
+from gaia.domain.keys import KEY_NAME, missing_part
 from gaia.domain.mapping import TargetColumn
 from gaia.domain.nested import inside_a_column, table_and_column
 from gaia.domain.review import route_proposal
@@ -199,8 +199,10 @@ def key_terms(g: Gaia, project: Project, driving: str) -> list[str | Term]:
 def _dependent(g: Gaia, asset_id: str, keys: Sequence[str | Term], col: str, alias: str = "t") -> bool:
     t = f"{g.engine.table_name(AssetRef.parse(asset_id))} AS {alias}"
     k = ", ".join(_term(c, alias) for c in keys)
+    # a blank next to a value counts too: grouped by such a column, one key would still give two rows
     row = g.engine.sql(
-        f"SELECT MAX(n) AS m FROM (SELECT COUNT(DISTINCT {_q(col)}) AS n FROM {t} GROUP BY {k}) x"
+        f"SELECT MAX(n) AS m FROM (SELECT COUNT(DISTINCT {_q(col)}) + "
+        f"MAX(CASE WHEN {_q(col)} IS NULL THEN 1 ELSE 0 END) AS n FROM {t} GROUP BY {k}) x"
     )[0]
     return int(row["m"] or 0) <= 1
 
@@ -382,6 +384,7 @@ def propose_grain(
     g: Gaia, gateway: Gateway, project: Project, driving: str, owner: str, stats: Any
 ) -> dict[str, Any] | None:
     """Write the branch's grain and, when the target is coarser than the driving source, an aggregation."""
+    from gaia.services.mapping import keygap
     from gaia.services.mapping.filters import current as current_filters
 
     nested = [
@@ -414,6 +417,11 @@ def propose_grain(
     rows, distinct = key_repeats(g, driving, terms, where, project.aliases()[driving]) if terms else (0, 0)
     worked_out = any(whole_group(m.get("transform_expr")) for m in _mappings(g, project).values())
     fits = not (keys and (coarser(rows, distinct) or worked_out))
+    # customers of two companies with the same number are not one customer: the key misses a part
+    gap = None if fits or worked_out or project.branch else keygap.find(g, driving, keys, where)
+    if gap:
+        drv_keys = [*keys, *gap.missing]
+        sources = [{**s, "unique_keys": drv_keys} if s["asset_id"] == driving else s for s in sources]
     ctx = {
         "target": {
             "name": project.entity,
@@ -443,14 +451,7 @@ def propose_grain(
         f"one row per {_names(g, driving, drv_keys)}" if drv_keys else "no unique key found"
     )
     table = AssetRef.parse(driving).table
-    ev = [
-        f"{table} is unique on " + (" + ".join(drv_keys) if drv_keys else "no set of columns Gaia tried"),
-        *(
-            [f"{rows:,} {table} rows for {distinct:,} target keys ({' + '.join(keys)})"]
-            if keys
-            else ["the target's business key isn't mapped yet"]
-        ),
-    ]
+    ev = _counted_lines(table, drv_keys, keys, rows, distinct)
     conf = resp.confidence if fits == resp.fits else min(resp.confidence, 0.5)
     rv = g.cfg.review
     routing = route_proposal(
@@ -481,7 +482,9 @@ def propose_grain(
         "rationale": (
             f"The target is {target_grain}; {table} is {drv_stmt}. "
             + (resp.explanation if not fits else "They fit.")
-        ),
+        )
+        if not gap
+        else gap_words(gap, keys),
         "proposed_by": f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
         "proposed_at": items.now(),
         "assigned_role": routing.assigned_role.value,
@@ -493,13 +496,26 @@ def propose_grain(
         "published_hash": None,
         "publish_error": None,
     }
+    # the key a person agreed to is in use, so the card isn't asked again; it says what is true of it now
+    agreed = bool(
+        cur
+        and cur["status"] in APPROVED
+        and fits
+        and _same(items.loads(cur["grain_keys_json"], []) or [], keys)
+    )
+    if cur and agreed and missing_part(cur):
+        now = {k: row[k] for k in ("rationale", "evidence_json")}
+        items.set_fields(g.store, "map_branch", cur, now, actor="rule:grain", action="recount")
     if (
         cur is None
         or (
             cur["status"] not in APPROVED
-            and (cur["grain"], cur["grain_keys_json"]) != (row["grain"], row["grain_keys_json"])
+            and (
+                (cur["grain"], cur["grain_keys_json"]) != (row["grain"], row["grain_keys_json"])
+                or bool(missing_part(cur)) != (gap is not None)
+            )
         )
-        or (cur["status"] in APPROVED and cur["grain_keys_json"] != row["grain_keys_json"])
+        or (cur["status"] in APPROVED and cur["grain_keys_json"] != row["grain_keys_json"] and not agreed)
     ):
         with items.decision_stands(f"rows of {project.name}"):
             items.add_version(
@@ -511,8 +527,25 @@ def propose_grain(
                 actor_type=ActorType.AI,
                 action="propose:grain",
             )
-    if fits:
+    if fits or gap:
+        keygap.drop_grouping(g, project, "rule:grain", "Gaia took this draft back: the rows aren't grouped.")
         return None
+    return _write_grouping(g, project, driving, keys, terms, (rows, distinct), drv_stmt, target_grain)
+
+
+def _write_grouping(
+    g: Gaia,
+    project: Project,
+    driving: str,
+    keys: list[str],
+    terms: Sequence[str | Term],
+    counted: tuple[int, int],
+    drv_stmt: str,
+    target_grain: str,
+) -> dict[str, Any] | None:
+    """Propose how the rows of the main table are grouped, from the mappings as they are now."""
+    rows, distinct = counted
+    bid, table = branch_id(project), AssetRef.parse(driving).table
     agg = build_aggregation(g, project, driving, terms)
     left_out = _left_out(g, project, driving, keys)
     aid = aggregation_id(project)
@@ -530,15 +563,12 @@ def propose_grain(
         "confidence": 0.7 if not agg["notes"] else 0.5,
         "evidence_json": items.dumps(
             [
-                f"{rows:,} {table} rows roll up to {distinct:,} {project.entity} rows "
-                f"({rows / max(distinct, 1):.1f} per key)",
+                _rolls_up(project, table, rows, distinct),
                 *agg["notes"],
                 *left_out,
             ]
         ),
-        "rationale": f"The target is {target_grain} but {table} is {drv_stmt}: group the rows by "
-        + " + ".join(keys)
-        + ".",
+        "rationale": _grouped_by(target_grain, table, drv_stmt, keys),
         "proposed_by": "rule:grain",
         "proposed_at": items.now(),
         "assigned_role": Role.ENGINEER.value,
@@ -552,8 +582,11 @@ def propose_grain(
     }
     if cur_a is None or (
         cur_a["status"] not in APPROVED
-        and (cur_a["group_by_json"], cur_a["aggregates_json"])
-        != (arow["group_by_json"], arow["aggregates_json"])
+        and (
+            cur_a["status"] == Status.SUPERSEDED.value  # Gaia took it back, and the rows need it again
+            or (cur_a["group_by_json"], cur_a["aggregates_json"])
+            != (arow["group_by_json"], arow["aggregates_json"])
+        )
     ):
         with items.decision_stands(f"rows of {project.name}"):
             items.add_version(
@@ -567,6 +600,118 @@ def propose_grain(
             )
         return arow
     return cur_a
+
+
+def recount(g: Gaia, project: Project) -> None:
+    """What was counted and said about a key, worked out again after a person changed where the key comes from. Reads
+    the data and asks no model. An answer a person gave stays; only its numbers follow."""
+    from gaia.services.mapping import keygap
+    from gaia.services.mapping.filters import current as current_filters
+
+    branch = items.get_current(g.store, "map_branch", branch_id(project))
+    if branch is None or project.model.one_row_per:
+        return
+    driving, alias = str(branch["driving_asset"]), project.aliases()[str(branch["driving_asset"])]
+    keys, terms = target_key_columns(g, project, driving), key_terms(g, project, driving)
+    if not terms:
+        return
+    where = [
+        str(f["filter_sql"]).replace(f"{alias}.", "")
+        for f in current_filters(g, project)
+        if str(f["asset_id"]).lower() == driving.lower()
+    ]
+    rows, distinct = key_repeats(g, driving, terms, where, alias)
+    worked_out = any(whole_group(m.get("transform_expr")) for m in _mappings(g, project).values())
+    fits = not (coarser(rows, distinct) or worked_out)
+    gap = None if fits or worked_out or project.branch else keygap.find(g, driving, keys, where)
+    unique = [*keys, *gap.missing] if gap else unique_keys(g, driving)
+    said = [str(k) for k in items.loads(branch["grain_keys_json"], []) or []]
+    stmt = str(branch["grain"])
+    if [k.lower() for k in said] != [k.lower() for k in unique]:
+        stmt = f"one row per {_names(g, driving, unique)}" if unique else "no unique key found"
+    table = AssetRef.parse(driving).table
+    target_grain = project.model.grain or "one row per " + " and ".join(
+        c.name.replace("_", " ") for c in project.model.business_keys
+    )
+    why = (
+        gap_words(gap, keys)
+        if gap
+        else f"The target is {target_grain}; {table} is {stmt}. "
+        + (
+            "They fit."
+            if fits
+            else f"Each target row gathers about {rows / max(distinct, 1):.1f} source rows, so they are grouped."
+        )
+    )
+    new = {
+        "grain": stmt,
+        "grain_keys_json": items.dumps(unique),
+        "rationale": why,
+        "evidence_json": items.dumps(_counted_lines(table, unique, keys, rows, distinct)),
+    }
+    if (
+        branch["status"] in APPROVED
+    ):  # what was agreed changes only with an answer; the next proposal asks again
+        new = (
+            {k: new[k] for k in ("rationale", "evidence_json")} if stmt == branch["grain"] and not gap else {}
+        )
+    items.set_fields(g.store, "map_branch", branch, new, actor="rule:grain", action="recount")
+    aid = aggregation_id(project)
+    cur = items.get_current(g.store, "map_aggregation", aid)
+    live = cur is not None and cur["status"] in LIVE
+    if fits or gap:
+        # a grouping somebody wrote or approved is theirs, unless the key it goes by is still missing a part
+        if live and cur is not None and cur["status"] not in APPROVED and _by_gaia(cur):
+            keygap.drop_grouping(
+                g, project, "rule:grain", "The key was changed, and each row has its own now."
+            )
+            return
+        if not live:
+            return
+    if not live or cur is None or (cur["status"] not in APPROVED and _by_gaia(cur)):
+        _write_grouping(g, project, driving, keys, terms, (rows, distinct), stmt, target_grain)
+        cur = items.get_current(g.store, "map_aggregation", aid)
+    if cur is not None and cur["status"] in LIVE:
+        old = [str(x) for x in items.loads(cur["evidence_json"], []) or []]
+        lines = [_rolls_up(project, table, rows, distinct), *(x for x in old if " roll up to " not in x)]
+        words = _grouped_by(target_grain, table, stmt, keys)
+        said_now = {"evidence_json": items.dumps(lines), "rationale": words}
+        items.set_fields(g.store, "map_aggregation", cur, said_now, actor="rule:grain", action="recount")
+
+
+def _same(a: Sequence[str], b: Sequence[str]) -> bool:
+    return {str(x).lower() for x in a} == {str(x).lower() for x in b}
+
+
+def _by_gaia(row: dict[str, Any]) -> bool:
+    return not str(row.get("proposed_by") or "").startswith("user:")
+
+
+def _counted_lines(table: str, unique: list[str], keys: list[str], rows: int, distinct: int) -> list[str]:
+    return [
+        f"{table} is unique on " + (" + ".join(unique) if unique else "no set of columns Gaia tried"),
+        f"{rows:,} {table} rows for {distinct:,} target keys ({' + '.join(keys)})"
+        if keys
+        else "the target's business key isn't mapped yet",
+    ]
+
+
+def _rolls_up(project: Project, table: str, rows: int, distinct: int) -> str:
+    return (
+        f"{rows:,} {table} rows roll up to {distinct:,} {project.entity} rows "
+        f"({rows / max(distinct, 1):.1f} per key)"
+    )
+
+
+def _grouped_by(target_grain: str, table: str, stmt: str, keys: list[str]) -> str:
+    return f"The target is {target_grain} but {table} is {stmt}: group the rows by {' + '.join(keys)}."
+
+
+def gap_words(gap: Any, keys: list[str]) -> str:
+    return (
+        f"{gap.words()} Grouping by {' and '.join(keys)} would mix rows that have nothing to do with each other, so "
+        f"Gaia recommends adding {' and '.join(gap.missing)} to what identifies a row."
+    )
 
 
 def approved_aggregation(g: Gaia, project: Project) -> dict[str, Any] | None:

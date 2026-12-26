@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.ui import job_status
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, mono, panel_head
 from gaia.ui.model import WAITING, AppModel
@@ -71,12 +72,14 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
         box = st.container(key=f"small_src_{sid}", width="content")
         if box.button("Review" if r["status"] in WAITING else "Open", key=f"sys_{sid}"):
             ui._open_item("source_system", sid)
-    more = r["state"][0] == "Ready to create" or r.get("arrived") or r.get("pr_url") or r.get("problem")
+    more = r.get("can_create") or r.get("arrived") or r.get("pr_url") or r.get("problem")
     whole = not n and r["state"][0] == "Set up"
     if not (more or whole):
         return
     with st.container(key=f"pad_{sid}"):
-        if r["state"][0] == "Ready to create":
+        if r.get("problem"):
+            st.warning(str(r["problem"]), icon=":material/error:")
+        if r.get("can_create"):
             _create(m, r)
         if r.get("arrived"):
             meta(f"{r['arrived'][0]} of {r['arrived'][1]} tables are in Databricks.")
@@ -84,8 +87,6 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
             meta("It copies whole schemas, so Gaia can't say how many tables to expect.")
         if r.get("pr_url"):
             st.link_button("Open the pull request", str(r["pr_url"]), icon=":material/open_in_new:")
-        if r.get("problem"):
-            st.warning(str(r["problem"]), icon=":material/error:")
 
 
 def _create(m: AppModel, r: dict[str, Any]) -> None:
@@ -96,10 +97,18 @@ def _create(m: AppModel, r: dict[str, Any]) -> None:
     git = m.g.cfg.pipelines.deploy_mode() != "gaia"
     with st.container(horizontal=True, vertical_alignment="center"):
         if st.button(
-            "Open the pull request" if git else "Create it in Databricks", key=f"sysgo_{sid}", disabled=mine
+            "Open the pull request"
+            if git
+            else "Try again"
+            if r.get("problem")
+            else "Create it in Databricks",
+            key=f"sysgo_{sid}",
+            disabled=mine,
         ):
-            ui._run().clear()
-            ui._pipe_request(m, sid, "connect", {}, "Approved. Gaia is carrying it out.")
+            missing = not git and m.connection_seen(str(r.get("connection_name") or "")) is False
+            st.session_state[f"sysmiss_{sid}"] = missing
+            if not missing:
+                _go(m, sid)
         meta(
             "You approved the setup, so a different engineer has to create it."
             if mine
@@ -107,9 +116,27 @@ def _create(m: AppModel, r: dict[str, Any]) -> None:
             if r.get("connection_name")
             else "Open the setup for the steps to do first."
         )
+    if st.session_state.get(f"sysmiss_{sid}") and not mine:  # said now, not after the job has waited its turn
+        st.warning(
+            f"Gaia finds no connection {ui._plain(str(r['connection_name']))} in Databricks, so nothing was started. An admin "
+            "adds it and signs in there, then runs the grants listed in the setup. Then press the button again."
+        )
+        if st.button("It's there, start it anyway", key=f"sysany_{sid}"):
+            _go(m, sid)
+
+
+def _go(m: AppModel, sid: str) -> None:
+    st.session_state.pop(f"sysmiss_{sid}", None)
+    ui._run().clear()
+    ui._pipe_request(m, sid, "connect", {}, "Approved. Gaia is carrying it out.")
 
 
 # -- the form ------------------------------------------------------------------------------------------------
+def ask(m: AppModel) -> None:
+    """The empty form, over whatever page is open."""
+    _open(m, None)
+
+
 def _open(m: AppModel, row: dict[str, Any] | None, system: str = "") -> None:
     ss = st.session_state
     for k in [k for k in ss if str(k).startswith("sf_")]:
@@ -216,7 +243,7 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
         )
         method = str(how)
     rows = _tables(kind, c.thing if c else "table")
-    cron, zone = req.get("schedule") or "0 0 5 * * ?", req.get("timezone") or "UTC"
+    cron, zone = req.get("schedule") or "0 0 5 * * ?", req.get("timezone") or job_status.zone().key
     if c:
         a, b = st.columns(2)
         crons = list(dict.fromkeys([cron, *ui.SCHEDULES]))
@@ -267,6 +294,8 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
         st.error("\n".join(f"- {p}" for p in found[:12]) + _more(len(found) - 12))
         return
     ui._run().clear()
+    if req:  # changed on its own page: Back and Approve still go to where that was opened from
+        st.rerun()
     ui._open_item("source_system", str(row["system_id"]))
 
 
@@ -314,26 +343,32 @@ def _tables(kind: str, thing: str) -> list[dict[str, Any]]:
     first = {"mounted": "Foreign catalog", "report": "Report address", "app": thing[:1].upper() + thing[1:]}
     seed = pd.DataFrame(ss["sf_seed"], columns=COLUMNS).astype(object)
     grid = st.data_editor(
-        seed.where(seed.notna(), None),
+        seed.where(seed.notna(), ""),  # an empty cell with None in it shows the word
         num_rows="dynamic",
         hide_index=True,
         width="stretch",
         key=f"sf_grid_{kind}",
         column_order=SHOWN[kind],
         column_config={
-            "database": col.TextColumn(first["mounted"] if kind == "mounted" else "Database"),
-            "schema": col.TextColumn("Schema"),
-            "table": col.TextColumn(first.get(kind, "Table") if kind != "mounted" else "Table"),
-            "keys": col.TextColumn("Key columns", help="What makes a row unique. Separate them with commas."),
-            "changed_by": col.TextColumn(
-                "Changed-at column", help="A date or number that goes up whenever a row changes."
+            "database": col.TextColumn(first["mounted"] if kind == "mounted" else "Database", default=""),
+            "schema": col.TextColumn("Schema", default=""),
+            "table": col.TextColumn(first.get(kind, "Table") if kind != "mounted" else "Table", default=""),
+            "keys": col.TextColumn(
+                "Key columns", help="What makes a row unique. Separate them with commas.", default=""
             ),
-            "keep": col.SelectboxColumn("Keep", options=list(KEEP)),
+            "changed_by": col.TextColumn(
+                "Changed-at column",
+                help="A date or number that goes up whenever a row changes.",
+                default="",
+            ),
+            "keep": col.SelectboxColumn("Keep", options=list(KEEP), default="Latest rows"),
             "deleted_when": col.TextColumn(
-                "Deleted when", help="A condition that marks a deleted row, like is_deleted = true."
+                "Deleted when",
+                help="A condition that marks a deleted row, like is_deleted = true.",
+                default="",
             ),
             "lands_as": col.TextColumn(
-                "Name in Databricks", help="Empty: Gaia makes one from the table's name."
+                "Name in Databricks", help="Empty: Gaia makes one from the table's name.", default=""
             ),
         },
     )
@@ -354,7 +389,7 @@ def details(m: AppModel, ro: bool, item_id: str, d: dict[str, Any]) -> None:
         ui._part("Good to know")
         st.markdown("\n".join(f"- {w}" for w in s["warnings"]))
     ui._part("Tables")
-    st.dataframe(pd.DataFrame(s["tables"]), hide_index=True, width="stretch")
+    st.dataframe(pd.DataFrame(s["tables"]).fillna(""), hide_index=True, width="stretch")
     ui._part("The setup")
     for f, body in s["files"].items():
         with st.expander(f):

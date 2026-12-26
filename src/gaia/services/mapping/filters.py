@@ -3,6 +3,7 @@ them, the engine measures each one, people approve."""
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -15,7 +16,7 @@ from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.nested import parts_of, written
 from gaia.domain.review import route_proposal
 from gaia.domain.scrub import scrub_error
-from gaia.llm.gateway import Gateway
+from gaia.llm.gateway import AIFailed, Gateway
 from gaia.llm.templates import render, versioned
 from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
@@ -27,8 +28,10 @@ from gaia.services.mapping.sqlbuild import ExprError, main_table, qualify_expr
 from gaia.services.masking import HIDDEN_VALUES, Sensitivity, prompt_top_values, prompt_value
 from gaia.services.profiling import _q, profile_from_rows
 
+log = logging.getLogger(__name__)
 PURPOSE = "row_filters"
 APPROVED = {Status.APPROVED.value, Status.PUBLISHED.value}
+STATUS_NAME = re.compile(r"(^|_)(STATUS|STAT|STS|STATE_CD|ACTIVE)(_|$)", re.I)
 FLAG_NAME = re.compile(r"(TEST|DEL(ETED)?|PURGED?|VOID(ED)?|DUMMY)", re.I)
 # the same words as a condition Spark runs, without a backslash that has to survive two kinds of quoting
 TEST_ROWS = "UPPER({col}) RLIKE '(^|[^A-Z0-9_])(TEST|DUMMY)([^A-Z0-9_]|$)'"
@@ -40,7 +43,7 @@ def filter_id(project: Project, asset_id: str, n: int) -> str:
     return f"{project.project_id}:{asset_id.lower()}:filter{n}"
 
 
-def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
+def observations(g: Gaia, project: Project, purpose: str = "") -> list[dict[str, Any]]:
     """Flag columns and test-looking values in each source, with how often each value appears."""
     schemas = SchemaCache(g)
     sens = Sensitivity(g)
@@ -53,7 +56,11 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
         for col, typ in cols.items():
             if not str(typ).lower().startswith(("string", "varchar", "char", "boolean")):
                 continue
-            if FLAG_NAME.search(col):
+            status = STATUS_NAME.search(col) and ASKS_NO_DELETED.search(purpose)
+            if FLAG_NAME.search(col) or status:
+                v = sens.verdict(aid, col)
+                if v.sensitive or v.secret:  # HIV_STATUS says something about a person, and not about the row
+                    continue
                 vals = g.engine.sql(
                     f"SELECT CAST({_q(col)} AS STRING) AS v, COUNT(*) AS n FROM {t} GROUP BY {_q(col)} "
                     "ORDER BY n DESC LIMIT 6"
@@ -64,9 +71,9 @@ def observations(g: Gaia, project: Project) -> list[dict[str, Any]]:
                             "asset_id": aid,
                             "column": col,
                             "business_name": names.get(col.lower()),
-                            "kind": "flag",
+                            "kind": "status" if status else "flag",
                             "rows_total": total,
-                            "values": [{"value": v["v"], "rows": int(v["n"])} for v in vals],
+                            "values": [{"value": x["v"], "rows": int(x["n"])} for x in vals],
                         }
                     )
                 continue
@@ -131,6 +138,66 @@ def measure(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> tuple[
     return qualified, total, total - int(row["kept"] or 0)
 
 
+ASKS_NO_DELETED = re.compile(
+    r"\b(?:no|not|without|leave out|leaving out|exclud\w+|except|never|skip\w*)\b[^.;]*\b(?:deleted|removed|purged)\b|"
+    r"\b(?:active|current|live) \w+ only\b|\bonly (?:active|current|live)\b",
+    re.I,
+)  # the purpose says that deleted rows don't belong in the table
+DELETED = re.compile(r"(^|[^A-Z])(IS_?)?(DEL(ETED?)?|PURGED?|REMOVED|VOID(ED)?)([^A-Z]|$)", re.I)
+
+
+def beyond(g: Gaia, project: Project, asset_id: str, one: str, others: list[str]) -> int:
+    """How many rows ``one`` leaves out that none of ``others`` does (conditions over the source's alias)."""
+    q, t, alias = applied(g, project, asset_id, one)
+    kept = [f"COALESCE(({applied(g, project, asset_id, o)[0]}), FALSE)" for o in others]
+    where = " AND ".join([f"NOT COALESCE(({q}), FALSE)", *kept])
+    return int(g.engine.sql(f"SELECT COUNT(*) AS n FROM {t} AS {alias} WHERE {where}")[0]["n"] or 0)
+
+
+def drop_twins(g: Gaia, project: Project) -> int:
+    """Take back a waiting draft that leaves out only rows another filter leaves out already: a person was asked about
+    the same 25 rows twice. An approved filter stands before a waiting one, then the one that leaves out most."""
+    rows = [
+        r
+        for r in current(g, project)
+        if r.get("branch_id") == (project.item_prefix if project.branch else None)
+    ]
+    n = 0
+    for asset in {str(r["asset_id"]) for r in rows}:
+        stands: list[str] = []
+        mine = [r for r in rows if r["asset_id"] == asset]
+        for r in sorted(
+            mine,
+            key=lambda r: (
+                r["status"] not in APPROVED,
+                not str(r.get("proposed_by") or "").startswith("user:"),
+                -int(r.get("rows_removed") or 0),
+                -float(r.get("confidence") or 0),
+            ),
+        ):
+            sql = str(r["filter_sql"])
+            drafted = r["status"] in items.WAITING and str(r.get("proposed_by") or "").startswith("ai:")
+            try:
+                twin = bool(stands) and drafted and beyond(g, project, asset, sql, stands) == 0
+            except Exception:  # one that doesn't run any more says so on its own card
+                continue
+            if not twin:
+                stands.append(sql)
+                continue
+            items.set_status(
+                g.store,
+                "map_filter",
+                r,
+                Status.SUPERSEDED,
+                actor="rule:row-filters",
+                actor_type=ActorType.SERVICE,
+                extra={"review_note": "Another filter leaves out the same rows already."},
+                check=False,
+            )
+            n += 1
+    return n
+
+
 def _only_test_rows(
     g: Gaia, project: Project, obs: list[dict[str, Any]], asset_id: str, filter_sql: str
 ) -> str:
@@ -164,16 +231,17 @@ def current(g: Gaia, project: Project, *, approved_only: bool = False) -> list[d
 
 @ai_lineage.scoped
 def propose_filters(
-    g: Gaia, gateway: Gateway, project: Project, owner: str, stats: Any, run_id: str | None = None
+    g: Gaia, gateway: Gateway, project: Project, owner: str, stats: Any, driving: str | None = None
 ) -> list[dict[str, Any]]:
-    obs = observations(g, project)
+    obs = observations(g, project, project.model.purpose or "")
     if not obs:
-        return []
+        return _deleted_too(g, gateway, project, driving or project.sources[0], [], stats)
     ctx = {
         "target": {
             "name": project.entity,
             "description": project.model.description,
             "grain": project.model.grain,
+            "purpose": project.model.purpose,
         },
         "sources": project.sources,
         "observations": obs,
@@ -270,7 +338,36 @@ def propose_filters(
                 action="propose:filter",
             )
         out.append(row)
+    out += _deleted_too(g, gateway, project, driving or project.sources[0], out, stats)
+    if drop_twins(g, project):
+        live = {str(r["filter_id"]) for r in current(g, project)}
+        out = [r for r in out if str(r["filter_id"]) in live]
     return out
+
+
+def _deleted_too(
+    g: Gaia, gateway: Gateway, project: Project, driving: str, found: list[dict[str, Any]], stats: Any
+) -> list[dict[str, Any]]:
+    """The purpose says no deleted rows, and no draft leaves them out: Gaia writes that filter from the words, for the
+    main table. Its codes may hold it ("X: purged") where no column is named after it."""
+    said = ASKS_NO_DELETED.search(" ".join([project.model.purpose or "", project.model.description or ""]))
+    every = [*found, *current(g, project)]
+    if said is None or any(
+        DELETED.search(str(f.get("filter_sql") or ""))
+        or re.search(r"delet|purg|remov", str(f.get("description")), re.I)
+        for f in every
+    ):
+        return []
+    try:
+        row = filter_from_words(
+            g, gateway, project, driving, "Leave out deleted rows", f"ai:{g.llm_backend.name}"
+        )
+    except (ValueError, KeyError, AIFailed) as e:  # nothing in the data says which rows are deleted
+        log.info("no filter for deleted rows: %s", scrub_error(e, 200))
+        return []
+    finally:
+        stats.llm_calls += 1
+    return [row]
 
 
 def add_filter(
@@ -330,7 +427,13 @@ def add_filter(
         "publish_error": None,
     }
     items.add_version(
-        g.store, "map_filter", None, row, actor=actor, actor_type=ActorType.USER, action="add:filter"
+        g.store,
+        "map_filter",
+        None,
+        row,
+        actor=actor,
+        actor_type=ActorType.AI if actor.startswith("ai:") else ActorType.USER,
+        action="add:filter",
     )
     return row
 

@@ -12,7 +12,7 @@ from gaia.domain.assets import AssetRef
 from gaia.domain.nested import Path, fields, item_type, leaves, parts_of, written
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project
-from gaia.services.mapping.sqlbuild import ExprError
+from gaia.services.mapping.sqlbuild import FOUND, ExprError, count_alias
 from gaia.services.profiling import _q
 
 
@@ -87,6 +87,8 @@ def source_columns(g: Gaia, project: Project) -> dict[str, set[str]]:
         alias: {c.name for c in g.collector.describe(AssetRef.parse(asset)).columns}
         for asset, alias in project.aliases().items()
     }
+    for alias in project.aliases().values():
+        out.setdefault(count_alias(alias), {FOUND})
     if rows := list_rows(g, project):
         out[project.aliases()[rows.asset_id]] |= {rows.item, rows.position}
     return out

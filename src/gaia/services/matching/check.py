@@ -243,6 +243,29 @@ def _incomparable(
     return out
 
 
+def _own_numbers(
+    plan: MatchPlan,
+    facts: Mapping[tuple[int, int], Mapping[str, Any]],
+    apart: Collection[tuple[int, int, int]],
+    rules: Sequence[Mapping[str, Any]],
+) -> list[list[str]]:
+    """[field, table, table] where a number that differs says nothing about two records, because each system gives
+    out its own: hardly any value is in both, or both just count and no rule that holds joins on it."""
+    holds = {
+        p.field for r, c in zip(plan.rules, rules, strict=True) if c.get("outcome") == "same" and c.get("sure") for p in r.parts
+    }  # fmt: skip
+    out = []
+    for j, f in enumerate(plan.fields):
+        have = sorted(s for x, s in facts if x == j) if f.kind == "id" else []
+        for a, b in ((a, b) for a in have for b in have if a < b):
+            counts = f.name not in holds and all(
+                running(facts[j, x]) and float(facts[j, x].get("lettered") or 0) < 0.1 for x in (a, b)
+            )
+            if counts or (j, a, b) in apart:
+                out.append([f.name, plan.sources[a].asset, plan.sources[b].asset])
+    return out
+
+
 def _numbers_only(plan: MatchPlan, tell: Collection[int]) -> dict[int, tuple[list[int], list[int], int]]:
     """The rules that join on nothing but a number or code: rule -> (its other fields, those that say who it is, how
     many must differ to doubt it). An ID of another field isn't one of them: each system may have its own. A code two
@@ -301,7 +324,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
         i for i, r in enumerate(plan.rules) if r.outcome == "same" and pairs_of[i] and telling(plan, r, facts)
     }
     only = {i: x for i, x in _numbers_only(plan, tell).items() if pairs_of[i]}
-    apart = _incomparable(plan, facts, g.engine.sql(m.overlaps())) if tell or only else set()
+    apart = _incomparable(plan, facts, g.engine.sql(m.overlaps())) if facts else set()
     against = g.engine.sql(m.contradicted(only, apart, MAX_CONTRADICTED + 1)) if only else []
     if len(against) > MAX_CONTRADICTED:
         problems.append(
@@ -386,6 +409,7 @@ def _count(g: Gaia, plan: MatchPlan, m: Matcher, checks: dict[str, Any], keep: i
                 )
         rules.append(row)
     checks["rules"], checks["warnings"] = rules, warnings
+    checks["own"] = _own_numbers(plan, facts, apart, rules)
     if (m.same or m.apart) and (n := int(g.engine.sql(m.lost())[0]["n"] or 0)):
         notes.append(
             f"{n:,} answer{'' if n == 1 else 's'} people gave no longer count, because a record isn't in its table "

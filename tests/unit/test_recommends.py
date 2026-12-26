@@ -47,14 +47,15 @@ def _link(store: Any, col: str) -> None:
     }])  # fmt: skip
 
 
-def test_a_question_the_link_answers_is_taken_back_and_the_draft_still_waits(store: Any) -> None:
+def test_a_question_the_link_answers_stays_open_with_the_answer_beside_it(store: Any) -> None:
     ask = "What business entity does load_id reference – a load, batch, or something else?"
     _draft(store, "load_id", "Load ID", ask)
     assert settle_questions(store) == 0  # no link yet, so it stays a question
     _link(store, "load_id")
     assert settle_questions(store) == 1
     row = _now(store, "load_id")
-    assert not row["question_for_owner"] and row["status"] == "proposed" and row["assigned_to"] is None
+    assert row["question_for_owner"] == ask and row["status"] == "needs_owner"
+    assert row["assigned_to"] == "steward@x"
     assert "Every value in load_id is in sales.loads.load_id" in row["evidence_json"]
     assert settle_questions(store) == 0
 
@@ -75,13 +76,42 @@ def test_other_questions_stay_open(store: Any, more: dict[str, Any]) -> None:
     assert settle_questions(store) == 0 and _now(store, "load_id")["question_for_owner"]
 
 
-def test_a_name_gaia_can_read_by_now_isnt_asked_about(store: Any) -> None:
-    for col in ("average_mpg", "mdeoff"):
-        ask = q.UNCLEAR_QUESTION.format(column=col)
-        _draft(store, col, "Average MPG", ask, evidence_json=json.dumps(["seen", q.UNCLEAR_NOTE]))
+def test_a_name_gaia_can_read_by_now_is_still_asked_about(store: Any) -> None:
+    ask = q.UNCLEAR_QUESTION.format(column="average_mpg")
+    _draft(store, "average_mpg", "Average MPG", ask, evidence_json=json.dumps(["seen", q.UNCLEAR_NOTE]))
+    assert settle_questions(store) == 0
+    assert _now(store, "average_mpg")["question_for_owner"] == ask
+
+
+def _next(store: Any, col: str, **more: Any) -> None:
+    row = _now(store, col)
+    items.add_version(
+        store, "column_meaning", row, {**row, **more}, actor="gaia", actor_type="service", action="propose"
+    )
+
+
+def test_a_question_a_job_took_back_is_asked_again(store: Any) -> None:
+    ask = q.UNCLEAR_QUESTION.format(column="cdl_class")
+    lines = json.dumps(["seen", q.UNCLEAR_NOTE])
+    gone = {
+        "question_for_owner": None,
+        "evidence_json": '["seen"]',
+        "status": "proposed",
+        "assigned_to": None,
+    }
+    for col in ("cdl_class", "answered", "redrafted"):
+        _draft(store, col, "CDL Class", ask, evidence_json=lines)
+    _next(store, "cdl_class", **gone)
+    said = q.ANSWERS[q.BLANK][q.NO_VALUE].format(who="ana@x", values="NA")
+    _next(store, "answered", **{**gone, "evidence_json": json.dumps(["seen", said])})
+    _next(store, "redrafted", **{**gone, "proposed_at": items.now()})
     assert settle_questions(store) == 1
-    assert json.loads(_now(store, "average_mpg")["evidence_json"]) == ["seen"]
-    assert _now(store, "mdeoff")["question_for_owner"]
+    row = _now(store, "cdl_class")
+    assert (row["question_for_owner"], row["status"], row["assigned_to"]) == (ask, "needs_owner", "steward@x")
+    assert q.UNCLEAR_NOTE in row["evidence_json"]
+    assert settle_questions(store) == 0
+    assert not _now(store, "answered")["question_for_owner"]
+    assert not _now(store, "redrafted")["question_for_owner"]
 
 
 def test_values_made_of_words_say_what_they_mean(store: Any) -> None:
@@ -104,6 +134,7 @@ def test_values_made_of_words_say_what_they_mean(store: Any) -> None:
         ],
     )
     assert settle_questions(store) == 1 and q.VALUES_SAY in _now(store, "status")["evidence_json"]
+    assert _now(store, "status")["question_for_owner"] == ask and settle_questions(store) == 0
     assert not q.asks_what_values_mean("What does charges represent – an amount in dollars or a code?")
 
 
@@ -173,6 +204,39 @@ def test_what_gaia_recommends_about_a_rule(unclear, rule, kind, off, answer, why
 
 
 def test_the_best_guess_for_a_pair_keeps_them_separate_when_in_doubt() -> None:
-    guess = {x: lean(x) for x in (("same", "missing"), ("same", "different"), ("same", "near", "different"))}
-    assert [g and g[0] for g in guess.values()] == ["same", "different", "same"]
-    assert lean(["missing"]) is None
+    number, name, mail = ("customer_no", "id"), ("customer_name", "name"), ("email", "email")
+    region, status = ("region", "text"), ("status", "text")
+
+    def guess(*seen: Any) -> tuple[str, str]:
+        got = lean([(*f, v) for f, v in seen])
+        assert got is not None
+        return got
+
+    # what identifies someone decides, however many of the others agree
+    assert guess((number, "different"), (name, "same"), (region, "same"), (status, "same")) == (
+        "different",
+        "the customer no is different",
+    )
+    assert guess((number, "same"), (name, "different"), (region, "same"), (status, "same"))[0] == "different"
+    assert guess((region, "same"), (status, "same"))[0] == "different"
+    assert guess((name, "same"), (region, "different"), (status, "different"))[0] == "different"
+    assert guess((name, "similar"), (mail, "missing"))[0] == "same"
+    assert guess((number, "same"), (name, "same"), (mail, "different"))[0] == "same"
+    assert guess((number, "same"), (region, "different"), (status, "different"))[0] == "same"
+    assert lean([("customer_no", "id", "missing")]) is None
+
+
+def test_a_number_each_system_gives_out_itself_says_nothing_about_a_pair() -> None:
+    from gaia.services.matching.check import _own_numbers
+    from gaia.services.matching.show import own_number
+
+    p = _plan()
+    counts = {(0, i): {"ints": 50, "vals": 50, "lo": 1, "hi": 50, "lettered": 0.0} for i in range(3)}
+    asked = [{"rule": "part_no", "outcome": "ask"}]
+    assert ["part_no", "a", "b"] in _own_numbers(p, counts, set(), asked)
+    codes = {k: {**v, "ints": 0} for k, v in counts.items()}
+    assert _own_numbers(p, codes, set(), asked) == []
+    assert _own_numbers(p, codes, {(0, 0, 1), (0, 1, 0)}, asked) == [["part_no", "a", "b"]]
+    checks = {"own": [["part_no", "a", "b"]]}
+    assert own_number(p, "part_no", ["b", "a"], checks) and not own_number(p, "part_no", ["a", "c"], checks)
+    assert own_number(p, "part_no", ["a", "a"], {})  # two rows of one list have two numbers there

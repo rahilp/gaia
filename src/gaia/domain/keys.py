@@ -10,6 +10,19 @@ from typing import Any
 KEY_NAME = re.compile(r"(^|_)(ID|NO|NUM|NBR|KEY|CODE|CD)$", re.I)
 GROUPING_NAME = re.compile(r"(COMPANY|CO|ORG|TENANT|REGION|COUNTRY|SITE|BRANCH)_?(CODE|CD|ID|NO)$", re.I)
 
+# In the rationale of the card about a table's rows, when Gaia recommends adding a column to the target's key
+PART_MISSING = "doesn't identify one row by itself"
+PARTS_MISSING = "don't identify one row by themselves"
+
+
+def missing_part(row: Any) -> str:
+    """What a card about the rows recommends adding to the key ("COMPANY_CODE"), or ""."""
+    why = str(row.get("rationale") or "")
+    if PART_MISSING not in why and PARTS_MISSING not in why:
+        return ""
+    m = re.search(r"recommends adding (.+?) to what identifies a row", why)
+    return m[1] if m else ""
+
 
 def _snake(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|\s+|(?<=[A-Z])(?=[A-Z][a-z])", "_", str(name or "").strip())

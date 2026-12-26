@@ -189,6 +189,8 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
     if own and alone:  # the question itself comes first, then what Gaia recommends and what it has to go on
         guess = f'<b>{e(own)}</b><span class="txt">Gaia recommends: <b>{e(str(r.get("business_name") or "no name"))}</b></span>'
     if f.cause == q.UNCLEAR:
+        if r.get("confidence") is not None and not _held(f, r):
+            guess += f'<span class="txt">Gaia is {e(ui._conf_word(r["confidence"])[0])}</span>'
         guess += f'<span class="txt">{e(str(r.get("description") or ""))}</span>'
         if r.get("unit"):
             guess += f'<span class="txt">Unit: {e(str(r["unit"]))}</span>'
@@ -206,12 +208,17 @@ def _cells(m: AppModel, f: q.Family, r: Any, seen: str, whole: q.Family) -> str:
                 guess += f'<span class="txt"><i>{e(line)}.</i></span>'
         if lacks := _lacks(r, seen):
             open_ = codes_unsaid(seen, str(r.get("description") or ""))
+            # a row that asks something else first has other buttons, and Answer comes after that
             maybe = "; ".join(f"{c} = {w}" for c, w in q.code_guesses(r).items() if c in open_)
+            press = ""
+            if f.cause == q.UNCLEAR and not _held(f, r):
+                press = (
+                    f' Choose <b class="in">Answer</b> to {"correct and approve" if maybe else "write"} it.'
+                )
             guess += (
-                f'<span class="txt">From the letters alone, Gaia would say {e(maybe)}. Choose '
-                '<b class="in">Answer</b> to correct and approve it.</span>'
+                f'<span class="txt">From the letters alone, Gaia would say {e(maybe)}.{press}</span>'
                 if maybe
-                else f'<span class="txt">This guess {e(lacks)}. Choose <b class="in">Answer</b> to write it.</span>'
+                else f'<span class="txt">This guess {e(lacks)}.{press}</span>'
             )
         if own and not alone:
             guess += f'<span class="txt"><i>Gaia also asks: {e(own)}</i></span>'
@@ -381,7 +388,7 @@ def _singles(m: AppModel, rows: Sequence[Any], key: str, first: bool) -> None:
     with fold:
         st.markdown(
             '<div class="gaia-meta">Compare each guess with the values next to it. Approve it if it is right. '
-            "Choose <b>Answer</b> or <b>Edit</b> to write what the column really holds. "
+            "If it isn’t, press the button next to it to write what the column really holds. "
             "<b>Reject</b> leaves the column without a meaning.</div>",
             unsafe_allow_html=True,
         )
@@ -488,6 +495,12 @@ def _line(m: AppModel, f: q.Family, r: Any, seen: str, key: str, k: str) -> None
                 _said(key, f"Sent to {who}: {name}. It waits for them now.", [], False)
 
 
+def _not_said(means: Sequence[tuple[str, str]], description: str) -> list[str]:
+    """The codes left blank that the description doesn't explain either."""
+    said = {w.strip("'\"“”‘’") for w in re.split(r"[\s,;:=()/.]+", description)}
+    return [c for c, word in means if not word and c not in said]
+
+
 def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Sequence[str] = ()) -> None:
     v = r["version"]
     old = {x: str(r.get(x) or "") for x in ("business_name", "description", "unit")}
@@ -551,6 +564,18 @@ def _edit(m: AppModel, r: Any, name: str, key: str, rk: str, act: Any, codes: Se
                 say="Give it a name and say what it holds.",
             )
             st.button("Cancel", key=f"{rk}_cancel", type="tertiary", on_click=close)
+        if (
+            save
+            and (blank := _not_said(means, new["description"]))
+            and typed.get("_blank") != "|".join(blank)
+        ):
+            typed["_blank"] = "|".join(blank)
+            st.warning(
+                f"You left out what {_and(blank)} {'means' if len(blank) == 1 else 'mean'}. Write it above, or press "
+                "Save and approve again to go on without it.",
+                icon=":material/edit:",
+            )
+            save = False
         if save:
             edits: dict[str, Any] = {x: y or None for x, y in new.items() if y != old[x].strip()}
             if not m.values_in(r) and not shares_a_word(old["business_name"], new["business_name"]):
@@ -766,7 +791,7 @@ def panel(
         ):
             n = asked.count
             lead = (
-                f"Gaia has {n:,} question{'' if n == 1 else 's'} for you"
+                f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
                 else "Every question about your columns is answered"
                 if done == total

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from gaia.domain.assets import AssetRef
-from gaia.domain.enums import ActorType, Status
+from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.mapping import TargetModel, load_target_model
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -205,7 +205,45 @@ def create_project(
         after={**after, "version": version},
         lineage=lineage,
     )
-    return Project(pid, name, model, resolved, str(row["created_by"]))
+    project = Project(pid, name, model, resolved, str(row["created_by"]))
+    if prev:
+        drop_left_columns(g, project, actor)
+        was = {
+            str(c["target_column"]).lower() for c in (before or {})["target_columns"] if c["is_business_key"]
+        }
+        if was != {c.name.lower() for c in model.business_keys}:
+            from gaia.services.mapping.keygap import drop_grouping
+
+            drop_grouping(g, project, actor, "What identifies a row was changed.", decided=True)
+    return project
+
+
+def drop_left_columns(g: Gaia, project: Project, actor: str) -> int:
+    """A column that left the target takes its waiting mapping with it: it is on no page, so nobody could decide it,
+    and the code waited for it. What a person approved stays, for when the column comes back."""
+    if not g.store.table_exists("gaia_mappings"):
+        return 0
+    names = {c.name.lower() for c in project.model.columns}
+    n = 0
+    for r in g.store.select("gaia_mappings", {"project_id": project.project_id, "is_current": True}):
+        if str(r["target_column"]).lower() in names or r["status"] not in (
+            *items.WAITING,
+            Status.PENDING_AI.value,
+            Status.AI_FAILED.value,
+        ):
+            continue
+        items.set_status(
+            g.store,
+            "mapping",
+            r,
+            Status.SUPERSEDED,
+            actor=actor,
+            actor_type=ActorType.SERVICE if actor.startswith("gaia:") else ActorType.USER,
+            extra={"review_note": f"{r['target_column']} is no longer a column of {project.entity}."},
+            check=False,
+        )
+        n += 1
+    return n
 
 
 def baseline_versions(g: Gaia, *, actor: str) -> int:
@@ -270,9 +308,27 @@ def list_projects(g: Gaia) -> list[Project]:
     ]
 
 
+ARCHIVED = "project archived"
+
+
+def _tables(g: Gaia) -> list[tuple[str, str]]:
+    """Every kind of draft that belongs to one mapping project."""
+    kinds = (
+        "mapping",
+        "map_join",
+        "map_branch",
+        "map_filter",
+        "map_aggregation",
+        "map_precedence",
+        "map_artifact",
+    )
+    found = [(k, items.ITEM_TYPES[k].table) for k in kinds]
+    return [(k, t) for k, t in found if g.store.table_exists(t)]
+
+
 def set_project_status(g: Gaia, project_id: str, status: str | None, actor: str) -> int:
-    """Archive (status "archived") or restore (None) a project. Archiving rejects its waiting proposals,
-    which can be reopened; tables Gaia already wrote stay as they are."""
+    """Archive (status "archived") or restore (None) a project. Archiving turns its waiting proposals down, and
+    restoring puts those back to wait; tables Gaia already wrote stay as they are."""
     found = g.store.select("gaia_map_projects", {"project_id": project_id})
     if not found:
         raise KeyError(f"no mapping project {project_id}")
@@ -280,11 +336,7 @@ def set_project_status(g: Gaia, project_id: str, status: str | None, actor: str)
     old = prev.get("status")
     closed = 0
     if status == "archived":
-        for item_type, table in (
-            ("mapping", "gaia_mappings"),
-            ("map_join", "gaia_map_joins"),
-            ("map_artifact", "gaia_map_artifacts"),
-        ):
+        for item_type, table in _tables(g):
             for r in g.store.select(table, {"project_id": project_id, "is_current": True}):
                 if r["status"] in (Status.PROPOSED.value, Status.NEEDS_OWNER.value):
                     items.set_status(
@@ -296,10 +348,23 @@ def set_project_status(g: Gaia, project_id: str, status: str | None, actor: str)
                         extra={
                             "reviewer": actor,
                             "reviewed_at": items.now(),
-                            "review_note": "project archived",
+                            "review_note": ARCHIVED,
                         },
                     )
                     closed += 1
+    elif old == "archived":  # nobody decided these, so their questions are open again
+        for item_type, table in _tables(g):
+            for r in g.store.select(table, {"project_id": project_id, "is_current": True}):
+                if r["status"] == Status.REJECTED.value and r.get("review_note") == ARCHIVED:
+                    items.set_status(
+                        g.store,
+                        item_type,
+                        r,
+                        Status.NEEDS_OWNER if r.get("assigned_role") == Role.OWNER.value else Status.PROPOSED,
+                        actor=actor,
+                        extra={"reviewer": None, "reviewed_at": None, "review_note": None},
+                        check=False,
+                    )
     at = items.now()
     version = int(prev.get("version") or 1) + 1
     action = "archive" if status == "archived" else "restore"

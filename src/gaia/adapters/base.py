@@ -33,6 +33,13 @@ class ById:
     values: Mapping[str, Any]
 
 
+NTH = "_gaia_nth"  # numbers the rows of one group while ``select_window`` picks the newest
+
+
+def without_nth(rows: Sequence[Row]) -> list[Row]:
+    return [{k: v for k, v in r.items() if k != NTH} for r in rows]
+
+
 @runtime_checkable
 class StateStore(Protocol):
     """GAIA's own tables. ``where`` maps column -> value; a list or tuple value means IN."""

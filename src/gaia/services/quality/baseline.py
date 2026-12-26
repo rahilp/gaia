@@ -89,6 +89,18 @@ def _old_data(profile: TableProfile, column: str, hours: float) -> str | None:
     return m.group(0) if (today - newest).days * 24 > OLD * hours else None
 
 
+def whole_of(p: ColumnProfile) -> int | None:
+    """What stands for the whole in a column of shares: 1 or 100, by the values that are there. One table can hold
+    0.93 and another 93 under the same name. None when the values fit neither."""
+    try:
+        lo, hi = float(str(p.min_value)), float(str(p.max_value))
+    except ValueError:  # hidden, or no number
+        return None
+    if lo < 0 or hi <= 0 or p.distinct_count < 2:
+        return None
+    return 1 if hi <= 1 else 100 if 10 < hi <= 100 else None
+
+
 def baseline_rules(
     schema: TableSchema,
     profile: TableProfile | None,
@@ -187,6 +199,21 @@ def baseline_rules(
             and p.quantiles.get("p999") is not None
         ):
             lo, hi = p.quantiles["p001"], p.quantiles["p999"]
+            if st == "percentage" and (whole := whole_of(p)):
+                out.append(
+                    Draft(
+                        _mk(
+                            "range",
+                            col.name,
+                            {"min": 0, "max": whole},
+                            "warn",
+                            f"{name} is between 0 and {whole}.",
+                            f"Every value today is between 0 and {whole}, so here {whole} stands for the whole.",
+                        ),
+                        [f"profile: p0.1 {lo}, p99.9 {hi}", mean_ev],
+                    )
+                )
+                continue
             margin = max((hi - lo) * 0.1, abs(hi) * 0.05, 1.0)
             lo_b = round(lo - margin, 2) if lo < 0 else max(0.0, round(lo - margin, 2))
             out.append(

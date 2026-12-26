@@ -141,8 +141,7 @@ def test_signin_denied_once_per_session(g) -> None:
 def test_kpi_probe_writes_no_denial(g, monkeypatch) -> None:
     from gaia.services.semantics import decide
 
-    monkeypatch.setattr(decide, "check_measure", lambda _g, _a, sql: sql)
-    monkeypatch.setattr(decide, "not_a_number", lambda _g, _a, _sql: "")
+    monkeypatch.setattr(decide, "checked_formula", lambda _g, _a, sql: sql)
     monkeypatch.setattr(decide, "clean_dimensions", lambda _g, _a, _d: [])
     g.store.insert("gaia_assets", [{"asset_id": MSTR, "in_scope": True}])
     rv = ReviewService(g.store)

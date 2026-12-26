@@ -333,7 +333,11 @@ def test_it_is_created_after_approval_by_a_second_engineer_once_the_connection_i
     assert not g.pipeline_ops.made
     m = AppModel(g, ANA)
     (r,) = m.systems()
-    assert r["state"][0] == "Ready to create" and "no connection claims_db that Gaia can use" in r["problem"]
+    assert (
+        r["state"][0] == "Couldn't be created"
+        and r["can_create"]
+        and "no connection claims_db that Gaia can use" in r["problem"]
+    )
 
     g.pipeline_ops.connections = {"claims_db": "SQLSERVER"}
     with pytest.raises(ReleaseError, match="is for SQLSERVER, not Oracle"):
@@ -582,6 +586,46 @@ def test_the_form_says_what_it_knows_and_keeps_what_was_typed(g) -> None:
     assert any("List at least one table" in x.value for x in at.error), [x.value for x in at.error]
     assert at.text_input("sf_name").value == "CRM"
     assert not any(b.key == "sys_new" for b in _at(g, VIEWER, "panel").button)
+
+
+def test_the_form_starts_in_the_readers_time_zone_and_a_change_stays_on_its_page(g, monkeypatch) -> None:
+    from zoneinfo import ZoneInfo
+
+    from gaia.ui import job_status
+
+    monkeypatch.setattr(job_status, "zone", lambda: ZoneInfo("America/New_York"))
+    at = _at(g, ANA, "panel")
+    at.button("sys_new").click().run()
+    at.text_input("sf_system").input("Salesforce").run()
+    assert at.selectbox("sf_tz").value == "America/New_York"
+    connect.draft(g, ask(), ANA)
+    at = _at(g, ANA, "item")
+    at.session_state["item_from"] = "Pipelines"
+    at.button("sys_change").click().run()
+    assert at.selectbox("sf_tz").value == "UTC"  # what was approved stays
+    at.text_input("sf_conn").input("claims_two").run()
+    at.button("sf_go").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["item_from"] == "Pipelines"
+    assert "claims_two" in g.store.select("gaia_source_systems", {"is_current": True})[0]["request_json"]
+
+
+def test_a_connection_that_isnt_there_is_said_before_a_job_waits(g, monkeypatch) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(
+        AppModel, "request_pipeline_action", lambda self, pid, kind, params: asked.append(kind) or ""
+    )
+    sid = connect.draft(g, ask(), ANA)["system_id"]
+    ReviewService(g.store).approve("source_system", sid, BEN)
+    g.pipeline_ops.connections = {}
+    at = _at(g, ANA, "panel")
+    at.button(f"sysgo_{sid}").click().run()
+    assert not asked and any("finds no connection" in w.value for w in at.warning)
+    at.button(f"sysany_{sid}").click().run()
+    assert asked == ["connect"]
+    g.pipeline_ops.connections = {"claims_db": "ORACLE"}
+    at.button(f"sysgo_{sid}").click().run()
+    assert asked == ["connect", "connect"] and not at.exception
 
 
 @pytest.mark.parametrize("system", ["Oracle", "Mainframe"])

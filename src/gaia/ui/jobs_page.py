@@ -4,6 +4,7 @@ by itself, how it stands, and what it waits for from a person."""
 from __future__ import annotations
 
 import html
+from dataclasses import replace
 from typing import Any
 
 import streamlit as st
@@ -78,6 +79,9 @@ def _now(m: AppModel) -> None:
             scheduled=bool(r.get("scheduled")),
             run_id=str(r["run_id"]),
         )
+        known = ui._run().get("job_states", {}).get((s.job, ()))
+        if known is not None and known.run_id == s.run_id:  # it also knows whether the run has begun
+            s = replace(s, begun=known.begun, began=known.began)
         about = str(p.get("asset") or "")
         rows.append((s, about, recorded.pop(s.run_id, None)))
     late = datetime.now(UTC) - m.run_timeout()

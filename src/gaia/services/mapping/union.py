@@ -286,13 +286,21 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
     from gaia.services.mapping import refdata
     from gaia.services.mapping.codegen import expand_rules
     from gaia.services.mapping.listrows import source_columns
-    from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path, qualify_expr
+    from gaia.services.mapping.sqlbuild import (
+        ExprError,
+        asset_by_alias,
+        counted_assets,
+        from_clause,
+        join_path,
+        qualify_expr,
+        with_counts,
+    )
 
     parts = []
     k = project.model.business_keys[0].name
     for sub in branches:
-        aliases = sub.aliases()
-        alias_asset = {v: a for a, v in aliases.items()}
+        alias_asset = asset_by_alias(sub)
+        counted: set[str] = set()
         by_alias = source_columns(g, sub)
         maps = {
             str(m["target_column"]).lower(): m
@@ -313,6 +321,7 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
                     x = refdata.expand(g.store, x, live=statuses == LIVE, system=sub.branch)
                     q, al = qualify_expr(x, by_alias)
                     expr, used = f"CAST({q} AS STRING)", used | {alias_asset[a] for a in al}
+                    counted |= counted_assets(sub, al)
                 except (ExprError, business_rules.RuleNotUsable, refdata.RefNotUsable):
                     pass
             sel.append(f"{expr} AS {_q(c.name)}")
@@ -320,7 +329,7 @@ def _union_sql(g: Gaia, project: Project, branches: list[Project], statuses: set
         driving = str(drv["driving_asset"]) if drv else sub.sources[0]
         joins = [j for j in current_joins(g, sub) if j["status"] in statuses and not j.get("fan_out")]
         try:
-            path = join_path(joins, driving, used - {driving})
+            path = with_counts(join_path(joins, driving, used - {driving}), counted)
             frm = from_clause(g, sub, driving, path)
         except (ExprError, StopIteration):
             return None

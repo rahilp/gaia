@@ -60,6 +60,8 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         if any(r["kind"] == "connect" for r in pending(g, pid)):
             raise ValueError("Somebody already asked for this. It starts in a minute.")
     if kind == "promote":
+        if (items.get_current(g.store, "pipeline", pid) or {}).get("status") == "retired":
+            raise ReleaseError("This pipeline was retired. Reopen it before you release it.")
         art = _approved(g, pid)
         dev = deployed(g, pid).get("dev")
         if dev is None or dev.code_hash != art["code_hash"]:
@@ -76,8 +78,10 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
             raise ReleaseError("Gaia hasn't deployed this pipeline to production, so it can't start it.")
         if any(r["kind"] == "run" for r in pending(g, pid)):
             raise ValueError("Somebody already asked for a run. It starts in a minute.")
-    if kind == "full_refresh" and not params.get("datasets"):
-        raise ValueError("Pick at least one table to refresh.")
+    if kind == "full_refresh":
+        if not params.get("datasets"):
+            raise ValueError("Pick at least one table to refresh.")
+        _approved(g, pid)  # refused here, not later in the job
     if kind in ("restore", "keep") and not p_drift(params):
         raise ValueError("Which change? (drift_id is missing)")
     if kind == "restore" and g.cfg.pipelines.deploy_mode() == "git" and str(params.get("env")) == "prod":
@@ -91,7 +95,7 @@ def undecided(g: Gaia, pid: str) -> str:
     row = next(iter(g.store.select("gaia_pipelines", here)), {})
     left = [
         *([f"{n} check{'' if n == 1 else 's'}"] if n else []),
-        *(["the schedule"] if row.get("status") in items.WAITING else []),
+        *(["the schedule"] if row.get("status") in (*items.WAITING, "rejected") else []),
     ]
     return " and ".join(left)
 

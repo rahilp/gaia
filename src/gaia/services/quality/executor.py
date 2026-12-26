@@ -16,11 +16,13 @@ from typing import Any
 
 from gaia.domain.assets import AssetRef, TableSchema
 from gaia.domain.contracts import RuleSpec
+from gaia.domain.rule_words import share
 from gaia.domain.scrub import scrub_error
+from gaia.domain.sensitivity import NOT_SENSITIVE, Verdict
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.masking import Sensitivity, mask_rows
-from gaia.services.profiling import _q
+from gaia.services.profiling import _q, profile_from_rows
 from gaia.services.quality.compiler import Compiled, RuleCompileError, compile_rule
 
 log = logging.getLogger(__name__)
@@ -59,7 +61,7 @@ class RuleResult:
                 if self.metric_value is not None
                 else "no data"
             )
-        return f"fails {self.fail_rate:.1%} of rows ({self.rows_failed:,} of {self.rows_checked:,})"
+        return f"fails {share(self.rows_failed, self.rows_checked)} of rows ({self.rows_failed:,} of {self.rows_checked:,})"
 
 
 @dataclass
@@ -86,10 +88,16 @@ def _tolerance(spec: RuleSpec) -> float:
     return float(t) if isinstance(t, int | float) else 0.0
 
 
+HOW_MANY = "n"  # beside a repeated value: how many rows have it. A count, not a column of the table
+BESIDE = 3  # columns that lead to a row, when its key can't
+
+
 def _mask_samples(g: Gaia, schema: TableSchema, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Failing-row samples as stored (D-119): one sensitivity check (tags, approved meanings, names, stored
     profile flags); a column the schema doesn't have is treated as sensitive."""
-    return mask_rows(rows, Sensitivity(g).for_schema(schema), g.cfg.privacy)
+    verdicts = Sensitivity(g).for_schema(schema)
+    verdicts.setdefault(HOW_MANY, NOT_SENSITIVE)
+    return mask_rows(rows, verdicts, g.cfg.privacy)
 
 
 def _key_columns(g: Gaia, schema: TableSchema, asset: AssetRef) -> list[str]:
@@ -104,6 +112,40 @@ def _key_columns(g: Gaia, schema: TableSchema, asset: AssetRef) -> list[str]:
         if cols and k.get("status") not in ("rejected", "retired") and all(c in has for c in cols):
             return [has[c] for c in cols]
     return []
+
+
+def rows_changed(
+    g: Gaia, schema: TableSchema, asset: AssetRef, inner: str, column: str, expr: str
+) -> list[dict[str, Any]]:
+    """Some of the rows a correction changes: what leads to each row, the value as it was loaded (under the
+    column's own name) and ``Becomes``. Hidden values are hidden here already."""
+    q = _q(column)
+    beside = "".join(f"{_q(x)}, " for x in _beside(g, schema, asset, {column.lower()}))
+    rows = g.engine.sql(
+        f"SELECT {beside}{q}, {expr} AS `Becomes` FROM {inner} "
+        f"WHERE NOT (CAST({q} AS STRING) <=> CAST({expr} AS STRING)) LIMIT {g.cfg.quality.sample_rows}"
+    )
+    verdicts = Sensitivity(g).for_schema(schema)
+    verdicts["becomes"] = verdicts.get(column.lower(), Verdict(True, ("unknown",)))
+    return mask_rows([dict(r) for r in rows], verdicts, g.cfg.privacy)
+
+
+def _beside(g: Gaia, schema: TableSchema, asset: AssetRef, own: set[str]) -> list[str]:
+    """The columns shown beside the ones a rule is about (``own``), so a person finds the row: the table's key, and
+    where that is unknown or its values are hidden, the visible columns that differ most from row to row."""
+    key = [k for k in _key_columns(g, schema, asset) if k.lower() not in own]
+    hidden = {
+        c for c, v in Sensitivity(g).for_schema(schema).items() if v.sensitive and g.cfg.privacy.mask_pii
+    }
+    if any(k.lower() not in hidden for k in key):
+        return key
+    kept = g.store.table_exists("gaia_profiles")
+    rows = g.store.select("gaia_profiles", {"asset_id": asset.asset_id}) if kept else []
+    known = profile_from_rows(asset, rows)
+    differ = {c.column_name.lower(): c.distinct_count for c in known.columns} if known else {}
+    rest = [c.name for c in schema.columns if c.name.lower() not in own | {k.lower() for k in key}]
+    seen = sorted((c for c in rest if c.lower() not in hidden), key=lambda c: -differ.get(c.lower(), 0))
+    return [*key, *(seen[:BESIDE] or ([] if key else rest[:BESIDE]))]
 
 
 def evaluate_asset(
@@ -121,7 +163,6 @@ def evaluate_asset(
     schema = schema or g.collector.describe(asset)
     table = table or engine.table_name(asset)
     queries = 0
-    key_columns: list[str] | None = None  # read once, when the first failing rows are shown
     results: dict[str, RuleResult] = {}
     compiled: list[tuple[RuleToRun, Compiled]] = []
     for r in rules:
@@ -228,24 +269,14 @@ def evaluate_asset(
             sql = None
             limit = g.cfg.quality.sample_rows
             if c.kind == "row":
-                if key_columns is None:
-                    key_columns = _key_columns(g, schema, asset)
                 names = {x.lower(): x for x in c.columns if x}
-                shown = [k for k in key_columns if k.lower() not in names] + list(names.values())
-                if len(shown) == len(names):  # nothing here tells one row from another: add the first columns
-                    rest = [x.name for x in schema.columns if x.name.lower() not in names]
-                    shown = [*list(names.values()), *rest[:4]]
+                shown = [*(_beside(g, schema, asset, set(names)) if names else []), *names.values()]
                 cols = ", ".join(_q(x) for x in shown) if names else ""
                 sql = f"SELECT {cols or '*'} FROM {table} WHERE {c.fail_expr} LIMIT {limit}"
             elif c.sample_sql:
                 sql = c.sample_sql.format(limit=limit)
                 if r.spec.type == "referential":  # one value alone doesn't lead anyone to the row
-                    if key_columns is None:
-                        key_columns = _key_columns(g, schema, asset)
-                    has = str(r.spec.column or "").lower()
-                    more = [k for k in key_columns if k.lower() != has] or [
-                        x.name for x in schema.columns if x.name.lower() != has
-                    ][:4]
+                    more = _beside(g, schema, asset, {str(r.spec.column or "").lower()})
                     sql = sql.replace("SELECT t.", f"SELECT {''.join(f't.{_q(x)}, ' for x in more)}t.", 1)
             if sql:
                 try:

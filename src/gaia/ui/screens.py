@@ -23,7 +23,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from gaia.domain import audit_context, rule_words
+from gaia.domain import audit_context, own_words, rule_words
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.evidence import canonical_time
@@ -31,15 +31,24 @@ from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.pipelines import Action
 from gaia.domain.review import Actor
+from gaia.domain.rule_words import share
 from gaia.domain.scrub import no_access, plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.regroup import NotGrouped
-from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
-from gaia.services.semantics.brief import without_ids
+from gaia.services.review import (
+    PermissionDenied,
+    approvable_together,
+    asks_if_personal,
+    could_not_run,
+    rows_break_it,
+)
+from gaia.services.semantics.brief import version_name, without_ids
+from gaia.services.semantics.today import outside_words
 from gaia.ui import (
+    address,
     asks,
     brand,
     check_words,
@@ -52,7 +61,15 @@ from gaia.ui import (
     shell,
 )
 from gaia.ui.layout import button_row
-from gaia.ui.model import CODEGEN_INPUTS, PUBLISH_JOB, RUNNABLE_JOBS, WAITING, AppModel, question
+from gaia.ui.model import (
+    CODEGEN_INPUTS,
+    PUBLISH_JOB,
+    RUNNABLE_JOBS,
+    WAITING,
+    AppModel,
+    needs_answer,
+    question,
+)
 from gaia.ui.session import (
     SignInExpired,
     behind_apps_proxy,
@@ -302,12 +319,6 @@ def _table(
     return st.dataframe(df, column_config=cfg, **kw)
 
 
-def _breaks_today(evidence: str) -> bool:
-    """Whether a drafted rule's test run found rows. The line says "would fail 0.0% of rows today (0 rows)" too."""
-    hit = re.search(r"would fail [\d.]+% of rows today \(([\d,]+) rows\)", evidence)
-    return bool(hit and int(hit[1].replace(",", "")))
-
-
 def _own_rows(rows: list[dict[str, Any]]) -> None:
     """Rows of the company's own table, under its own column names. ``_table`` is for Gaia's rows: it would hide,
     rename or reword a column of theirs that has the name of one of Gaia's, such as ``status``."""
@@ -499,7 +510,8 @@ def _guard(fn: Any, *args: Any, _said: Callable[[Any], str] | None = None, **kwa
     if note := getattr(getattr(fn, "__self__", None), "after_note", ""):
         st.toast(note, icon=":material/info:", duration="long")
         fn.__self__.after_note = ""
-    st.success(_said(out) if _said else "Done.")
+    if told := _said(out) if _said else "Done.":  # "" when the page says itself how it went
+        st.success(told)
     return True if out is None else out
 
 
@@ -539,6 +551,7 @@ def _open_item(item_type: str, item_id: str, back: tuple[str, str] | None = None
     """``back``: (page, its button's words) for a decision another page needs. That page opens again after it."""
     ss = st.session_state
     ss["item"] = (item_type, item_id)
+    ss.pop("item_undo", None)  # said about another item
     ss["item_back"] = (item_id, *back) if back else None
     # the page it was opened from, to come back to after the decision (D-222)
     ss["item_from"] = next((n for n, p in _pages().items() if p.title == ss.get("_at")), None)
@@ -1006,6 +1019,8 @@ def _need_row(t: dict[str, Any], i: int) -> None:
                 if _try(m.approve_models if yes == "models" else m.acknowledge_sensitive_copies):
                     _reload()
                 return
+            if one := t["ctx"].get("item"):
+                _open_item(*one)
             if t["ctx"].get("mine"):  # opens on just the items the line counted
                 st.session_state["queue_mine"] = True
                 kind = t["ctx"].get("kind")  # and on their own kind, not on the first one there is
@@ -1178,6 +1193,8 @@ ITEM_STATUS = {
     "published": "Published",
     "rejected": "Rejected",
     "drifted": "Changed outside Gaia",
+    "paused": "On hold: Gaia doesn't read this table now",
+    "paused_owner": "On hold: Gaia doesn't read this table now",
     "superseded": "Replaced by a newer version",
     "retired": "Retired",
 }
@@ -1214,6 +1231,18 @@ def _converted(v: dict[str, Any]) -> str:
         return f"❌ {int(lost):,} of the values tried can't be turned into the new column's type"
     sure = " Every value tried fits." if lost == 0 else ""
     return f"✅ It gives {got}, and Gaia converts it to the new column's type.{sure}"
+
+
+def _says_something(v: Any) -> bool:
+    """Whether ``_validation`` has a line to show, so its heading never stands alone."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return True
+    if not isinstance(v, dict):
+        return v is not None
+    return any(k not in SAID_ELSEWHERE and (x or k not in ("joins_used", "blocker")) for k, x in v.items())
 
 
 def _validation(v: Any) -> None:
@@ -1339,7 +1368,7 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     c = button_row(f"mdoc_{pid}")
     _download(
         c,
-        "Mapping document, Excel",
+        "Excel document",
         lambda: m.download_mapping_document(pid, "xlsx"),
         f"{safe}_mapping.xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1348,7 +1377,7 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     )
     _download(
         c,
-        "Mapping document, Markdown",
+        "Markdown document",
         lambda: m.download_mapping_document(pid, "md"),
         f"{safe}_mapping.md",
         "text/markdown",
@@ -1421,6 +1450,8 @@ def review_queue() -> None:
         "To review", "Review the drafts Gaia wrote, and answer its questions about the ones it can't settle."
     )
     goal = _from_goal("Review queue")
+    if (said := address.opened(_URLS["Review queue"], lambda: _queue_address(m))) is not None:
+        _queue_from_address(m, said)
     _keep("queue_role", "queue_conf", "queue_mine", "queue_type")
     who = head.selectbox(
         "Waiting for",
@@ -1431,18 +1462,21 @@ def review_queue() -> None:
     )
     conf = head.selectbox(
         "Gaia's confidence",
-        [0, 50, 70, 80, 90],
-        format_func=lambda v: f"{v}% or more" if v else "Any",
+        HOW_SURE,
+        format_func=_how_sure,
         key="queue_conf",
-        width=140,
+        width=150,
     )
     st.session_state.setdefault("queue_mine", m.decides())
     mine = head.toggle("Assigned to me", key="queue_mine")
-    role, min_conf = who or None, (conf / 100 if conf else None)
+    role = who or None
+    min_conf, below = (conf / 100 if conf > 0 else None), (-conf / 100 if conf < 0 else None)
     only = set(goal.get("assets") or []) or None
-    counts = Counter(
-        r["item_type"] for r in m.queue(mine=mine, role=role, min_confidence=min_conf, assets=only)
-    )
+    fits = m.queue(mine=mine, role=role, min_confidence=min_conf, below=below, assets=only)
+    counts = Counter(r["item_type"] for r in fits)
+    _undo_strip(m, "item")  # what was just decided on an item's own page
+    if who or conf or mine != m.decides():
+        _filters_on(m, len(fits), len(m.queue(assets=only)))
     size = {k: sum(counts.get(t, 0) for t in types) for k, (_, types) in QUEUE_GROUPS.items()}
     order = [k for k in QUEUE_GROUPS if size[k]]
     for k in QUEUE_GROUPS:  # the last one of its kind was just decided, so its own list isn't drawn any more
@@ -1452,12 +1486,15 @@ def review_queue() -> None:
         from gaia.ui import questions
 
         questions.panel(m, [], "queue_done", None)  # how far the questions are, and the answers given (D-217)
-        _nothing_waiting(m, None, mine)
+        if not (who or conf):
+            _nothing_waiting(m, None, mine)
+        address.update()
         return
     want = (goal.get("types") or [None])[0] if goal["_fresh"] else None
     ss = st.session_state
     if want:
         ss["queue_type"] = next((k for k, (_, types) in QUEUE_GROUPS.items() if want in types), None)
+    ss["_queue_first"] = order[0]
     if ss.get("queue_type") not in order:
         ss["queue_type"] = order[0]
     with st.container(key="typerow"):
@@ -1471,16 +1508,18 @@ def review_queue() -> None:
         )
     pick = pick or order[0]
     if pick == "access":
-        access_review(m, "queue_access", mine=mine, role=role, min_confidence=min_conf)
+        address.update()
+        access_review(m, "queue_access", mine=mine, role=role, min_confidence=min_conf, below=below)
         return
     if pick == "matches":  # decided on their own page, which shows what the rules would match
         from gaia.ui import matches
 
+        address.update()
         matches.waiting(
             m,
             [
                 r
-                for r in m.queue(mine=mine, role=role, min_confidence=min_conf)
+                for r in m.queue(mine=mine, role=role, min_confidence=min_conf, below=below)
                 if r["item_type"] == "match_set"
             ],
         )
@@ -1492,8 +1531,85 @@ def review_queue() -> None:
         mine=mine,
         role=role,
         min_confidence=min_conf,
+        below=below,
         only=only,
     )
+    address.update()
+
+
+HOW_SURE = [0, 50, 70, 80, 90, -90, -70]  # below zero: less than that
+
+
+def _how_sure(v: int) -> str:
+    return "Any" if not v else f"{v}% or more" if v > 0 else f"Less than {-v}%"
+
+
+def _queue_lists() -> tuple[str, str, str]:
+    """The filter, the table and the page of the list that is open."""
+    key = f"queue_{st.session_state.get('queue_type') or ''}"
+    return f"{key}_find", f"{key}_table", f"{key}_page"
+
+
+def _queue_address(m: AppModel) -> dict[str, str]:
+    """What the address of To review says: only what differs from how the page opens by itself."""
+    ss = st.session_state
+    find, table, page = _queue_lists()
+    mine = ss.get("queue_mine")
+    out = {
+        "show": str(ss.get("queue_type") or ""),
+        "for": str(ss.get("queue_role") or ""),
+        "sure": str(ss.get("queue_conf") or ""),
+        "mine": "" if mine is None or mine == m.decides() else "yes" if mine else "no",
+        "table": str(ss.get(table) or ""),
+        "find": str(ss.get(find) or "").strip(),
+        "page": str(int(ss.get(page) or 0) + 1),
+    }
+    if out["show"] == ss.get("_queue_first"):
+        out["show"] = ""
+    if out["page"] == "1":
+        out["page"] = ""
+    return {k: v for k, v in out.items() if v}
+
+
+def _queue_from_address(m: AppModel, said: dict[str, str]) -> None:
+    ss = st.session_state
+    if said.get("show") in QUEUE_GROUPS:
+        ss["queue_type"] = said["show"]
+    elif ss.get("_queue_first"):
+        ss["queue_type"] = ss["_queue_first"]
+    ss["queue_role"] = said.get("for") if said.get("for") in WAITING_FOR else ""
+    if ss["queue_role"] == "security" and "governance" not in m.installed():
+        ss["queue_role"] = ""
+    ss["queue_conf"] = next((v for v in HOW_SURE if str(v) == said.get("sure")), 0)
+    ss["queue_mine"] = {"yes": True, "no": False}.get(said.get("mine", ""), m.decides())
+    find, table, page = _queue_lists()
+    ss[find], ss[table] = said.get("find", ""), said.get("table", "")
+    ss[page] = max(0, int(said["page"]) - 1) if said.get("page", "").isdigit() else 0
+
+
+def _filters_on(m: AppModel, fits: int, all_: int) -> None:
+    """Filters hide whole kinds of drafts, so say so, with one way to turn them all off."""
+
+    def clear() -> None:
+        ss = st.session_state
+        ss["queue_role"], ss["queue_conf"], ss["queue_mine"] = "", 0, m.decides()
+        for k in QUEUE_GROUPS:
+            for x in ("find", "table"):
+                if f"queue_{k}_{x}" in ss:
+                    ss[f"queue_{k}_{x}"] = ""
+
+    with st.container(
+        key="notestrip_filters",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(
+            f"{fits:,} of {all_:,} waiting drafts fit your filters. Kinds with none aren’t listed below."
+            if fits
+            else f"None of the {all_:,} waiting drafts fit your filters."
+        )
+        st.button("Clear all filters", key="queue_clear", type="tertiary", on_click=clear)
 
 
 WAITING_FOR = {
@@ -1602,7 +1718,7 @@ CHOICE_WORDS: dict[str, dict[str, str]] = {
         "most_complete": "First system that has a value",
     },
     "action": {
-        "quarantine": "Keep it aside in a quarantine table",
+        "quarantine": "Keep it aside",
         "drop": "Drop it",
         "fail": "Stop the load",
         "warn": "Load it and count it",
@@ -1617,6 +1733,40 @@ FIELD_HELP: dict[str, str] = {
         "the main table."
     ),
 }
+
+
+def _item_fields(m: AppModel, item_type: str, row: dict[str, Any], fields: list[str], key: str) -> Any:
+    """``_field_editor`` for an item. A mapping's source is picked from the project's columns, and the SQL follows it."""
+    if item_type != "mapping" or not {"source_refs_json", "transform_expr"} <= set(fields):
+        return _field_editor(row, fields, key, LONG_TEXT.get(item_type))
+    from gaia.services.mapping.reads import one_source, with_source
+
+    sql = str(row.get("transform_expr") or "")
+    types = m.mapping_columns(row)
+    was = str(one_source(sql) or "").lower()
+    now = next((c for c in types if c.lower() == was), None)
+    picked = st.selectbox(
+        "Source column",
+        list(types),
+        index=list(types).index(now) if now else None,
+        key=f"{key}_source",
+        format_func=lambda c: f"{c} ({types[c]})",
+        placeholder="Pick a column" if not sql else "The SQL below says it. Pick a column to copy it instead",
+        help="The columns of this project's source tables. The SQL changes with it.",
+    )
+    new = with_source(sql, picked) if picked and picked != now else sql
+    typed = st.text_area(
+        "SQL that fills the column",
+        new,
+        key=f"{key}_transform_expr_{picked}",
+        height=80,
+        help="For a plain copy this is only the column. Change it to work the value out in another way.",
+    )
+    rest = [f for f in fields if f not in ("source_refs_json", "transform_expr")]
+    edits = _field_editor(row, rest, key)
+    if edits is None or typed.strip() == sql.strip():
+        return edits
+    return {**edits, "transform_expr": typed.strip()}
 
 
 # Fields edited in a text area for these item types (a paragraph, not a label).
@@ -1870,8 +2020,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
     who = row.get("reviewer") or "someone"
     when = _near(row.get("reviewed_at"))
     st.markdown(f"**{ITEM_STATUS.get(status, status)}** by {who}" + (f", {when}" if when else ""))
-    if row.get("review_note"):
-        st.caption(str(row["review_note"]))
+    if note := str(row.get("review_note") or ""):
+        together = note.lower() in ("bulk approve", "bulk approval")
+        st.caption("Approved together with others Gaia was sure about." if together else note)
     if status in ("approved", "published"):
         if takes_out(item_type, row) and st.button("See the rows it leaves out", key=f"out_{item_id}"):
             leaving.again(m.rows_left_out(item_type, item_id))
@@ -1902,7 +2053,12 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                         else ""
                     )
                 )
-                edits = _field_editor(row, editable, f"chg_{item_id}", LONG_TEXT.get(item_type))
+                edits = _item_fields(m, item_type, row, editable, f"chg_{item_id}")
+                if item_type == "dq_rule" and edits and set(edits) & RULE_ITSELF:
+                    edits = _sentence_for(m, row, edits, f"chg_{item_id}")
+                    if _tried_words(m, item_id, row, edits).get("error"):
+                        edits = None
+                edits = _meaning_too(m, item_type, row, edits, f"chg_{item_id}")
                 note = st.text_input("Why the change", key=f"chg_note_{item_id}")
                 if (
                     need.button("Save change", needs=edits, say="Change something first.", type="primary")
@@ -1937,7 +2093,7 @@ def _retire(m: Any, item_type: str, item_id: str) -> None:
     reason = st.text_input("Why", key=f"ret_{item_id}")
     if need.button("Retire", needs=reason) and _guard(m.retire_item, item_type, item_id, reason) is not None:
         _run().clear()
-        st.rerun()
+        _done("Retired. History keeps every version.")
 
 
 RETIRE_EFFECT = {
@@ -1952,6 +2108,11 @@ RETIRE_EFFECT = {
     "kpi": "Dashboards and Genie can't use this KPI any more. You can reopen it later.",
     "match_set": "If you retire the rules, Gaia stops updating the table. It stays as it is, and your answers are kept.",
     "map_artifact": "Gaia stops managing the code. Tables it already wrote stay as they are.",
+    "pipeline": "Gaia doesn't draft or release this pipeline any more. What already runs in Databricks keeps running "
+    "until someone pauses its job there. You can reopen it later.",
+    "pipeline_artifact": "Gaia can't deploy this code any more. What already runs in Databricks keeps running.",
+    "pipeline_expectation": "Gaia takes the check out and writes the pipeline's code again, for you to approve.",
+    "pipeline_source": "The pipeline's code stays as it is. Gaia no longer shows this source as confirmed.",
 }
 
 
@@ -2049,10 +2210,20 @@ def _provenance(p: dict[str, Any]) -> None:
         st.caption(f"Derived from {p['derived_from']}")
 
 
+def _item_address() -> dict[str, str]:
+    at = st.session_state.get("item")
+    return {"type": str(at[0]), "id": str(at[1])} if at else {}
+
+
 def review_item() -> None:
+    from gaia.ui import address
+
     m = _model()
     ro = m.read_only()
+    if (said := address.opened(_URLS["Review item"], _item_address)) and said.get("type") in ITEM_TYPES:
+        st.session_state["item"] = (said["type"], said.get("id", ""))  # a reload, a bookmark or Back
     current = st.session_state.get("item")
+    address.update()
     if not current:
         _header(
             "Review item",
@@ -2104,6 +2275,23 @@ def _part(title: str) -> None:
     st.markdown(f'<div class="panel-title part">{html.escape(title)}</div>', unsafe_allow_html=True)
 
 
+def _meaning_too(
+    m: AppModel, item_type: str, row: dict[str, Any], edits: dict[str, Any] | None, key: str
+) -> dict[str, Any] | None:
+    """A KPI whose formula was changed and whose words weren't: offer words for the new formula, taken unless the
+    person says no."""
+    if item_type != "kpi" or not edits or "expression_sql" not in edits or "business_definition" in edits:
+        return edits
+    said = m.kpi_words(str(row["source_asset"]), str(edits["expression_sql"]))
+    st.warning(
+        "You changed the formula, and its meaning still describes the one before.",
+        icon=":material/edit_note:",
+    )
+    if said and st.checkbox(f"Change the meaning to: “{md_plain(said)}”", value=True, key=f"{key}_words"):
+        return {**edits, "business_definition": said}
+    return edits
+
+
 INLINE_EDIT = ("column_meaning", "table_meaning", "table_description", "dq_rule")
 
 
@@ -2134,10 +2322,10 @@ def _item_title(item_type: str, row: dict[str, Any], asset: str | None) -> tuple
     return str(name), f"{where}, {said}" if where else said[:1].upper() + said[1:]
 
 
-def _another_opened(told: str) -> None:
+def _another_opened() -> None:
     """The next item took the place of the one just decided, with its Approve button where the last click was: say
     so, and go to its top. The time makes each script new to the browser, which runs one once."""
-    st.info(f"{told} This is the next one that waits.", icon=":material/arrow_forward:")
+    st.info("This is the next one that waits.", icon=":material/arrow_forward:")
     st.html(
         f"<script>/* {datetime.now(UTC).timestamp()} */ setTimeout(() => "
         "document.querySelector('.st-key-item_next_up')?.scrollIntoView({block: 'center'}), 150);</script>",
@@ -2166,7 +2354,10 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     right = _header(title, sub, leaf=title)
     if (after := st.session_state.pop("item_after", None)) and tuple(after[0]) == (item_type, item_id):
         with st.container(key="item_next_up"):
-            _another_opened(after[1])
+            _undo_strip(m, "item")
+            _another_opened()
+    else:
+        _undo_strip(m, "item")
     own = m.owner_of(str(d["asset"]))
     waiting = row["status"] in ("proposed", "needs_owner")
     owner_call = row["status"] == "needs_owner" or row.get("assigned_role") == "owner"
@@ -2189,6 +2380,8 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     state = (
         f"Waiting for {'you' if mine else who.split('@')[0]}"
         if waiting
+        else ("Taken off" if row["operation"] == "remove" else "In place")
+        if item_type == "gov_control" and row["status"] == "published"
         else ITEM_STATUS.get(str(row["status"]), str(row["status"]).replace("_", " ").capitalize())
     )
     right.markdown(
@@ -2253,6 +2446,8 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
                 if asks_if_personal(item_type, row):  # answered beside the Approve button
                     fields = [f for f in fields if f != "pii"]
                 edits = _inline_editor(row, fields, f"edit_{item_id}_{row['version']}")
+                if item_type == "dq_rule" and edits and set(edits) & RULE_ITSELF:
+                    edits = _sentence_for(m, row, edits, f"edit_{item_id}_{row['version']}")
             else:
                 _show_fields({k: row.get(k) for k in d["editable"]})
             _item_details(m, ro, item_type, item_id, row, d, edits if inline else None)
@@ -2275,12 +2470,46 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
             _decided(m, item_type, item_id, row, _editable(d))
 
 
+def _change_words(change: dict[str, Any]) -> str:
+    """One field that is different from the version before: "Highest allowed: 15, was 10"."""
+    f = str(change["field"])
+    label = FIELD_LABELS.get(f, f.replace("_", " ").capitalize())
+    if "now" not in change:
+        return label
+    was, now = change["was"], change["now"]
+    if f.endswith("_json"):
+        a, b = (json.loads(x or "null") for x in (was, now))
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            return label
+        parts = [
+            f"{_part_label(k)}: {_part_words(k, b.get(k))}, was {_part_words(k, a.get(k))}"
+            if a.get(k) is not None and b.get(k) is not None
+            else f"{_part_label(k)}: {_part_words(k, b[k])}"
+            if b.get(k) is not None
+            else f"{_part_label(k)}: taken out"
+            for k in dict.fromkeys([*b, *a])
+            if a.get(k) != b.get(k)
+        ]
+        return ". ".join(x if len(x) <= 160 else f"{x[:157]}…" for x in parts)
+    words = CHOICE_WORDS.get(f, {})
+    said = [words.get(str(x), str(x or "nothing")) for x in (now, was)]
+    return f"{label}: {said[0]}, was {said[1]}" if max(map(len, said)) <= 80 else f"{label}: {said[0][:157]}"
+
+
+def _changed(d: dict[str, Any], version: Any) -> str:
+    got = (d.get("changes") or {}).get(int(version or 0))
+    if got is None:
+        return "First version"
+    return ". ".join(_change_words(c) for c in got) or "Only the decision"
+
+
 def _history(d: dict[str, Any]) -> None:
     _table(
         _df(
             [
                 {
                     "Status": ITEM_STATUS.get(str(r.get("status")), str(r.get("status") or "")),
+                    "What changed": _changed(d, r.get("version")),
                     "Suggested by": _who_words(r.get("proposed_by")),
                     "Suggested": _near(r.get("proposed_at")),
                     "Decided by": _who_words(r.get("reviewer")),
@@ -2326,6 +2555,7 @@ RULE_ITSELF = {"params_json", "rule_type", "column_name"}
 
 def _try_change(m: AppModel, item_id: str, edits: dict[str, Any]) -> dict[str, Any]:
     """The numbers for the rule as the person has just changed it, before they approve it (D-263)."""
+    edits = {k: v for k, v in edits.items() if k in RULE_ITSELF}  # its words don't change what it finds
     key, told = f"tried_{item_id}", json.dumps(edits, sort_keys=True, default=str)
     if (st.session_state.get(key) or {}).get("told") != told:
         with st.spinner("Trying your change on today's data…"):
@@ -2334,6 +2564,86 @@ def _try_change(m: AppModel, item_id: str, edits: dict[str, Any]) -> dict[str, A
     if got.get("error"):
         st.warning(f"The rule can't run with your change, so it can't be approved like this. {got['error']}")
     return got
+
+
+def _sentence_for(m: AppModel, row: dict[str, Any], edits: dict[str, Any], key: str) -> dict[str, Any]:
+    """Someone changed what a rule checks and left its sentence. They see the sentence it will be saved with, and can
+    write their own: Gaia never swaps a person's words without saying so."""
+    if "description" in edits:
+        return edits
+    new = m.review.labelled({**row, **edits})
+    words = rule_words.offer(m.review.labelled(row), new)
+    told = zlib.crc32(json.dumps({k: edits.get(k) for k in sorted(RULE_ITSELF)}, default=str).encode())
+    same = words == row.get("description")
+    said = st.text_input(
+        "What the rule says now",
+        words,
+        key=f"{key}_said_{told}",
+        max_chars=1000,
+        help="People read this sentence instead of the settings.",
+    )
+    st.caption(
+        "You changed what the rule checks. "
+        + (
+            "Read whether your sentence still says it, and change it here if not."
+            if same
+            else "It is saved with this sentence. Change it if you want to say it differently."
+        )
+    )
+    return {**edits, "description": said.strip() or words}
+
+
+def _found_words(dr: dict[str, Any], would: bool = True) -> str:
+    """ "0.2% of rows would break it (3 of 1,200)"."""
+    bad, seen = int(dr.get("rows_failed") or 0), int(dr.get("rows_checked") or 0)
+    if not seen:
+        return "the table has no rows yet"
+    if not bad:
+        return f"no row {'would break' if would else 'breaks'} it ({_many(seen, 'row')} checked)"
+    verb = "would break" if would else "breaks" if bad == 1 else "break"
+    return f"{share(bad, seen)} of rows {verb} it ({bad:,} of {seen:,})"
+
+
+def _tried_words(m: AppModel, item_id: str, row: dict[str, Any], edits: dict[str, Any]) -> dict[str, Any]:
+    """What the rule would find with a person's change, with the rows, before anything is saved."""
+    from gaia.ui import rule_rows
+
+    dr = _try_change(m, item_id, edits)
+    if not dr.get("error"):
+        st.markdown(f"**Your change, tried on today's data:** {_found_words(dr)}")
+        rule_rows.draw(dr, {**row, **edits})
+    return dr
+
+
+def _rule_found(m: AppModel, item_id: str, row: dict[str, Any], d: dict[str, Any]) -> None:
+    """What a rule finds: its last check once it is in use, and the try on today's data before that."""
+    from gaia.ui import rule_rows
+
+    dr, last = d["dry_run"], d.get("latest") or {}
+    used = row["status"] in ("approved", "published")
+    if error := last.get("error") if used and last and not last.get("earlier") else dr.get("error"):
+        st.warning(
+            f"This rule can't run, so it checks nothing. {_err(str(error))} "
+            + ("Change it, or retire it." if used else "Change it first.")
+        )
+        return
+    if used and last and not last.get("error"):
+        old = " That was before the rule was changed." if last.get("earlier") else ""
+        whole = row.get("rule_type") in ("freshness", "row_count_change")
+        said = ("passed" if last["passed"] else "failed") if whole else _found_words(last, would=False)
+        st.markdown(f"**Last check, {_near(last['when'])}:** {said}.{old}")
+        rule_rows.draw(last, row)
+        return
+    if used:
+        st.markdown("**Last check:** none yet. The next check, normally once a day, includes this rule.")
+    if dr["fail_rate"] is None:
+        if not used:
+            st.markdown("**Tried on today's data:** not yet")
+        return
+    st.markdown(
+        f"**{'When Gaia tried it' if used else 'Tried on today' + chr(39) + 's data'}:** {_found_words(dr)}"
+    )
+    rule_rows.draw(dr, row)
 
 
 def _item_details(
@@ -2346,8 +2656,10 @@ def _item_details(
     edits: dict[str, Any] | None = None,
 ) -> None:
     """What else the proposal carries: its test run, side effects, code, and changes made outside Gaia."""
-    if row.get("rationale"):
-        st.markdown(f"**Why:** {row['rationale']}")
+    if row.get("rationale") and row["rationale"] != row.get("statement"):
+        by = by_a_person(item_type, row) and not evidence_words.by_gaia(row)
+        why = " ".join(evidence_words.lines([row["rationale"]]))
+        st.markdown(f"**{'Who wrote it and why' if by else 'Why'}:** {why}")
     if d.get("values_withheld"):
         st.info(d["values_withheld"], icon=":material/visibility_off:")
     if d.get("code_withheld"):
@@ -2359,47 +2671,45 @@ def _item_details(
             + "."
         )
     if d.get("dry_run"):
-        dr = d["dry_run"]
-        words = "Tried on today's data"
         if edits and set(edits) & RULE_ITSELF:
-            dr, words = _try_change(m, item_id, edits), "Your change, tried on today's data"
-        rate = dr["fail_rate"]
-        if dr.get("error") and not (edits and set(edits) & RULE_ITSELF):  # that one says it itself
-            st.warning(
-                f"This rule can't run, so it checks nothing. {_err(str(dr['error']))} "
-                + (
-                    "Change it, or retire it."
-                    if row["status"] in ("approved", "published")
-                    else "Change it first."
-                )
-            )
-        elif not dr.get("error"):
-            st.markdown(
-                f"**{words}:** {rate:.1%} of rows would fail ({dr['rows_failed']:,} of {dr['rows_checked']:,})"
-                if rate is not None
-                else f"**{words}:** not yet"
-            )
-        if dr["samples"]:
-            _own_rows(dr["samples"])
+            _tried_words(m, item_id, row, edits)
+        else:
+            _rule_found(m, item_id, row, d)
     if d.get("today"):
         st.markdown(f"**On today's data this gives:** {html.escape(d['today'])}")
+        if item_type == "kpi" and not ro:
+            from gaia.ui import build
+
+            got = build.kpi_day(m, [row], "item").get(item_id)
+            build.kpi_numbers_said(got)
+    if item_type == "kpi" and not ro and (used := m.kpi_uses([row]).get(item_id)):
+        st.markdown(f"**Used:** {html.escape(used)}")
     if item_type == "dq_correction":
         from gaia.ui.steps import corrected_home, correction_values
 
         _part("What changes")
         correction_values(d["preview"])
+        if d.get("rows"):
+            from gaia.ui import rule_rows
+
+            rule_rows.changed_rows(
+                d["rows"], d.get("rows_hidden") or {}, sum(p["rows"] for p in d["preview"])
+            )
         corrected_home(m, str(row["asset_id"]), "item")
         if row.get("publish_error"):
             st.warning(f"Not in the corrected table yet: {row['publish_error']}")
     if d.get("variants"):
         _part("Variants side by side")
-        shown = [{k: x for k, x in v.items() if not k.startswith("used_by")} for v in d["variants"]]
+        shown = [
+            {**{k: x for k, x in v.items() if not k.startswith("used_by")}, "variant_id": version_name(str(v.get("variant_id") or ""))}
+            for v in d["variants"]
+        ]  # fmt: skip
         _table(_df(shown), hide_index=True)
     if d.get("validation") and item_type == "map_artifact":
         from gaia.ui import build
 
         build.code_report(d["validation"], str(row.get("target_entity") or ""))
-    elif d.get("validation"):
+    elif d.get("validation") and _says_something(d["validation"]):
         _part("Validation")
         _validation(d["validation"])
     if d.get("join") and not ro:
@@ -2409,7 +2719,10 @@ def _item_details(
     if d.get("rules"):
         st.markdown("**Business rules used:** " + ", ".join(d["rules"]))
     if d.get("rule"):
-        st.markdown(_rule_halves(row))
+        ap = m.rule_approvals(row)
+        st.markdown(_rule_halves(row, ap["pending"] if ap["can_approve"] else None, m.alone()))
+        if row["status"] in WAITING:
+            _rule_today(m, row)
         if d["rule"]["inputs"]:
             _table(_df(d["rule"]["inputs"], ["name", "term", "column"]), hide_index=True)
     if d.get("uses"):
@@ -2427,7 +2740,8 @@ def _item_details(
         if k["problem"]:
             st.warning(k["problem"])
         elif k["kind"] == "primary":
-            st.info(KEY_EFFECT)
+            if said := key_effect(str(row["status"])):
+                st.info(said)
         else:
             st.markdown(
                 f"`{', '.join(k['columns'])}` points to `{', '.join(k['ref_columns'])}` in `{k['ref_asset']}`. "
@@ -2456,9 +2770,11 @@ def _item_details(
         a, b = st.columns(2)
         gone = not dr.get("platform_value")
         a.text_area(
-            "In Databricks now", "It isn't there any more." if gone else dr["platform_value"], disabled=True
+            "In Databricks now",
+            "It isn't there any more." if gone else outside_words(dr["platform_value"]),
+            disabled=True,
         )
-        b.text_area("Approved in Gaia", dr.get("gaia_value") or "", disabled=True)
+        b.text_area("Approved in Gaia", outside_words(dr.get("gaia_value")), disabled=True)
         by = dr.get("changed_by")
         st.caption(
             (f"Changed by {by}. " if by else "Databricks doesn't say who changed it. ")
@@ -2475,8 +2791,18 @@ def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> N
     rows = []
     # the proposal above says what the try found, and "Why" says the reason already
     shown_above = [ev for ev in d["evidence"] if not (d.get("dry_run") and str(ev).startswith("dry run:"))]
+    if item_type == "table_description":
+        shown_above = evidence_words.table_lines(shown_above)
+    if item_type == "business_rule" and d["row"].get("sql_approved_by"):  # they were compared
+        from gaia.services.business_rules import SQL_BEHIND
+
+        shown_above = [ev for ev in shown_above if ev != SQL_BEHIND]
     for ev in evidence_words.lines(shown_above, d["row"].get("rationale")):
         name, sep, rest = ev.partition(": ")
+        if name.lower() == "asked for" and any(
+            c["field"] in RULE_ITSELF for some in (d.get("changes") or {}).values() for c in some
+        ):
+            name = "Asked for at first"  # someone changed the rule since
         rows.append((name, rest) if sep and len(name) <= 24 else ("", str(ev)))
     if d.get("samples"):
         shown = "  ".join(str(x.get("value") or "") for x in d["samples"][:8])
@@ -2528,6 +2854,11 @@ def _formula_waits(row: Any) -> None:
         st.toast(_formula_said(), icon=":material/hourglass_top:")
 
 
+def _undoable(res: Any, row: dict[str, Any]) -> int | None:
+    """The version an Undo takes back, or None after a save that wasn't an approval."""
+    return None if _waits(res) else int(row["version"])
+
+
 def _approved_words(row: Any, changed: bool, name: str = "") -> str:
     """``name``: what the page called the item, for one without a name of its own."""
     if _waits(row):
@@ -2538,31 +2869,39 @@ def _approved_words(row: Any, changed: bool, name: str = "") -> str:
     return f"{said}: {name}." if name else f"{said}."
 
 
-def _after_decision(m: AppModel, item_type: str, item_id: str, msg: str) -> None:
+def _after_decision(
+    m: AppModel, item_type: str, item_id: str, msg: str, decided: int | None = None, *, rejected: bool = False
+) -> None:
     """Back to the page it was opened from. From the review page, on to the next waiting one of this kind, or back
-    to the list."""
+    to the list. ``decided``: the version decided on, for the Undo that goes with the message."""
     _recheck_due(item_type)
-    _forget_undo()
+    _shut()  # a form left open would cover what comes next
+    _remember("item", msg, [(item_type, item_id, decided)] if decided is not None else [])
+    last = st.session_state["item_undo"]
+    last["rejected"], msg = rejected, last["text"]
     if item_type == "dq_correction":  # its rule comes first in Fix what fails, so what came of it is in sight
         st.session_state["fix_first"] = item_id
     if item_type == "business_rule" and (said := _rule_next(m, item_id)):
         # two approvals on one page: another rule in its place would take the click meant for the SQL
         st.session_state["decision_said"] = (item_id, said)
+        st.session_state.pop("item_undo", None)
         _run().clear()
         st.rerun()
     home = st.session_state.get("item_from")
     if home in _pages() and home not in ("Review queue", "Review item", "Home"):
         _run().clear()
+        st.session_state.pop("item_undo", None)
         st.toast(msg, icon=":material/check_circle:")
         for k in ("item", "item_from", "item_back"):
             st.session_state.pop(k, None)
         st.switch_page(_pages()[home])
     nxt = m.next_waiting(item_type, item_id)
     _run().clear()
-    st.toast(msg, icon=":material/check_circle:")
     if back := _item_back(item_id):
         st.session_state.pop("item", None)
         st.session_state.pop("item_back", None)
+        st.session_state.pop("item_undo", None)
+        st.toast(msg, icon=":material/check_circle:")
         st.switch_page(_pages()[back[0]])
     if nxt:
         st.session_state["item"] = nxt
@@ -2623,13 +2962,20 @@ def _decide(
         shown = {**row, "after_approve": m.after_system(row)}
     if item_type == "mapping" and (counted := m.grouping_sql(row)):
         shown = {**row, "grouping_sql": counted}
+    elif item_type == "mapping":
+        shown = {**row, **m.source_choices(row)}
+    advice = m.rule_advice(item_id) if item_type == "dq_rule" and shown is row else None
+    if advice:
+        shown = {**row, "advice": advice["says"]}
     ask = asks.ask_for(item_type, shown, question(item_type, shown))
+    if ask and item_type == "pipeline_artifact" and m.alone():
+        ask = asks.in_one(ask, shown)
     if ask:
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     if owner_call:
         who = own.owner or own.reviewer
         st.markdown(
-            f'<div class="gaia-meta">{html.escape(str(who))} {"owns" if own.owner or "@" in str(who) else "own"} this'
+            f'<div class="gaia-meta">{html.escape(_group_name(who))} {"owns" if own.owner or "@" in str(who) else "own"} this'
             + (f" ({html.escape(str(own.domain))})" if own.owner and own.domain else "")
             + ".</div>",
             unsafe_allow_html=True,
@@ -2699,22 +3045,59 @@ def _decide(
         st.markdown(asks.outcome(ask), unsafe_allow_html=True)
     if _is_copies(item_type, row):
         if said := _copies_decision(m, row, "item", st.container(key="decide_buttons"), "stretch"):
-            _after_decision(m, item_type, item_id, said)
+            _after_decision(
+                m,
+                item_type,
+                item_id,
+                said,
+                int(row["version"]),
+                rejected=bool((st.session_state.get("item_undo") or {}).get("rejected")),
+            )
         return
     name = _item_title(item_type, row, d["asset"])[0]
     note = st.text_input("Note (optional)")
     yes = _count_words(str(shown["grouping_sql"])) if shown.get("grouping_sql") and not changed else "Approve"
+    if shown.get("recommends") and not changed:
+        yes = f"Use {shown['recommends']}"
     foot = st.container(key="decide_buttons")
     st.divider()
     on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
     if item_type == "business_rule":
         yes = "Approve the SQL" if row.get("statement_approved_by") else "Approve the statement"
+    better = (advice or {}).get("edits") if not changed else None
     if (
-        foot.button(
-            "Save and approve" if changed else yes,
+        better
+        and foot.button(
+            better_words(row),
+            key=f"item_better_{item_id}_{row['version']}",
             type="primary",
             icon=":material/check:",
             width="stretch",
+            disabled=on_behalf is False,
+        )
+        and (
+            res := _guard(
+                m.approve,
+                item_type,
+                item_id,
+                note=note or None,
+                edits=better,
+                on_behalf=on_behalf or None,
+            )
+        )
+        is not None
+    ):
+        _after_decision(m, item_type, item_id, f"Approved as Gaia recommends: {name}.", _undoable(res, row))
+    if (
+        foot.button(
+            "Save and approve" if changed else yes,
+            type="secondary"
+            if not changed and (better or (advice or {}).get("verdict") == "reject")
+            else "primary",
+            icon=":material/check:",
+            width="stretch",
+            # of this version: a second click doesn't approve what has come in its place
+            key=f"item_ok_{item_id}_{row.get('version')}",
             disabled=on_behalf is False or inline is None or unanswered or bool(blocked),
         )
         and (
@@ -2729,11 +3112,35 @@ def _decide(
         is not None
     ):
         st.session_state.get("ref_unsaved", {}).pop(item_id, None)
-        _after_decision(m, item_type, item_id, _approved_words(res, changed, name))
+        _after_decision(m, item_type, item_id, _approved_words(res, changed, name), _undoable(res, row))
+    for other in shown.get("others") or [] if not changed else []:
+        if (
+            foot.button(
+                f"Use {other['column']}",
+                key=f"item_use_{other['column']}_{item_id}_{row['version']}",
+                width="stretch",
+                disabled=on_behalf is False,
+            )
+            and (
+                res := _guard(
+                    m.approve,
+                    item_type,
+                    item_id,
+                    note=note or None,
+                    edits={"transform_expr": other["sql"]},
+                    on_behalf=on_behalf or None,
+                )
+            )
+            is not None
+        ):
+            _after_decision(
+                m, item_type, item_id, f"Approved with {other['column']}: {name}.", _undoable(res, row)
+            )
     a = d2 = foot.container(horizontal=True, key="decide_more")
     if not in_place and item_type != "dq_correction":  # what was tried is what is approved
         with a.popover("Edit and approve"):
-            edits = _field_editor(row, _editable(d), f"edit_{item_id}", LONG_TEXT.get(item_type))
+            edits = _item_fields(m, item_type, row, _editable(d), f"edit_{item_id}")
+            edits = _meaning_too(m, item_type, row, edits, f"edit_{item_id}")
             if item_type == "kpi":
                 st.caption(
                     "If you change the formula, it is saved and "
@@ -2753,18 +3160,23 @@ def _decide(
                 )
                 is not None
             ):
-                _after_decision(m, item_type, item_id, _approved_words(res, True, name))
+                _after_decision(m, item_type, item_id, _approved_words(res, True, name), _undoable(res, row))
     with a.popover("Reject"):
-        reason = st.text_input("Why is it wrong?", key="reason")
+        reason = st.text_input("Why is it wrong?", reject_reason(advice), key="reason")
         if (
-            need.button("Reject it", needs=reason)
+            need.button("Reject it", key=f"item_no_{item_id}_{row['version']}", needs=reason)
             and _guard(m.reject, item_type, item_id, reason) is not None
         ):
             title = (
                 rule_words.said(row) if item_type == "dq_rule" else _item_title(item_type, row, d["asset"])[0]
             )
-            _after_decision(m, item_type, item_id, f"Rejected: {title}")
+            _after_decision(m, item_type, item_id, f"Rejected: {title}.", int(row["version"]), rejected=True)
     _ask_someone(m, d2, item_type, item_id, row, own, note)
+
+
+def _group_name(who: Any) -> str:
+    """``admins`` starts the sentence with a capital; a person's address or a group's own name stays as it is."""
+    return "Admins" if str(who) == "admins" else str(who)
 
 
 def _count_words(sql: str) -> str:
@@ -3146,12 +3558,40 @@ RULE_ORIGIN = {
     "query_history": "query history",
     "workshop_notes": "workshop notes",
     "ai_proposed": "AI proposal",
-    "typed": "typed by a person",
+    "typed": "the words someone typed",
 }
 
 
-def _rule_halves(r: dict[str, Any], yours: str | None = None) -> str:
-    """``yours``: the half this person can approve now."""
+def _rule_today(m: AppModel, r: dict[str, Any]) -> None:
+    """What someone should know before they approve a rule: how many rows it matches today, a condition that can
+    never be true, and SQL that is older than the words."""
+    from gaia.services.business_rules import sql_behind
+
+    if sql_behind(r):
+        st.warning(
+            "The words changed after the SQL was written, so the two may no longer say the same. Read the SQL and "
+            "change it where it differs, before you approve it."
+        )
+    if not r.get("expression_sql"):
+        return
+    with st.spinner("Counting the rows it matches today…"):
+        got = m.rule_matches(r)
+    if got.get("problem"):
+        st.caption(got["problem"])
+    elif got.get("never"):
+        st.warning("**No row matches this rule today.** " + " ".join(_plain(x) for x in got["never"]))
+    elif got:
+        n, of = got["matching"], got["rows"]
+        st.markdown(
+            f"**Today {n:,} of {of:,} rows match this rule.**"
+            + (" That is every row, so check that it leaves out what it should." if n == of and of else "")
+            if of
+            else "**The table has no rows yet**, so Gaia can't say how many match."
+        )
+
+
+def _rule_halves(r: dict[str, Any], yours: str | None = None, alone: bool = False) -> str:
+    """``yours``: the half this person can approve now. ``alone``: they may approve the other half too."""
 
     def half(label: str, who: Any, when: Any, waiting: str) -> str:
         if who:
@@ -3170,7 +3610,7 @@ def _rule_halves(r: dict[str, Any], yours: str | None = None) -> str:
                 "SQL",
                 r.get("sql_approved_by"),
                 r.get("sql_approved_at"),
-                "you" if yours == "sql" else "an engineer",
+                "you" if yours == "sql" else "you, after the statement" if yours and alone else "an engineer",
             ),
         ]
     )
@@ -3182,6 +3622,16 @@ APPROVED_NOW = ("approved", "published")
 def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     rid = str(r["rule_id"])
     status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
+    ap = m.rule_approvals(r)
+    if ap["pending"]:  # the same person as in the lines below
+        who = (
+            "you"
+            if ap["can_approve"]
+            else "the business owner"
+            if ap["pending"] == "statement"
+            else "an engineer"
+        )
+        status = f"Waiting for {who}"
     st.markdown(
         f"**{r['name']}** · {status} · "
         + (
@@ -3218,8 +3668,9 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             st.toast(f"{r['name']} waits for a decision again.", icon=":material/check_circle:")
             st.rerun()
     else:
-        ap = m.rule_approvals(r)
-        st.markdown(_rule_halves(r, ap["pending"] if ap["can_approve"] else None))
+        st.markdown(_rule_halves(r, ap["pending"] if ap["can_approve"] else None, m.alone()))
+        if r["status"] in WAITING:
+            _rule_today(m, r)
     uses = m.rule_uses(rid)
     if uses:
         st.markdown("**Used by**")
@@ -3238,7 +3689,6 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             hide_index=True,
         )
     if r["status"] in ("proposed", "needs_owner"):
-        ap = m.rule_approvals(r)
         if ap["can_approve"]:
             if ask := asks.ask_for("business_rule", r):
                 st.markdown(asks.head(ask) + asks.outcome(ask), unsafe_allow_html=True)
@@ -3283,10 +3733,26 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                 if st.form_submit_button("Save as a new version", type="primary"):
                     edits = {"statement": stmt, "expression_sql": sql}
                     if _guard(m.change_item, "business_rule", rid, edits, note) is not None:
+                        _shut()
                         _run().clear()
                         st.session_state["br_reopen"] = rid
                         st.toast("Saved as a new version. Its words are approved first, then its SQL.")
                         st.rerun()
+        if m.review.may(m.actor, r, "business_rule", "retire"):
+            with st.popover("Retire it"):
+                st.caption(
+                    "Nothing new can use a retired rule. You can put it back in review later."
+                    + (" What uses it now is listed above, so check that first." if uses else "")
+                )
+                why = st.text_input("Why?", key=f"br_gone_why_{rid}")
+                if (
+                    need.button("Retire the rule", key=f"br_gone_{rid}", needs=why)
+                    and _guard(m.retire_item, "business_rule", rid, why) is not None
+                ):
+                    _shut()
+                    _run().clear()
+                    st.toast(f"Retired: {r['name']}.", icon=":material/check_circle:")
+                    st.rerun()
 
 
 def _write_business_rule(m: AppModel) -> None:
@@ -3311,7 +3777,7 @@ def _write_business_rule(m: AppModel) -> None:
             width="stretch",
             column_config={
                 "name": st.column_config.TextColumn("Input", help="The name in braces, e.g. status"),
-                "term": st.column_config.TextColumn("Business term", help="e.g. Member status"),
+                "term": st.column_config.TextColumn("Business term", help="e.g. Customer status"),
                 "column": st.column_config.TextColumn("Column", help="catalog.schema.table.column"),
             },
             key="br_inputs",
@@ -3378,8 +3844,8 @@ DESC_STATUS = {
 
 
 def _description_panel(m: AppModel, aid: str) -> None:
-    """The table's description on the Tables screen (D-140): an AI suggestion to accept, edit, dismiss or
-    regenerate, or one written by hand. Accepting is an approval through the review contract."""
+    """The table's description on the Tables screen (D-140): an AI suggestion to approve, edit, reject or
+    regenerate, or one written by hand. Approving goes through the review contract."""
     d = m.table_description(aid)
     if not d["installed"]:
         return
@@ -3389,9 +3855,11 @@ def _description_panel(m: AppModel, aid: str) -> None:
     ai = waiting and str(row.get("proposed_by") or "").startswith("ai:")
     with st.container(key=f"g-inset-descbox_{aid}"):
         st.markdown('<div class="gaia-cardtitle">Description</div>', unsafe_allow_html=True)
+        said = f"desc_{aid}"
+        _undo_strip(m, said)
         if row is None or not row.get("description") or status in ("rejected", "retired"):
             st.caption(
-                ("The last draft was dismissed. " if status == "rejected" else "No description yet. ")
+                ("The last draft was rejected. " if status == "rejected" else "No description yet. ")
                 + (
                     f"{'Regenerate' if row else 'Draft it with AI'} for a new suggestion, or write one."
                     if d["drafting"]
@@ -3405,7 +3873,7 @@ def _description_panel(m: AppModel, aid: str) -> None:
             who = str(row.get("proposed_by") or "")
             meta = [f"<span class='gaia-chip'>{html.escape(label)}</span>"]
             if waiting:
-                meta.insert(0, _conf_chip(row.get("confidence")))
+                meta.insert(0, _sure_chip({**row, "item_type": "table_description"}))
             if who.startswith("user:"):
                 meta.append(f"<span>Written by {html.escape(who[5:])}</span>")
             word, keys = d["keys"]
@@ -3430,6 +3898,13 @@ def _description_panel(m: AppModel, aid: str) -> None:
                 f"{html.escape(str(d['current_comment']))}</div>",
                 unsafe_allow_html=True,
             )
+        if d.get("key_id") and st.button(
+            "Open the key",
+            key=f"desc_key_{aid}",
+            type="tertiary",
+            help="Read it, or retire it if it is wrong",
+        ):
+            _open_item("table_key", d["key_id"])
         if not d["can_edit"]:
             return
         decides = (
@@ -3443,10 +3918,10 @@ def _description_panel(m: AppModel, aid: str) -> None:
         accept = (
             decides
             and waiting
-            and bar.button("Accept", type="primary", icon=":material/check:", key=f"desc_ok_{aid}")
+            and bar.button("Approve", type="primary", icon=":material/check:", key=f"desc_ok_{aid}")
         )
         if accept and _guard(m.approve, "table_description", aid) is not None:
-            st.toast("Description approved.")
+            _remember(said, "Description approved.", [("table_description", aid, int(row["version"]))])
             st.rerun()
         has_text = row is not None and row.get("description") and status not in ("rejected", "retired")
         if decides:
@@ -3465,13 +3940,17 @@ def _description_panel(m: AppModel, aid: str) -> None:
                     st.toast("Description saved.")
                     st.rerun()
         if decides and waiting:
-            with bar.popover("Dismiss", icon=":material/close:"):
+            with bar.popover("Reject", icon=":material/close:"):
                 reason = st.text_input("Why is it wrong?", key=f"desc_why_{aid}")
                 if (
-                    need.button("Dismiss the draft", key=f"desc_no_{aid}", needs=reason)
+                    need.button("Reject it", key=f"desc_no_{aid}", needs=reason)
                     and _guard(m.reject, "table_description", aid, reason) is not None
                 ):
-                    _shut()
+                    _remember_rejected(
+                        said,
+                        {**row, "item_type": "table_description", "item_id": aid},
+                        "Description rejected.",
+                    )
                     st.rerun()
         work = f"describe_{aid}"
         if d["drafting"] and bar.button(
@@ -3566,6 +4045,9 @@ NP_KEYS = (
     "np_audit",
     "np_list",
     "np_home",
+    "np_notes",
+    "np_named",
+    "np_suggested",
 )
 
 
@@ -3684,8 +4166,13 @@ def _conf_word(conf: Any, sure: float = 0.9) -> tuple[str, str]:
 def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
     """How sure Gaia is of a draft. One that asks whether its column is personal gets no percentage (D-216), and neither is
     one that asks anything else (D-227)."""
-    if asks_if_personal(str(r["item_type"]), r) or question(str(r["item_type"]), r):
+    if asks_if_personal(str(r["item_type"]), r):
         return '<span class="gaia-chip mid">Needs your answer</span>'
+    if r["item_type"] == "gov_control" and by_a_person("gov_control", r):
+        return f'<span class="gaia-chip">{access_from(r)}</span>'
+    if needs_answer(str(r["item_type"]), r):
+        sure_of = "" if r.get("confidence") is None else f", {_conf_word(r['confidence'])[0]}"
+        return f'<span class="gaia-chip mid">Needs your answer{sure_of}</span>'
     if by_a_person(str(r["item_type"]), r):
         return f'<span class="gaia-chip">{"Formula written by Gaia" if evidence_words.by_gaia(r) else "Written by a person"}</span>'
     if _doubted(r):  # the second model's doubt counts, whatever the first one's confidence
@@ -3693,9 +4180,82 @@ def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
     return _conf_chip(r.get("confidence"), sure)
 
 
+def access_from(r: dict[str, Any]) -> str:
+    """Where an access change comes from when it isn't Gaia's suggestion, "" when it is."""
+    by = str(r.get("proposed_by") or "")
+    return (
+        "Asked for by a person"
+        if by.startswith("user:")
+        else "Changed outside Gaia"
+        if by.startswith("drift:")
+        else ""
+    )
+
+
+def alone_why(item_type: str, r: dict[str, Any], sure: float = 0.9) -> str:
+    """Why a draft with a high enough percentage isn't approved together with the others, in one sentence. Empty
+    when it is, when its percentage is lower, or when its chip already says why."""
+    if float(r.get("confidence") or 0) < sure or (
+        approvable_together(item_type, r, sure) and not _doubted(r)
+    ):
+        return ""
+    if (
+        asks_if_personal(item_type, r)
+        or needs_answer(item_type, r)
+        or by_a_person(item_type, r)
+        or _doubted(r)
+    ):
+        return ""
+    says = "Decide this one by itself: "
+    if str(r.get("proposed_by") or "").startswith("user:"):
+        return says + "a person wrote it, so the percentage isn’t Gaia’s."
+    if item_type == "table_key" and (why := key_problem(r)):
+        return says + why[:1].lower() + why[1:]
+    if item_type == "dq_rule" and could_not_run(r):
+        return says + "Gaia couldn’t try the rule on your data."
+    if takes_out(item_type, r):
+        return says + "approving it can leave rows out, so look at them first."
+    if r.get("assigned_role") == Role.OWNER.value or r.get("status") == "needs_owner":
+        return says + "it was sent to the person who owns the data."
+    return says + "approving it changes something in Databricks, or what everyone works with."
+
+
 def by_a_person(item_type: str, r: dict[str, Any]) -> bool:
-    """A KPI or a correction someone wrote by hand. Gaia didn't work it out, so it can't say how sure it is (D-227)."""
-    return item_type in ("kpi", "dq_correction") and str(r.get("proposed_by") or "").startswith("user:")
+    """Something someone wrote by hand. Gaia didn't work it out, so it can't say how sure it is (D-227). A draft of
+    Gaia's that somebody put back to decide on again also has their name, and keeps Gaia's own confidence."""
+    if item_type in own_words.TEXT_OF:
+        return own_words.by_a_person(item_type, r)
+    by = str(r.get("proposed_by") or "")
+    if item_type == "gov_control":  # nor of an access change it only wants to put back
+        return by.startswith(("user:", "drift:"))
+    if not by.startswith("user:"):
+        return False
+    conf = r.get("confidence")
+    return (
+        item_type in ("kpi", "dq_correction")
+        or r.get("origin") in ("manual", "import")
+        or conf is None
+        or float(conf) >= 1
+    )
+
+
+def why_title(item_type: str, r: dict[str, Any]) -> str:
+    """Over the reasons for a draft: Gaia's own, or a person's."""
+    if by_a_person(item_type, r) and not evidence_words.by_gaia(r):
+        return "Who wrote it and why"
+    return "Why Gaia thinks so"
+
+
+def better_words(r: dict[str, Any]) -> str:
+    """The button that approves a rule with the change Gaia recommends."""
+    return "Widen the range and approve" if r.get("rule_type") == "range" else "Change it and approve"
+
+
+def reject_reason(advice: dict[str, Any] | None) -> str:
+    """The reason that stands in the box already when Gaia recommends rejecting a rule."""
+    if not advice or advice["verdict"] != "reject":
+        return ""
+    return str(advice["says"]).removeprefix("Gaia recommends rejecting it. ")
 
 
 def _conf_chip(conf: Any, sure: float = 0.9) -> str:
@@ -3733,10 +4293,18 @@ RULE_KIND = {
 }
 
 
+PIPE_STYLE = {"sdp": "Declarative pipelines", "sql_job": "SQL job tasks"}
 KEY_EFFECT = (
     "Unity Catalog will show this as the table's key. From then on, a load that leaves the key blank fails. "
     "Repeated values aren't blocked."
 )
+
+
+def key_effect(status: str) -> str:
+    """What the key does, or will do. Nothing for one that was turned down or retired."""
+    if status == "published":
+        return KEY_EFFECT.replace("will show", "shows").replace("From then on, a load", "A load")
+    return KEY_EFFECT if status in (*WAITING, "approved") else ""
 
 
 def unique_note(checks: dict[str, Any]) -> str:
@@ -3752,6 +4320,15 @@ def orphan_note(checks: dict[str, Any]) -> str:
     if not n:
         return f"Every one of the {total:,} rows with a value finds its match."
     return f"{n:,} of {total:,} rows point to something that isn't in the other table."
+
+
+def schedule_said(r: dict[str, Any]) -> str:
+    """When a pipeline runs, in words: "Every day, 05:00 UTC"."""
+    from gaia.ui import job_status
+
+    if not r.get("schedule"):
+        return "none, it runs by hand"
+    return str(job_status.said({"cron": r["schedule"], "timezone": r.get("timezone")}))
 
 
 def _raw(text: Any) -> str:
@@ -3815,12 +4392,16 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         meta.append(SEVERITY.get(str(r.get("severity")), e(str(r.get("severity") or ""))))
         rate = r.get("dryrun_fail_rate")
         if rate is not None and not r.get("dryrun_rows_failed"):
-            meta.append(f"Passes on today's data ({int(r.get('dryrun_rows_checked') or 0):,} rows checked)")
+            seen = int(r.get("dryrun_rows_checked") or 0)
+            meta.append(
+                f"Passes on today's data ({_many(seen, 'row')} checked)"
+                if seen
+                else "The table has no rows yet"
+            )
         elif rate is not None:
             meta.append(
-                f"Would fail {float(rate):.1%} of rows today "
+                f"Would fail {share(int(r.get('dryrun_rows_failed') or 0), int(r.get('dryrun_rows_checked') or 0))} of rows today "
                 f"({int(r.get('dryrun_rows_failed') or 0):,} of {int(r.get('dryrun_rows_checked') or 0):,})"
-                + (" · likely a data issue or a wrong rule" if float(rate) > 0.2 else "")
             )
     elif t == "mapping":
         title = e(f"{r.get('target_entity')}.{r.get('target_column')}")
@@ -3830,6 +4411,8 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         expr = str(r.get("transform_expr") or r.get("transform_type") or "")
         if [expr.split(".")[-1].lower()] != [str(x).split(".")[-1].lower() for x in srcs]:
             body = f"<code>{e(expr)}</code>"  # a plain copy needs no code: "From" says it
+        if r.get("transform_type") == "unmapped" and not srcs:
+            body = "No source found yet"
         if r.get("grouping_sql"):
             body = f"<code>{e(str(r['grouping_sql']))}</code> when rows are grouped"
         if srcs:
@@ -3880,6 +4463,8 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         if is_copies(r):
             body = "One of each row stays. The source table keeps them all."
         sub = [e(_short(r.get("asset_id")))]
+        if r.get("target_entity"):  # two new tables can leave out the same rows of one source
+            sub.append(f"for {e(str(r['target_entity']))}")
         if r.get("rows_total"):
             meta.append(f"Leaves out {int(r.get('rows_removed') or 0):,} of {int(r['rows_total']):,} rows")
     elif t == "map_aggregation":
@@ -3911,14 +4496,17 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         if r.get("landing_table"):
             sub.append("Lands in " + _raw(r["landing_table"]))
         body = e("; ".join(json.loads(r.get("gaps_json") or "[]")))
+        if not body:  # nothing is missing: how it is loaded is what Gaia drafted
+            body, sub = sub[0], sub[1:]
     elif t == "pipeline":
         title = e(str(r.get("name") or ""))
-        sub = [e(str(r.get("subject_area") or "")), e(str(r.get("style") or ""))]
-        meta.append(f"Schedule: {e(str(r.get('schedule') or '-'))} {e(str(r.get('timezone') or ''))}")
+        sub = [e(str(r.get("subject_area") or "")), e(PIPE_STYLE.get(str(r.get("style")), ""))]
+        meta.append(f"Schedule: {e(schedule_said(r))}")
         if r.get("monthly_cost_alert"):
             meta.append(f"Cost alert at ${float(r['monthly_cost_alert']):,.0f} a month")
     elif t == "pipeline_artifact":
-        title = f"Code v{e(str(r.get('pipeline_version') or ''))} for {e(str(r.get('pipeline_id') or ''))}"
+        pipe = str(r.get("pipeline_id") or "").removeprefix("pl:")
+        title = f"Code v{e(str(r.get('pipeline_version') or ''))} for the {e(pipe)} pipeline"
         sub = [e(CHANGE_LABEL.get(str(r.get("change_class") or "new"), str(r.get("change_class") or "")))]
         body = e("; ".join(json.loads(r.get("change_reasons_json") or "[]")))
         if "owner" in json.loads(r.get("approvals_needed_json") or "[]"):
@@ -4067,6 +4655,20 @@ def _approve_many(
     desk.start(m, f"approve_{key}", f"Approving the confident {kinds}…", run)
 
 
+def _approved_what(r: dict[str, Any]) -> str:
+    """What was approved, as a person would say it, for the kinds whose title is only the table's name."""
+    t = str(r["item_type"])
+    if t == "map_branch":
+        return f"what one row of {_short(r.get('driving_asset'))} means"
+    if t == "map_aggregation":
+        return f"how the rows of {r.get('target_entity')} are grouped"
+    if t == "map_filter":
+        return f"the row filter on {_short(r.get('asset_id'))}" + (
+            f", {str(r['description']).rstrip('.')}" if r.get("description") else ""
+        )
+    return str(r.get("title") or r["item_id"])
+
+
 def _forget_undo() -> None:
     """Something newer was decided: an earlier list's line about the one before would mislead (D-257)."""
     for k in [str(k) for k in st.session_state if str(k).endswith("_undo")]:
@@ -4074,8 +4676,20 @@ def _forget_undo() -> None:
             del st.session_state[k]
 
 
+def _hold() -> None:
+    """After a decision the next draft moves up to where the last click was. For a moment no button there does
+    anything, so a second click can't decide on a draft nobody has read."""
+    n = st.session_state["_holds"] = int(st.session_state.get("_holds") or 0) + 1
+    st.html(
+        f"<style>@keyframes gaia-hold-{n} {{ from, 99% {{ pointer-events: none; }} }} "
+        f'[data-testid="stMain"] .stButton button {{ animation: gaia-hold-{n} 1.5s; }}</style>'
+    )
+
+
 def _remember(key: str, text: str, decided: list[tuple[str, str, int]]) -> None:
     """The decision just made on a list, said on the next draw with an Undo (D-177)."""
+    if text.endswith("..") and not text.endswith("..."):  # the draft's own text ended with a full stop
+        text = text[:-1]
     _forget_undo()
     _shut()  # an open Reject box would now belong to the next draft
     st.session_state[f"{key}_undo"] = {
@@ -4112,6 +4726,10 @@ def _undo_strip(m: AppModel, key: str) -> None:
     last = st.session_state.get(f"{key}_undo")
     if not last:
         return
+    if not last.get("told"):  # said here only: the strip stays in sight, and a toast would cover the filters
+        last["told"] = True
+        _hold()
+        st.session_state["_held"] = True
     decided = [d for d in last["decided"] if last.get("rejected") or d[0] in UNDOABLE | TAKEN_BACK]
     retired = [d for d in last["decided"] if not decided and d[0] in RETIRED_TO_UNDO]
     with st.container(
@@ -4205,12 +4823,13 @@ def _waiting_rows(
     mine: bool = False,
     role: str | None = None,
     min_confidence: float | None = None,
+    below: float | None = None,
     only: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], set[str] | None]:
     """What waits here, within the focus and the goal's tables, and those tables (None: everything)."""
     from gaia.ui.intent import lens, lens_banner
 
-    rows = m.waiting(item_types, asset_like, mine, role=role, min_confidence=min_confidence)
+    rows = m.waiting(item_types, asset_like, mine, role=role, min_confidence=min_confidence, below=below)
     focus = lens(m)
     in_focus = focus[1] if focus else None
     if in_focus is not None:
@@ -4259,7 +4878,8 @@ def _approved_many(key: str, result: Any) -> None:
     )
     text = f"{len(ok):,} {word} approved." + (f" {skipped} skipped." if skipped else "")
     _remember(key, text, [(t, i, version[t, i]) for t, i in ok if (t, i) in version])
-    st.session_state.pop(f"{key}_showsure", None)
+    for x in ("showsure", "page", "at", "sel"):  # the list starts at its top again
+        st.session_state.pop(f"{key}_{x}", None)
     _run().clear()
     st.rerun()
 
@@ -4333,6 +4953,9 @@ def _sure_banner(
     if not m.can_bulk():
         return rows, False
     desk.show(m, f"approve_{key}", lambda res: _approved_many(key, res))
+    shown = st.session_state.pop(
+        f"{key}_go", None
+    )  # "Approve all" was pressed for these, and for no newer ones
     sure = [r for r in rows if approvable_together(str(r["item_type"]), r, thr) and not _doubted(r)]
     if within is not None:
         sure = [r for r in sure if str(r["item_id"]) in within[0]]
@@ -4352,11 +4975,14 @@ def _sure_banner(
     n, left = len(sure), len(rows) - len(sure)
     what = (PLURAL[types[0]] if n > 1 else SINGULAR[types[0]]) if len(types) == 1 else "drafts"
     show = bool(st.session_state.get(f"{key}_showsure")) or not left
-    fail = sum(1 for r in sure if _breaks_today(str(r.get("evidence_json") or r.get("evidence") or "")))
+    fail = [r for r in rows if r["item_type"] == "dq_rule" and rows_break_it(r)]
+    held = ""
     if fail:
-        second += (
-            f" {fail:,} of these rules {'finds' if fail == 1 else 'find'} rows that break "
-            f"{'it' if fail == 1 else 'them'} today."
+        names = ", ".join(f"“{rule_words.said(r).rstrip('.')}”" for r in fail[:3])
+        more = f" and {len(fail) - 3:,} more" if len(fail) > 3 else ""
+        held = (
+            f" Rows break {_many(len(fail), 'other rule')} today, so {'it isn' if len(fail) == 1 else 'they aren'}'t "
+            f"among these. Decide {'it' if len(fail) == 1 else 'them'} one by one: {html.escape(names)}{more}."
         )
 
     def look() -> None:
@@ -4376,7 +5002,7 @@ def _sure_banner(
             f'<div class="gaia-meta">Its confidence is {thr:.0%} or higher.{second} '
             f"{'Approve them all at once' if n > 1 else 'Approve it here'}, or "
             f"{'look first' if look_first and not show else 'decide each one below'}. "
-            f"You can change any of them later.{' They come first below.' if show and left else ''}</div>"
+            f"You can change any of them later.{' They come first below.' if show and left else ''}{held}</div>"
             "</div></div>",
             unsafe_allow_html=True,
             width="content",
@@ -4388,7 +5014,11 @@ def _sure_banner(
                 key=f"{key}_look",
                 on_click=look,
             )
-        if act.button(
+
+        def press(these: list[tuple[str, str, int]]) -> None:
+            st.session_state[f"{key}_go"] = these
+
+        act.button(
             (f"Approve all {n:,}" if n > 1 else "Approve it")
             + (
                 ("" if n == 1 else f" {within[1]}")
@@ -4400,7 +5030,13 @@ def _sure_banner(
             key=f"{key}_bulk",
             type="primary",
             disabled=desk.going(m, f"approve_{key}"),
-        ):
+            on_click=press,
+            args=([(str(r["item_type"]), str(r["item_id"]), int(r["version"])) for r in sure],),
+        )
+        if shown:
+            sure = [r for r in sure if (str(r["item_type"]), str(r["item_id"]), int(r["version"])) in shown]
+            if not sure:
+                st.toast("These drafts have changed since the page was shown. Look again before you approve.")
             todo = {t: [str(r["item_id"]) for r in sure if r["item_type"] == t] for t in types}
             version = {(str(r["item_type"]), str(r["item_id"])): int(r["version"]) for r in rows}
 
@@ -4409,9 +5045,9 @@ def _sure_banner(
                     _recheck_due(t)
                 _approve_many(m, key, {t: ids for t, ids in todo.items() if ids}, version)
 
-            if n > 1 and "table_key" in types:
+            if len(sure) > 1 and todo.get("table_key"):
                 _keys_dialog(m, key, sure, go)
-            else:
+            elif sure:
                 go()
     if show:  # these first, so that they are the ones someone looks at
         first = {(r["item_type"], r["item_id"]) for r in sure}
@@ -4493,6 +5129,13 @@ def _review_list(
     page = min(int(st.session_state.get(f"{key}_page", 0)), pages - 1)
     start = page * page_size
     going = desk.going(m, f"approve_{key}")
+    day: dict[str, dict[str, str]] = {}
+    if kpis := [r for r in rows[start : start + page_size] if r["item_type"] == "kpi"]:
+        from gaia.ui.build import kpi_day
+
+        day = kpi_day(
+            m, kpis, f"wait_{key}", say=key.startswith("queue")
+        )  # the library says it for its own list
     for r in rows[start : start + page_size]:
         t, iid = r["item_type"], r["item_id"]
         # already being approved with the others
@@ -4500,6 +5143,12 @@ def _review_list(
         with st.container(border=True, key=f"rc_{key}_{iid}"):
             c = st.columns([3, 1.4], vertical_alignment="center")
             c[0].markdown(_card(r, thr), unsafe_allow_html=True)
+            if alone := alone_why(str(t), r, thr):
+                c[0].markdown(f'<div class="gaia-meta">{html.escape(alone)}</div>', unsafe_allow_html=True)
+            if t == "kpi" and (now := day.get(str(r["kpi_id"]))):
+                c[0].markdown(f"**{md_plain(now['says'])}**")
+                if now["copies"]:
+                    c[0].warning(now["copies"], icon=":material/content_copy:")
             act = c[1].container(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
@@ -4532,7 +5181,7 @@ def _review_list(
                     help=problem or ("Gaia is approving it now." if busy else None),
                 ) and _guard(m.approve, t, iid):
                     _recheck_due(t)
-                    _remember(key, f"Approved: {r.get('title') or iid}.", [(t, str(iid), int(r["version"]))])
+                    _remember(key, f"Approved: {_approved_what(r)}.", [(t, str(iid), int(r["version"]))])
                     st.rerun()
                 with act.popover("Reject", key=f"{key}_rej_{iid}"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
@@ -4980,12 +5629,30 @@ def _write_rule(m: AppModel) -> None:
         if missing:
             st.caption(f"Still needed: {missing}.")
         if st.button("Test and propose", type="primary", disabled=bool(missing), key="wr_go"):
-            out = _guard(m.write_rule, asset, rtype, column or "", params, sev, desc)
-            if out:
-                if out["errors"]:
-                    st.error("; ".join(out["errors"]))
-                else:
-                    st.success("Proposed. Find it under To review, in Quality.")
+            st.session_state.pop("wr_made", None)
+            out = _guard(m.write_rule, asset, rtype, column or "", params, sev, desc, _said=lambda _: "")
+            if out and out["errors"]:
+                st.error("; ".join(out["errors"]))
+            elif out:
+                st.session_state["wr_made"] = (out["rule_id"], bool(out["proposed"]))
+        if made := st.session_state.get("wr_made"):
+            made_strip(m, "wr", made[0], "Proposed" if made[1] else "This rule is there already")
+
+
+def made_strip(m: AppModel, key: str, rule_id: str, head: str) -> None:
+    """The rule somebody just wrote: what it finds today, and the way to it."""
+    try:
+        r = m.review.get("dq_rule", rule_id)
+    except KeyError:
+        return
+    bad, seen = int(r.get("dryrun_rows_failed") or 0), int(r.get("dryrun_rows_checked") or 0)
+    waits = r["status"] in WAITING
+    found = f" Today {bad:,} of {seen:,} rows ({share(bad, seen)}) break it." if seen and waits else ""
+    state = "" if waits else f" It is {ITEM_STATUS.get(str(r['status']), str(r['status'])).lower()}."
+    with st.container(key=f"okstrip_{key}_rule", horizontal=True, vertical_alignment="center"):
+        st.markdown(f"**{head}:** {html.escape(rule_words.said(r))}{state}{found}", width="stretch")
+        if st.button("Open to decide" if waits else "Open the rule", key=f"{key}_open"):
+            _open_item("dq_rule", rule_id)
 
 
 def _rule_files(m: AppModel) -> None:
@@ -5025,9 +5692,10 @@ def _rule_files(m: AppModel) -> None:
             st.caption("No rules yet.")
         up = st.file_uploader("Import rules (YAML)", type=["yaml", "yml"], key="rf_up")
         if up is not None and st.button("Import and test", key="rf_go", type="primary"):
-            out = _guard(m.import_rules, up.getvalue().decode("utf-8"))
+            out = _guard(m.import_rules, up.getvalue().decode("utf-8"), _said=lambda _: "")
             if out:
-                st.success(f"{out['proposed']} rules proposed for review.")
+                if out["proposed"] or not out["errors"]:
+                    st.success(f"{_many(out['proposed'], 'rule')} proposed for review.")
                 if out["errors"]:
                     st.error("Skipped: " + "; ".join(out["errors"]))
 
@@ -5058,7 +5726,7 @@ def _row_filter_form(m: AppModel, pid: str) -> None:
 
 
 def mapping_workbench() -> None:
-    from gaia.ui import build, job_status
+    from gaia.ui import address, build, job_status
 
     m = _model()
     head = _header(
@@ -5080,6 +5748,11 @@ def mapping_workbench() -> None:
             ss["np_goal"] = str(goal.get("goal") or "")
             ss["np_open"] = True
             ss["wizard_mapping"] = 0
+    said = address.opened(
+        _URLS["Mapping workbench"], lambda: {"project": str(ss.get("map_project") or "")} if projects else {}
+    )
+    if said and said.get("project") in names_by_id and not goal["_fresh"]:
+        ss["map_project"] = said["project"]  # a reload, a bookmark or Back
     pid: str | None = None
     if (made := ss.pop("np_made", None)) in names_by_id:
         ss["map_project"] = made
@@ -5087,17 +5760,36 @@ def mapping_workbench() -> None:
         names = {p["project_id"]: p["name"] for p in projects}
         if ss.get("map_project") not in names:
             ss["map_project"] = ss["map_last"] if ss.get("map_last") in names else projects[0]["project_id"]
-        pid = head.selectbox(
-            "Project",
-            list(names),
-            format_func=lambda i: f"Project: {names[i]}",
-            key="map_project",
-            width=280,
-            label_visibility="collapsed",
-            on_change=lambda: ss.update(np_open=False),  # picking a project leaves the form for a new one
-        )
+        if ss.get("np_open") and not ss.get("wizard_mapping"):  # the form is not about any of them
+            pid = ss["map_project"]
+            head.selectbox(
+                "Project",
+                ["", *names],
+                format_func=lambda i: f"Project: {names[i]}" if i else "New project, not saved yet",
+                key="map_project_new",
+                width=280,
+                label_visibility="collapsed",
+                on_change=lambda: ss.update(
+                    np_open=False, map_last=ss["map_project_new"], map_project=ss["map_project_new"]
+                ),
+            )
+            _crumb("New project")
+        else:
+            pid = head.selectbox(
+                "Project",
+                list(names),
+                format_func=lambda i: f"Project: {names[i]}",
+                key="map_project",
+                width=280,
+                label_visibility="collapsed",
+                on_change=lambda: ss.update(np_open=False),  # picking a project leaves the form for a new one
+            )
+            _crumb(names[pid])
         ss["map_last"] = pid
-        _crumb(names[pid])
+        if ss.get("_undo_of") not in (None, pid):
+            _forget_undo()  # its Undo would take back what was decided for another table
+        ss["_undo_of"] = pid
+    address.update()
     if ss.pop("np_not_deployed", False):
         st.warning(
             "Project saved, but Gaia couldn't start proposing: the Mapping jobs aren't deployed, or the app "
@@ -5185,10 +5877,33 @@ STRATEGY_LABEL = {
 PRIVILEGE_LABEL = {"SELECT": "Read the table", "MODIFY": "Change the table's data"}
 
 
+def _sees(row: dict[str, Any], c: dict[str, Any]) -> None:
+    """Two boxes: who sees what after an access change, the same on its page and in the list."""
+    st.markdown(
+        '<div class="sees">'
+        + "".join(
+            f"<div>{html.escape(x['who'])}<b>{html.escape(x['value'])}</b>{html.escape(x['text'])}</div>"
+            for x in c["sees"]
+        )
+        + "</div>"
+        + ('<div class="gaia-meta">Example values, not your data.</div>' if row["kind"] == "mask" else ""),
+        unsafe_allow_html=True,
+    )
+
+
+def _still_checking(m: Any) -> None:
+    from gaia.ui import job_status
+
+    st.info("Gaia is checking this against the table. It can be approved in a few minutes.")
+    job_status.watch(m, {"gaia-gov-apply": None})  # the page says so by itself when it is done
+
+
 def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) -> None:
     """One access change (D-171): what changes for people, the exact statements, then the decision."""
     c = d["control"]
-    st.markdown(f"**What changes:** {row.get('summary')}")
+    if row["status"] in WAITING:
+        _sees(row, c)
+    st.markdown(f"**What changes:** {c['summary']}")
     st.markdown(f"**Why:** {row.get('rationale') or '-'}")
     if d["evidence"]:
         st.markdown("**Evidence**")
@@ -5217,7 +5932,7 @@ def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) 
         if row.get("publish_error"):
             st.error(f"Gaia couldn't check this against the table: {_err(str(row['publish_error']))}")
         else:
-            st.info("Gaia is checking this against the table. It can be approved in a few minutes.")
+            _still_checking(m)
     elif row.get("publish_error"):
         st.error(_err(str(row["publish_error"])))
     if m.can_audit():
@@ -5231,7 +5946,35 @@ def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) 
     else:
         _decided_control(m, item_id, row, c)
     with st.expander("History"):
-        _history(d)
+        _control_history(d)
+
+
+def _control_history(d: dict[str, Any]) -> None:
+    """The versions of an access change. Each says whether it was the change or taking it off again."""
+
+    def became(r: dict[str, Any]) -> str:
+        status = str(r.get("status") or "")
+        if status == "published":
+            return "Taken off" if r.get("operation") == "remove" else "Put in place"
+        return ITEM_STATUS.get(status, status)
+
+    _table(
+        _df(
+            [
+                {
+                    "Change": str(r.get("title") or ""),
+                    "Status": became(r),
+                    "Asked for by": _who_words(r.get("proposed_by")),
+                    "Asked": _near(r.get("proposed_at")),
+                    "Decided by": _who_words(r.get("reviewer")),
+                    "Decided": _near(r.get("reviewed_at")),
+                    "Note": r.get("review_note") or "",
+                }
+                for r in d["history"]
+            ]
+        ),
+        hide_index=True,
+    )
 
 
 def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:
@@ -5279,7 +6022,7 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
         status, ITEM_STATUS.get(status, status)
     )
     if status == "published" and row["operation"] == "remove":
-        label = "Done"
+        label = "Taken off"
     by = f" · approved by {row['reviewer']}, {_near(row.get('reviewed_at'))}" if row.get("reviewer") else ""
     if status == "rejected" and row.get("reviewer"):
         by = f" by {row['reviewer']}, {_near(row.get('reviewed_at'))}"
@@ -5296,9 +6039,10 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
         )
         return
     removable = c["in_place"] and row["kind"] != "owner"
-    if not m.can_propose_access() or not (removable or status in ("rejected", "drifted")):
+    off = status == "published" and row["operation"] == "remove"
+    if not m.can_propose_access() or not (removable or off or status in ("rejected", "drifted")):
         return
-    verb = "Propose removing it" if removable else "Propose it again"
+    verb = "Propose removing it" if removable else "Propose putting it back" if off else "Propose it again"
     st.caption(
         "Nothing changes yet. It waits under Governance, Review changes, until it's approved there."
         if removable
@@ -5317,13 +6061,17 @@ def _groups(text: str) -> list[str]:
 
 def _propose_control(m: Any, gov: dict[str, Any]) -> None:
     """A person's own proposal: pick the table and what should change."""
-    from gaia.domain.governance import filterable, strategies_for
+    from gaia.domain.governance import filterable
+    from gaia.domain.sensitivity import name_category
 
     if not m.can_propose_access():
         return
     cfg = gov["cfg"]
-    with st.expander("More options"):
-        st.markdown("**Propose a change yourself**")
+    with st.expander("Propose a change yourself", icon=":material/add:"):
+        st.caption(
+            "Hide a column, limit rows, or change who can read or owns a table. It waits in the list above until someone "
+            "approves it."
+        )
         c = st.columns(2)
         kinds = [k for k in CONTROL_KIND if k != "policy_tag" or cfg.policy_tag_key]
         kind = c[0].selectbox("What", kinds, format_func=lambda k: CONTROL_KIND[k], key="gv_kind")
@@ -5333,44 +6081,64 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
             return
         types = m.column_types(asset)
         values: dict[str, Any] = {}
+        known = m.access_groups()
+        masked = m.masked_by_gaia(asset) if kind in ("mask", "row_filter") else {}
+
+        def said(n: str) -> str:
+            return f"{n} (already masked)" if n.lower() in masked else n
+
         c = st.columns(2)
         if kind == "mask":
-            col = c[0].selectbox("Column", list(types), key="gv_col")
+            open_first = sorted(types, key=lambda n: n.lower() in masked)
+            col = c[0].selectbox("Column", open_first, format_func=said, key="gv_col")
             values = {
                 "column": col,
                 "strategy": c[1].selectbox(
                     "What others see",
-                    strategies_for(types.get(col, "string")),
+                    m.mask_ways(asset, str(col or "")),
                     format_func=lambda x: STRATEGY_LABEL[x],
                     key="gv_strategy",
                 ),
             }
-            who = st.text_input(
+            who = st.multiselect(
                 "Who sees real values",
+                list(dict.fromkeys([*known, *(x for x in gov["sees_values"] if "@" in x)])),
                 key="gv_clear",
-                placeholder=", ".join(gov["sees_values"]) or "e.g. hr-analysts",
-                help="Databricks account groups, or people by email, with commas between them. Empty uses the ones in Settings → Modules → Governance.",
+                accept_new_options=True,
+                placeholder="The same as in step 1",
+                help="Databricks account groups, or people by email. Empty uses the ones chosen in step 1.",
             )
-            if not _groups(who):
-                st.caption(
-                    f"Left empty: {', '.join(gov['sees_values'])} will see the real values."
-                    if gov["sees_values"]
-                    else "Left empty, nobody sees the real values: no group is set in Settings yet."
-                )
-            if _groups(who):
-                values["groups"] = _groups(who)
+            st.caption(
+                ("" if who else "Left empty, the choice of step 1 counts. ")
+                + m.who_really_sees(who or gov["sees_values"])
+                + " Everyone else sees the masked value."
+            )
+            if who:
+                values["groups"] = who
         elif kind == "row_filter":
-            codes = [n for n, t in types.items() if filterable(t)]
+            # a code first: Databricks refuses a masked column, and Gaia refuses personal data
+            codes = sorted(
+                (n for n, t in types.items() if filterable(t)),
+                key=lambda n: (n.lower() in masked, name_category(n) is not None),
+            )
             values["column"] = c[0].selectbox(
                 "Limit rows by",
                 codes,
+                format_func=said,
                 key="gv_fcol",
                 help="A code, like a region or site. Not personal data.",
             )
-            values["full_access"] = _groups(
-                c[1].text_input("Groups that see every row", key="gv_full", help="Separate with commas.")
+            values["full_access"] = c[1].multiselect(
+                "Groups that see every row",
+                known,
+                key="gv_full",
+                accept_new_options=True,
+                placeholder="Choose groups",
             )
-            st.caption("Which values each other group may see. Groups not listed see no rows.")
+            st.caption(
+                "Which values each other group may see. Groups not listed see no rows."
+                + (f" Groups Gaia knows: {', '.join(known[:12])}." if known else "")
+            )
             rules = st.data_editor(
                 pd.DataFrame([{"group": "", "values": ""}]),
                 num_rows="dynamic",
@@ -5394,10 +6162,29 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
                 "privilege": c[1].selectbox(
                     "Access", list(PRIVILEGE_LABEL), format_func=lambda x: PRIVILEGE_LABEL[x], key="gv_priv"
                 ),
-                "group": st.text_input("Group", key="gv_group", help="A group, never one person."),
+                "group": st.selectbox(
+                    "Group",
+                    list(dict.fromkeys([*known, "account users"])),
+                    index=None,
+                    key="gv_group",
+                    accept_new_options=True,
+                    placeholder="Choose a group",
+                    help="A group, never one person.",
+                )
+                or "",
             }
         elif kind == "owner":
-            values["group"] = c[0].text_input("New owner (a group)", key="gv_owner")
+            values["group"] = (
+                c[0].selectbox(
+                    "New owner (a group)",
+                    known,
+                    index=None,
+                    key="gv_owner",
+                    accept_new_options=True,
+                    placeholder="Choose a group",
+                )
+                or ""
+            )
         else:
             values["column"] = c[0].selectbox("Column", list(types), key="gv_tcol")
             if cfg.policy_tag_value:
@@ -5466,6 +6253,11 @@ def governance_screen() -> None:
         right=head,
         open_=frozenset({"who", "find", "review", "watch"}),
     )
+    if st.session_state.get("_step_at") != (
+        "governance",
+        2,
+    ):  # said once, not again when they come back to it
+        st.session_state.pop("wiz_gov_said", None)
 
 
 def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
@@ -5488,13 +6280,33 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         definition = st.text_area("Business definition", str(k.get("business_definition") or ""), height=80)
         note = st.text_input("Note (optional)", key=f"{key}_note_{kid}", placeholder="Why this change")
         saved = st.form_submit_button(button, type="primary")
+    asks = f"{key}_words_{kid}"
+    if saved:
+        st.session_state.pop(asks, None)
+        old = str(k.get("business_definition") or "").strip()
+        if sql.strip() != str(k["expression_sql"]).strip() and definition.strip() == old:
+            st.session_state[asks] = (sql, picked, definition, note, m.kpi_words(str(k["source_asset"]), sql))
+    if held := st.session_state.get(asks):  # the formula was changed and what it means wasn't
+        sql, picked, definition, note, said = held
+        st.warning(
+            "You changed the formula, and the definition still describes the one before."
+            + (f" Gaia suggests: “{said}”" if said else " Change it above, or save it as it is."),
+            icon=":material/edit_note:",
+        )
+        bar = button_row(f"{asks}_bar")
+        new = bool(said) and bar.button("Save with these words", type="primary", key=f"{asks}_new")
+        saved = new or bar.button("Save with the old words", key=f"{asks}_old")
+        definition = said if new else definition
     if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note)) is not None:
+        st.session_state.pop(asks, None)
         _formula_waits(row)
         if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
             m.start_job(PUBLISH_JOB, again=True)
-        _shut()
         _run().clear()
-        st.rerun()
+        if _waits(row):
+            _shut()
+            st.rerun()
+        _done(f"{k['name']} is saved as version {row['version']}. Gaia publishes it now.")
 
 
 def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
@@ -5507,7 +6319,18 @@ def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
         cols = m.kpi_columns(str(k["source_asset"]))
         dims = ", ".join(cols.get(d, d) for d in fix.get("dimensions") or [])
         st.caption(f"Broken down by {dims}." if dims else "No breakdown columns.")
-        if fix.get("same_number"):
+        if fix.get("built") is False:
+            st.caption(
+                "Gaia tried it on the table, and it runs. The app may not make views here, so it couldn't try it in the "
+                "metric view. When you approve it, the publishing job does that first, and it replaces nothing "
+                "if it fails."
+            )
+            if not fix.get("same_number"):
+                st.warning(
+                    "The formula that failed gives no number to compare with. Check that this one means the same.",
+                    icon=":material/warning:",
+                )
+        elif fix.get("same_number"):
             st.caption("Tested: it publishes and gives the same number as the certified calculation.")
         else:
             st.warning(
@@ -5618,10 +6441,12 @@ def _pick(
     blank: str | None = None,
     help: str | None = None,
     where: Any = None,
+    aside: str = "",
 ) -> str:
     """A dropdown of names read from the workspace. A name it doesn't list is typed in a box of its own: a
     dropdown that takes new names puts "Add: adm" above the match, and Return picks that. It falls back to a text
-    box when nothing can be listed. ``blank`` labels an empty choice."""
+    box when nothing can be listed. ``blank`` labels an empty choice. ``aside``: words for a box to tick under the
+    dropdown instead of a choice in it, which is gone as soon as someone types."""
     where = where or st
     try:
         opts = _option_list(kind, arg)
@@ -5630,7 +6455,15 @@ def _pick(
     if not opts:
         return str(where.text_input(label, current, key=key, help=help)).strip()
     first = [""] if blank is not None else []
-    choices = list(dict.fromkeys([*first, *([current] if current else []), OTHER_NAME, *opts]))
+    if aside:
+        box = where.container()
+        if where.checkbox(aside, key=f"{key}_aside"):
+            return str(
+                box.text_input(label, key=f"{key}_typed", placeholder="The exact name or email address")
+            ).strip()
+        where = box
+    other = [] if aside else [OTHER_NAME]
+    choices = list(dict.fromkeys([*first, *([current] if current else []), *other, *opts]))
     start = current if current in choices else choices[0] if first else opts[0]
     picked = where.selectbox(
         label,
@@ -5992,12 +6825,27 @@ def grant_reach(m: Any, patterns: list[str] | None = None, exclude: list[str] | 
             + "\n".join(f"- {_plain(x)}" for x in r["also_open"][:20])
             + (f"\n- and {more} more, listed at the end of the script" if more > 0 else "")
         )
-    if r["partly"]:
-        st.info(
-            f"You chose only part of {', '.join(map(_plain, r['partly']))}, so Gaia gets access table by table. The script "
-            "has a query that writes the lines for those tables. Run the query, then run the lines it returns. Do it "
-            "again when new tables arrive."
+    if r["temporary"]:
+        st.caption(
+            f"Temporary tables (names like {_names(r['temporary'])}) in the schemas Gaia writes to are open to it too. "
+            "Gaia doesn't read them."
         )
+    if r["partly"]:
+        whole = r["chosen_whole"]
+        part = [x for x in r["partly"] if x not in whole]
+        said = [f"You chose only part of {_names(part)}."] if part else []
+        if whole:
+            said.append(
+                f"In {_names(whole)}, Gaia leaves out tables with names like {_names(r['leaves_out'])}."
+            )
+        st.info(
+            f"{' '.join(said)} So Gaia gets access table by table. The script has a query that writes the lines for "
+            "those tables. Run the query, then run the lines it returns. Do it again when new tables arrive."
+        )
+
+
+def _names(xs: list[str]) -> str:
+    return ", ".join(map(_plain, xs))
 
 
 def _plain(name: str) -> str:
@@ -6009,8 +6857,8 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
         return
     with st.container(key="notestrip_grants", horizontal=True, vertical_alignment="center"):
         st.markdown(
-            f"**Gaia can't read {', '.join(waiting)} yet.** Someone who manages it in Databricks runs the script below. "
-            "Then press Try again.",
+            f"**Gaia can't read {', '.join(waiting)} yet.** You chose tables there. Someone who manages it in Databricks "
+            "runs the script below. Then press Try again.",
             width="stretch",
         )
         if st.button("Try again", key="scope_try"):
@@ -6021,13 +6869,13 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
                 st.toast("Gaia still can't read them. Has the script been run?", icon=":material/lock:")
                 return
             if still:  # only reading them shows whether the script has been run
-                _start(m, "gaia-core-discover", "Look for the tables")
+                _start(m, "gaia-core-discover", "Find and describe tables")
                 return
             if still is not None:
                 st.toast("Gaia can read them now.")
             _reload()
     if m.is_admin():
-        with st.expander("The script that gives Gaia access", icon=":material/key:", expanded=True):
+        with st.expander("The script that gives Gaia access", icon=":material/key:"):
             st.caption(
                 "It lets Gaia read these tables and write their descriptions. Gaia doesn't run it itself."
             )
@@ -6492,17 +7340,16 @@ def pipelines_screen() -> None:
     if pls:
         names = {p["pipeline_id"]: f"{control._area(p)}  ({p['name']})" for p in pls}
         if goal["_fresh"] and goal.get("pipeline") in names:
-            ss["pipe_pick"], ss["pipe_chosen"] = goal["pipeline"], True
+            ss["pipe_pick"] = goal["pipeline"]
         if (nxt := ss.pop("pipe_next", None)) in names:
-            ss["pipe_pick"], ss["pipe_chosen"] = nxt, True
-        if fresh := ss.get("pipe_pick") not in names:
-            last = ss.get("pipe_last")
-            ss["pipe_pick"] = last if last in names else pls[0]["pipeline_id"]
-            ss.pop("pipe_chosen", None)
-        # a step opens on a pipeline with something to do there, unless this person picked one
-        if (fresh or ss.get("pipe_step") != step) and not ss.get("pipe_chosen"):
-            ss["pipe_pick"] = control.with_work(m, pls, step, ss["pipe_pick"])
-        ss["pipe_step"] = step
+            ss["pipe_pick"] = nxt
+        if ss.get("pipe_pick") not in names:
+            # the one this person was on, also after a reload. Only the first visit looks for one with work: another
+            # step that changes the pipeline puts "Approve code" under someone's hand for the wrong one
+            was = next(
+                (x for x in (ss.get("pipe_last"), st.query_params.get("pipeline")) if x in names), None
+            )
+            ss["pipe_pick"] = was or control.with_work(m, pls, step, str(pls[0]["pipeline_id"]))
         pid = head.selectbox(
             "Pipeline",
             list(names),
@@ -6510,8 +7357,10 @@ def pipelines_screen() -> None:
             key="pipe_pick",
             width=280,
             label_visibility="collapsed",
-            on_change=lambda: ss.update(pipe_chosen=True),
         )
+        # from the second drawing on: naming it at once would add a step the browser's Back can't get past
+        if ss.get("pipe_last") and pid and st.query_params.get("pipeline") != pid:
+            st.query_params["pipeline"] = pid
         ss["pipe_last"] = pid
     d = m.pipeline(pid) if pid else None
     _wizard(
@@ -6772,6 +7621,7 @@ def _page(m: AppModel) -> None:
         st.error(_err(e))
         return
     _sidebar(m)
+    address.leave()
     st.session_state["_step_at"] = None  # set by a page that has steps
     # The default page is served at "/" only, so a read-only user's Audit page gets a landing that
     # forwards to it and keeps /audit routable.
@@ -6820,6 +7670,8 @@ def _page(m: AppModel) -> None:
         st.session_state["_at"] = page.title
         st.session_state.pop("intent_open", None)
         st.session_state.pop("home_new", None)
+        for k in ("wiz_gov_said", "queue_access_said"):  # what a decision did is said until the page is left
+            st.session_state.pop(k, None)
     desk.tell(m, page.title)
     title = page.title
     st.session_state["_who"] = m.actor.name
@@ -6835,6 +7687,8 @@ def _page(m: AppModel) -> None:
     )
     shell.top_bar(m, _path(m, page.title), known, _run())
     page.run()
+    if st.session_state.pop("_held", False):
+        _hold()  # again: the drafts were drawn after the message
     st.session_state["_page_drawn"] = page.url_path  # so a page knows when someone has just come to it
     _close_popover()
 

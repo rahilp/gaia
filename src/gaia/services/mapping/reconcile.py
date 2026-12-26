@@ -46,6 +46,20 @@ def _through_an_item(expr: str) -> bool:
     return isinstance(node, exp.Column)
 
 
+def _before_formula(expr: str, by_alias: dict[str, set[str]]) -> tuple[str, str] | None:
+    """(the column's name, its SQL) when a formula works a number out from exactly one column. The formula stands on
+    both sides of the comparison, so only the column as it is in the source shows what the formula changed."""
+    with contextlib.suppress(ExprError, sqlsafe.UnsafeSQL):
+        tree = sqlsafe.parse_one(qualify_expr(expr, by_alias)[0])
+        while isinstance(tree, exp.Paren | exp.Cast):
+            tree = tree.this
+        cols = {c.sql(dialect="databricks"): c for c in tree.find_all(exp.Column)}
+        if not isinstance(tree, exp.Column) and len(cols) == 1:
+            sql, col = next(iter(cols.items()))
+            return col.name, sql
+    return None
+
+
 def _default(c: TargetColumn) -> str | bool | None:
     """The column's default as it goes into the SQL; None when it has none, False when it can't be used."""
     if c.null_policy != "default" or c.default is None:
@@ -103,6 +117,16 @@ def spec(
         and (maps.get(c.name.lower()) or {}).get("transform_type") != "default"  # COALESCE changes nulls
         and _default(c) is not False  # a default that can't be used stops the code (target.finish)
     ]
+    raw: dict[str, tuple[str, str]] = {}
+    for c in model.columns:
+        k, held = c.name.lower(), maps.get(c.name.lower()) or {}
+        if c.type.split("(")[0] not in AMOUNT or c.business_key or c.name == period:
+            continue
+        summed = _SUM.match(agg_exprs.get(k, ""))
+        if summed or (not agg_exprs and held.get("status") in ("approved", "published")):
+            formula = summed.group(1) if summed else str(held.get("transform_expr") or "")
+            if formula and (got := _before_formula(formula, by_alias)):
+                raw[c.name] = got
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
     cols = [f"{e} AS k{i}" for i, e in enumerate(keys.values())]
     if period:
@@ -115,6 +139,7 @@ def spec(
         if default := _default(tc):
             v = f"COALESCE({v}, CAST({default} AS {sql_type(tc.type)}))"
         cols.append(f"CAST({v} AS STRING) AS c{i}")
+    cols += [f"{sql} AS r{i}" for i, (_, sql) in enumerate(raw.values())]
     rn = ""
     if order and keys:
         rn = f", ROW_NUMBER() OVER (PARTITION BY {', '.join(keys.values())} ORDER BY {order}) AS gaia_rn"
@@ -127,6 +152,11 @@ def spec(
         out["source_sql"] = f"SELECT {per} AS period, {sums} FROM ({inner}) s{one} GROUP BY 1"
         if rn:
             out["all_rows_sql"] = f"SELECT {per} AS period, {sums} FROM ({inner}) s GROUP BY 1"
+    if raw:
+        out["raw"] = [{"column": c, "source_column": name} for c, (name, _) in raw.items()]
+        # a text that isn't a number counts as none: a formula may read one to work a number out
+        adds = ", ".join(f"SUM(TRY_CAST(CAST(r{i} AS STRING) AS DOUBLE)) AS r{i}" for i in range(len(raw)))
+        out["raw_sql"] = f"SELECT {adds} FROM ({inner}) s{one}"
     if keys:
         kl = ", ".join(f"k{i}" for i in range(len(keys)))
         out["keys_sql"] = f"SELECT COUNT(DISTINCT {kl}) AS n FROM ({inner}) s"
@@ -137,6 +167,20 @@ def spec(
 
 def _period(v: Any) -> str:
     return str(v)[:7] if v is not None else "all"
+
+
+def _raw_totals(g: Gaia, rec: dict[str, Any], view: str) -> list[dict[str, Any]]:
+    """Each source column a formula reads, added up as it is, beside what the new table has. Never a failure: a
+    formula is there to change a number. A column that holds no numbers is left out."""
+    names = [r["column"] for r in rec["raw"]]
+    adds = ", ".join(f"SUM(CAST({_q(c)} AS DOUBLE)) AS t{i}" for i, c in enumerate(names))
+    was = g.engine.sql(rec["raw_sql"])[0]
+    now = g.engine.sql(f"SELECT {adds} FROM {view}")[0]
+    return [
+        {**r, "source": round(float(was[f"r{i}"]), 2), "target": round(float(now[f"t{i}"] or 0), 2)}
+        for i, r in enumerate(rec["raw"])
+        if was.get(f"r{i}") is not None
+    ]
 
 
 def check(g: Gaia, rec: dict[str, Any], view: str, rejected: int) -> dict[str, Any]:
@@ -179,6 +223,8 @@ def check(g: Gaia, rec: dict[str, Any], view: str, rejected: int) -> dict[str, A
                 rows.append(row)
         out["amounts"] = rows
         out["ok"] &= all(r["ok"] for r in rows)
+    if rec.get("raw_sql"):
+        out["raw"] = _raw_totals(g, rec, view)
     if rec.get("keys_sql"):
         s = int(g.engine.sql(rec["keys_sql"])[0]["n"] or 0)
         kl = ", ".join(_q(k) for k in rec["keys"])

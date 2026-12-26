@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -29,6 +30,7 @@ from gaia.services.mapping.reads import shown_refs
 from gaia.services.masking import Sensitivity
 from gaia.services.platform_writes import earlier_writes, platform_write
 
+log = logging.getLogger(__name__)
 WRITER = "gaia:map-writer"
 _PII_RANK = {"none": 0, "possible": 1, "likely": 2}
 
@@ -154,9 +156,12 @@ def flow_back_meanings(
         direct = bool(filled) and all(
             m["transform_type"] in ("direct", "cast", "rename", "default") for m in filled
         )
-        bname = (src_meaning.get("business_name") if direct and src_meaning else None) or c.name.replace(
-            "_", " "
-        ).title()
+        own = c.name.replace("_", " ").title()
+        bname = str((src_meaning.get("business_name") if direct else None) or own)
+        # The name and the text come from one source: this column's own description isn't put under the name of the
+        # column it is filled from ("Updated Timestamp", when the row was loaded).
+        if c.description and c.description != src_meaning.get("description") and bname.lower() != own.lower():
+            bname = own
         stype = (
             src_meaning.get("semantic_type")
             if direct
@@ -210,6 +215,12 @@ def flow_back_meanings(
             "published_hash": None,
             "publish_error": None,
         }
+        if (
+            cur is not None
+            and cur["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
+            and not str(cur.get("proposed_by") or "").startswith("mapping:")
+        ):
+            continue  # a person approved this text, and building the table again doesn't change it
         if (
             cur is not None
             and cur["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
@@ -465,10 +476,14 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
         g.admin_principal(),
     )
     register_asset(g, target, owner)
-    from gaia.services.publish import publish_item
+    from gaia.services.publish import publish_item, put_back_texts
 
     for m in flow_back_meanings(g, str(row["project_id"]), target, str(row.get("reviewer") or WRITER), row):
         publish_item(g, "column_meaning", m)
+    try:
+        put_back_texts(g, target.asset_id)  # building it again took the approved texts off
+    except Exception as e:  # the table is built; the check for outside changes puts back what is missing
+        log.warning("texts of %s not put back: %s", target.asset_id, scrub_error(e))
     if "quality" in items.installed_modules(g.store):
         propose_target_rules(g, str(row["project_id"]), target, owner)
     for h in items.history(g.store, "map_artifact", row["artifact_id"]):

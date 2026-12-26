@@ -210,6 +210,32 @@ def test_changing_the_formula_on_the_review_page_is_not_an_approval(fg) -> None:
     assert done["expression_sql"] == "AVG(AMT - COALESCE(RFND_AMT, 0))"
 
 
+def test_a_changed_formula_is_checked_before_it_is_saved(fg) -> None:
+    """Edit and approve took a column that isn't there, and it only failed when the job published it."""
+    row = AppModel(fg, ENGINEER).define_kpi("Tax in all", TXN, "SUM(TAX_AMT)", "All tax.", [])
+    m, kid = AppModel(fg, ADMIN), row["kpi_id"]
+    for bad, said in (("SUM(TAX_AMTT) / COUNT(*)", "no column called TAX_AMTT"), ("TAX_AMT", "one number")):
+        with pytest.raises(ValueError, match=said):
+            m.approve("kpi", kid, edits={"expression_sql": bad})
+    assert current(fg, kid)["version"] == row["version"] and current(fg, kid)["status"] in WAITING
+    done = m.approve("kpi", kid)
+    with pytest.raises(ValueError, match="no column called TAX_AMTT"):
+        m.fix_kpi(kid, "SUM(TAX_AMTT)", [], "All tax.", "typo")
+    with pytest.raises(ValueError, match="no column called TAX_AMTT"):
+        m.review.change("kpi", kid, ADMIN, edits={"expression_sql": "SUM(TAX_AMTT)"})
+    assert current(fg, kid)["version"] == done["version"]
+
+
+def test_an_official_kpi_shows_today_and_where_it_is_used(fg) -> None:
+    m = AppModel(fg, ADMIN)
+    kpi = next(k for k in fg.store.select("gaia_kpis", {"is_current": True, "status": "published"}))
+    got = m.kpis_today([kpi])[kpi["kpi_id"]]
+    assert any(c.isdigit() for c in got["says"])
+    assert m.item("kpi", kpi["kpi_id"])["today"]
+    # an idea for a KPI that is official already isn't offered
+    assert m.kpi_like(kpi["name"], kpi["source_asset"], kpi["expression_sql"])
+
+
 def test_a_kpi_waiting_for_review_is_not_approved_through_the_edit_form(fg) -> None:
     """Fix wrote an approved version over whatever was current, so the author of a waiting KPI who may approve
     on the table could certify it alone."""

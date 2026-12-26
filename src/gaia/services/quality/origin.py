@@ -111,6 +111,7 @@ def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict
         return {
             **out,
             "why": NOT_ONE_COLUMN,
+            "column": None,
         }
     here = g.engine.table_name(asset)
     known = {str(a["asset_id"]).lower() for a in g.store.select("gaia_assets", {"in_scope": True})}
@@ -216,6 +217,13 @@ def _stands_out(
     out: list[str] = []
     bad = f"SUM(CASE WHEN {c.fail_expr} THEN 1 ELSE 0 END)"
     skip = {x.lower() for x in c.columns}
+    from gaia.services.quality.drafting import _names
+
+    names = _names(g, asset.asset_id)
+
+    def called(col: ColumnSchema) -> str:
+        return names.get(col.name.lower()) or names.get(col.name) or col.name
+
     groups = [
         x
         for x in schema.columns
@@ -231,7 +239,7 @@ def _stands_out(
             v = "blank" if r["v"] is None else str(r["v"])
             if _plain(g, [v]):
                 all_ = "All" if f >= res.rows_failed else f"{f / res.rows_failed:.0%}"
-                out.append(f"{all_} of the failing rows have {x.name} {v if v == 'blank' else repr(v)}.")
+                out.append(f"{all_} of the failing rows have {called(x)} {v if v == 'blank' else repr(v)}.")
     days = [x for x in schema.columns if x.data_type.lower().startswith(("date", "timestamp")) and open_(x)]
     for x in [d for d in days if d.name.lower() not in skip][:2]:
         d = f"CAST({_q(x.name)} AS DATE)"
@@ -240,8 +248,14 @@ def _stands_out(
             f"SELECT CAST(MIN({when}) AS STRING) AS a, CAST(MAX({when}) AS STRING) AS b, "
             f"DATEDIFF(MAX({when}), MIN({when})) AS span, DATEDIFF(MAX({d}), MIN({d})) AS whole FROM {here}"
         )[0]
-        if r["a"] and r["whole"] and int(r["span"] or 0) <= 0.5 * int(r["whole"]):
-            out.append(f"The failing rows have {x.name} from {r['a']} to {r['b']}.")
+        if not (r["a"] and r["whole"] and int(r["span"] or 0) <= 0.5 * int(r["whole"])):
+            continue
+        # one date far in the past makes the whole period long: the days must also hold only some of the rows
+        n = g.engine.sql(
+            f"SELECT COUNT(*) AS n FROM {here} WHERE {d} BETWEEN DATE'{r['a']}' AND DATE'{r['b']}'"
+        )[0]["n"]
+        if int(n or 0) <= 0.6 * max(res.rows_checked, 1):
+            out.append(f"The failing rows have {called(x)} from {r['a']} to {r['b']}.")
     return out
 
 
@@ -364,8 +378,43 @@ def answered(g: Gaia, row: Row, rest: list[dict[str, Any]]) -> None:
 
 
 # For the person who can fix it ------------------------------------------------------------------------------
-def note(row: Row, rule: str, values: Sequence[Mapping[str, Any]] = ()) -> str:
-    """A message to copy and send to whoever owns the place where it started. Gaia sends nothing."""
+def with_rows(
+    note: str,
+    rows: Sequence[Mapping[str, Any]],
+    failing: int,
+    *,
+    hidden: Sequence[str] = (),
+    query: str = "",
+) -> str:
+    """``note`` with some failing rows as this person sees them, so the owner finds them. ``hidden``: the columns
+    that are left out of those rows; ``query``: what finds every row, for the owner to run with their own access."""
+    out = [note]
+    if rows:
+        head = "Some of the rows:" if len(rows) < failing else "The rows:" if failing > 1 else "The row:"
+        lines = [
+            "- " + ", ".join(f"{k}: {'(blank)' if v is None else v}" for k, v in r.items()) for r in rows
+        ]
+        out += ["", head, *lines]
+    if hidden:
+        one = len(hidden) == 1
+        out += [
+            "",
+            f"{' and '.join(hidden)} {'is' if one else 'are'} left out here, because Gaia hides "
+            f"{'it' if one else 'them'}. "
+            + (
+                "To see every row, run this in Databricks with your own access:"
+                if query
+                else "To see the rows, open this rule in Gaia under Data quality, Fix what fails."
+            ),
+        ]
+        if query:
+            out += ["", query]
+    return "\n".join(out)
+
+
+def note(row: Row, rule: str, values: Sequence[Mapping[str, Any]] = (), advice: str = "") -> str:
+    """A message to copy and send to whoever owns the place where it started. Gaia sends nothing. ``advice``: what
+    Gaia would look at first."""
     d = items.loads(row["detail_json"], {})
     n = int(row["rows_failed"] or 0)
     where = f"{row['started_at_asset']}" + (
@@ -375,9 +424,10 @@ def note(row: Row, rule: str, values: Sequence[Mapping[str, Any]] = ()) -> str:
     out = [
         "Hi,",
         "",
-        f"{n:,} {'row' if n == 1 else 'rows'} in {row['asset_id']} break this rule: {rule}",
+        f"{n:,} {'row' if n == 1 else 'rows'} in {row['asset_id']} {'breaks' if n == 1 else 'break'} this rule: {rule}",
         "",
-        str(row["summary"]),
+        *([] if row["summary"] == NOT_ONE_COLUMN else [str(row["summary"])]),
+        *([advice] if advice else []),
         *d.get("facts", []),
         "",
         f"Could you correct it where the data comes from: {where}{system}?",

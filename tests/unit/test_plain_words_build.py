@@ -117,10 +117,25 @@ def test_a_table_built_before_is_not_none_built() -> None:
 def _next_page() -> None:
     from gaia.ui.screens import _another_opened
 
-    _another_opened("Approved: Clean up refunds.")
+    _another_opened()  # what was decided is said above it, with its Undo
 
 
 def test_the_next_item_says_it_took_the_place_of_the_last() -> None:
     at = AppTest.from_function(_next_page, default_timeout=60).run()
     assert not at.exception
-    assert at.info[0].value == "Approved: Clean up refunds. This is the next one that waits."
+    assert at.info[0].value == "This is the next one that waits."
+
+
+def test_a_build_that_was_cut_off_isnt_being_built() -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from gaia.ui.model import AppModel
+
+    def stopped(minutes: int, busy: bool, status: str = "approved") -> bool:
+        m = SimpleNamespace(job_state=lambda job: SimpleNamespace(busy=busy))
+        at = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat()
+        return AppModel.build_stopped.__wrapped__(m, {"status": status, "reviewed_at": at})  # type: ignore[arg-type]
+
+    assert stopped(10, busy=False)
+    assert not stopped(10, busy=True) and not stopped(1, busy=False) and not stopped(10, False, "published")

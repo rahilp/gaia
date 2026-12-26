@@ -53,14 +53,33 @@ def _source(plan: MatchPlan, asset: str) -> Any:
     return next((s for s in plan.sources if s.asset == asset), None)
 
 
+def own_number(plan: MatchPlan, name: str, two: list[str], checks: dict[str, Any]) -> bool:
+    """Whether these two tables each give out their own value of this field, so that a different one says nothing."""
+    if two[0] == two[1]:  # two rows of one list always have two numbers there
+        s = _source(plan, two[0])
+        cols = plan.field(name).columns.get(two[0]) or []
+        return s is not None and [c.lower() for c in cols] == [k.lower() for k in s.key]
+    return any(x[0] == name and set(x[1:]) == set(two) for x in checks.get("own") or [])
+
+
 def verdicts(row: Row, pair: Row) -> dict[str, Any]:
     """How each field compares, without any value."""
     plan, said = plan_of(row), items.loads(pair.get("verdicts_json"), {}) or {}
+    checks = items.loads(row.get("checks_json"), {}) or {}
+    two = [str(pair[f"{s}_asset"]) for s in SIDES]
     systems = [getattr(_source(plan, str(pair[f"{s}_asset"])), "system", "") for s in SIDES]
     return {
         "systems": systems,
         "assets": [str(pair[f"{s}_asset"]) for s in SIDES],
-        "fields": [{"name": f.name, "verdict": said.get(f.name, "missing")} for f in plan.fields],
+        "fields": [
+            {
+                "name": f.name,
+                "kind": f.kind,
+                "verdict": said.get(f.name, "missing"),
+                "own": own_number(plan, f.name, two, checks),
+            }
+            for f in plan.fields
+        ],
     }
 
 

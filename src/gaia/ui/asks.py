@@ -8,9 +8,11 @@ import html
 import json
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from gaia.domain.keys import missing_part
+from gaia.domain.rule_words import share
 from gaia.services.mapping.copies import is_copies
 from gaia.services.review import asks_if_personal
 
@@ -58,14 +60,20 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
     if tried:
         why = "Gaia couldn't try this rule on today's data, so it can't say how many rows break it."
     elif bad and whole:
-        why = "Today's data breaks it. Approve it if the data is late or incomplete, and reject it if this is normal."
+        why = "Today's data breaks it. " + str(
+            r.get("advice")
+            or "Approve it if the data is late or incomplete, and reject it if this is normal."
+        )
     elif bad:
-        why = (
-            f"{bad:,} of {seen:,} rows break it today. Approve it if those rows are wrong, and reject it if they "
-            "are fine."
+        why = f"{bad:,} of {seen:,} rows ({share(bad, seen)}) break it today. " + str(
+            r.get("advice") or "Approve it if those rows are wrong, and reject it if they are fine."
         )
     elif not seen:
-        why = "Gaia hasn't tried this rule on your data yet."
+        why = (
+            "Gaia hasn't tried this rule on your data yet."
+            if r.get("dryrun_fail_rate") is None
+            else "The table has no rows yet, so nothing breaks it today."
+        )
     else:
         why = "Today's data follows it. If you approve it, Gaia flags the table when that stops being true."
     return Ask(
@@ -74,6 +82,13 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
         "Gaia checks it with each quality check, normally once a day. Your data doesn't change.",
         "Gaia never checks it, and doesn't suggest this same rule again.",
     )
+
+
+def in_one(ask: Ask, r: Mapping[str, Any]) -> Ask:
+    """A breaking pipeline change for an admin alone, whose one press accepts the impact and the code."""
+    if "owner" not in _list(r.get("approvals_needed_json")):
+        return ask
+    return replace(ask, approve="This approves the code too. You can run it in the test environment next.")
 
 
 def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | None:
@@ -86,6 +101,10 @@ def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | N
         return ask
     if not str(r.get("question_for_owner") or "").strip():
         return Ask(ask.question, f"Gaia isn't sure. {question}", ask.approve, ask.reject)
+    if r.get("recommends"):
+        ways = f"Gaia recommends {r['recommends']}. Pick the column that is right."
+        why = f"Gaia can't settle this from the data. {ways}"
+        return Ask(question, why, ask.approve, ask.reject, "Use a column")
     how = (
         "Pick Personal or Not personal below, then approve."
         if asks_if_personal(item_type, dict(r))
@@ -174,7 +193,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
             f"Gaia found nothing that fills {column} in {target}. Should it stay empty?",
-            "If you know where it comes from, open its details and use Edit and approve to say so.",
+            "If you know where it comes from, say so with Edit and approve on its own page.",
             "The column is there and stays empty. Code for a column that is required waits until something fills it.",
             f"{column} has no source, which has the same effect. Gaia looks again when you propose mappings again.",
         )
@@ -186,6 +205,14 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The mapping approved before stays in use."
             if ":code_fix." in by
             else f"{column} has no source. It stays empty, or the code waits if the column is required.",
+        )
+    if t == "map_branch" and (part := missing_part(r)):
+        return Ask(
+            f"Should {part} be part of what identifies a row in {target}?",
+            "Without it, the same key stands for several rows that have nothing to do with each other. Gaia "
+            "recommends adding it.",
+            f"{part} joins the key, and Gaia proposes the mappings again. What you approved stays.",
+            "The key stays as it is, and Gaia doesn't ask this again unless the table changes.",
         )
     if t == "map_branch":
         return Ask(
@@ -259,6 +286,13 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The recommended formula becomes the official one for everyone.",
             "Gaia stops asking, unless it finds a new way people calculate it.",
         )
+    if t == "kpi" and str(r.get("proposed_by") or "").startswith("drift:"):
+        return Ask(
+            f"Someone changed {name or 'this KPI'} in the metric view, outside Gaia. Should that change stay?",
+            "Until you decide, reports use what is in the metric view now.",
+            "What is in the metric view now becomes the official version.",
+            "Gaia puts back the version that was official.",
+        )
     if t == "kpi":
         return Ask(
             f"Is this the official way to calculate {name or 'this KPI'}?",
@@ -327,7 +361,10 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         return Ask(
             f"Is this the right way to load {name or 'this system'} into Databricks?",
             "Its tables have to be in Databricks before Gaia can read them.",
-            str(r.get("after_approve") or "Next, Gaia can create the load once the steps below are done."),
+            str(
+                r.get("after_approve")
+                or "Next, Gaia can create the load once the steps on this page are done."
+            ),
             "Nothing is created.",
         )
     if t == "gov_control":

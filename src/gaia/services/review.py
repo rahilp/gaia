@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 from gaia.adapters.base import Row, StateStore
-from gaia.domain import audit_context, keys, matching, questions, rule_words
+from gaia.domain import audit_context, keys, matching, own_words, questions, rule_words
 from gaia.domain.config import Domain
 from gaia.domain.enums import PII, ActorType, Role, Status
 from gaia.domain.evidence import canonical_time
@@ -118,11 +118,17 @@ def approvable_together(item_type: str, row: Row, min_confidence: float) -> bool
         and row.get("assigned_role") == Role.ENGINEER.value
         and float(row.get("confidence") or 0) >= min_confidence
         and not asks_if_personal(item_type, row)
-        and not (item_type == "dq_rule" and could_not_run(row))
+        and not (item_type == "dq_rule" and (could_not_run(row) or rows_break_it(row)))
         and not leftout.takes_out(item_type, row)  # its rows are looked at first (D-254)
+        and not (item_type == "map_branch" and keys.missing_part(row))  # it changes the table's key
         # the review queue's own rows don't carry a key's columns; approving checks them again either way
         and not (item_type == "table_key" and row.get("columns_json") and keys.approval_problem(row))
     )
+
+
+def rows_break_it(row: Row) -> bool:
+    """A quality rule that rows break today: somebody looks at the rows before it counts."""
+    return int(row.get("dryrun_rows_failed") or 0) > 0
 
 
 def could_not_run(row: Row) -> bool:
@@ -138,6 +144,17 @@ def _personal_answered(row: Row, edits: Row, actor: Actor) -> Row:
     return {
         "question_for_owner": questions.without(row, questions.HIDDEN),
         "evidence_json": items.dumps([*(items.loads(row.get("evidence_json"), []) or []), said]),
+    }
+
+
+def _own_words(item_type: str, row: Row, edits: Row, actor: Actor) -> Row:
+    """The reasons for a text a person has just replaced go with it. The answers people gave stay."""
+    if not own_words.rewritten(item_type, row, edits):
+        return {}
+    given = list(questions.answered(row).values()) if item_type == "column_meaning" else []
+    return {
+        "evidence_json": items.dumps([own_words.WROTE.format(who=actor.name), *given]),
+        "rationale": None,
     }
 
 
@@ -256,6 +273,8 @@ class ReviewService:
         self.mapping_edit: Callable[[Row, str], Row] | None = None
         # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
         self.rule_check: Callable[[Row, bool], object] | None = None
+        # a KPI's formula as a person changed it -> the text to store; raises in words when it doesn't work
+        self.formula_check: Callable[[Row, str], str] | None = None
 
     # -- roles ------------------------------------------------------------------------------------
     def roles_for(self, actor: Actor, asset: str | None, *, given: list[Row] | None = None) -> set[Role]:
@@ -381,12 +400,30 @@ class ReviewService:
             )
         return {**edits, **out}
 
+    def labelled(self, row: Row) -> Row:
+        """A rule with the approved name of its column, for the sentence Gaia writes about it."""
+        col = str(row.get("column_name") or "")
+        if not col or row.get("column_label"):
+            return row
+        named = self.store.select("gaia_column_meanings", {"asset_id": row["asset_id"], "is_current": True})
+        for c in named:
+            if str(c["column_name"]).lower() == col.lower() and c["status"] in ("approved", "published"):
+                return {**row, "column_label": c.get("business_name")}
+        return row
+
     def _can_run(self, row: Row, new: Row) -> None:
         """Raise when this quality rule can't run on its table. One whose check changed, or whose last try failed,
         is run on today's data first."""
         if self.rule_check is not None:
             changed = any(row.get(k) != new.get(k) for k in ("rule_type", "column_name", "params_json"))
             self.rule_check(new, changed or could_not_run(new))
+
+    def _formula_works(self, row: Row, edits: Row) -> Row:
+        """The changed formula, tried on the table as Add KPI does: one that names a wrong column would only fail
+        minutes later, when it is published."""
+        if self.formula_check is None:
+            return edits
+        return {**edits, "expression_sql": self.formula_check(row, str(edits["expression_sql"]))}
 
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
@@ -565,7 +602,7 @@ class ReviewService:
                     "This is a change someone made outside Gaia. Keep it or reject it as it is; after that "
                     "the formula can be changed in the KPI library."
                 )
-            return self.propose_formula(row, actor, edits or {}, note=note)
+            return self.propose_formula(row, actor, self._formula_works(row, edits or {}), note=note)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
@@ -578,9 +615,12 @@ class ReviewService:
             new = {k: v for k, v in row.items()}
             new.update(edits)
             if item_type == "dq_rule":
-                new["description"] = rule_words.after_edit(row, new)
+                new["description"] = rule_words.after_edit(
+                    self.labelled(row), self.labelled(new), kept="description" in edits
+                )
+            new.update(_own_words(item_type, row, edits, actor))
             if asked:
-                new.update(_personal_answered(row, edits, actor))
+                new.update(_personal_answered(new, edits, actor))
             new.update(stamp)
             new.update(
                 status=Status.APPROVED.value,
@@ -728,7 +768,8 @@ class ReviewService:
         (spec 10.9; D-134 amends D-078)."""
         roles = self.roles_for(actor, row.get("asset_id"))
         if edits:
-            bad = set(edits) - set(ITEM_TYPES["business_rule"].editable)
+            # its inputs change only with SQL that Gaia wrote again for new words
+            bad = set(edits) - set(ITEM_TYPES["business_rule"].editable) - {"inputs_json"}
             if bad:
                 raise ValueError(f"These fields can't be changed: {', '.join(sorted(bad))}.")
             result = business_rules.edit_waiting(
@@ -857,6 +898,7 @@ class ReviewService:
         bad = set(edits) - set(t.editable)
         if bad:
             raise ValueError(f"These fields can't be changed: {', '.join(sorted(bad))}.")
+        kept = "description" in edits
         edits = {k: v for k, v in edits.items() if v != row.get(k)}
         if not edits:
             raise ValueError("Nothing changed.")
@@ -865,7 +907,8 @@ class ReviewService:
             raise ValueError(problem)
         if item_type == "dq_rule":
             self._can_run(row, {**row, **edits})
-            edits = {**edits, "description": rule_words.after_edit(row, {**row, **edits})}
+            new = self.labelled({**row, **edits})
+            edits = {**edits, "description": rule_words.after_edit(self.labelled(row), new, kept=kept)}
         if item_type == "map_join":
             from gaia.services.mapping.joins import approval_problem as join_problem
             from gaia.services.mapping.joins import typed_edits
@@ -876,6 +919,7 @@ class ReviewService:
         if item_type == "kpi" and not same_formula(
             edits.get("expression_sql", row.get("expression_sql")), row.get("expression_sql")
         ):
+            edits = self._formula_works(row, edits)
             return self.propose_formula(row, actor, edits, note=note)  # someone else approves it (D-198)
         result = self._next_version(
             row,
@@ -883,6 +927,7 @@ class ReviewService:
             actor,
             {
                 **edits,
+                **_own_words(item_type, row, edits, actor),
                 "status": Status.APPROVED.value,
                 "proposed_by": f"user:{actor.name}",
                 "proposed_at": items.now(),
@@ -1083,7 +1128,7 @@ class ReviewService:
                 and (outside or hist[v].get("proposed_by") == by)
             ):
                 v -= 1
-        if item_type == "match_set":  # the table goes on with the rules it had
+        if item_type in ("match_set", "business_rule"):  # what uses it goes on with the rules it had
             while v in hist and hist[v]["status"] in (*items.WAITING, Status.REJECTED.value):
                 v -= 1
         base = hist.get(v)
@@ -1107,6 +1152,11 @@ class ReviewService:
             note = f"back for review: {actor.name} rejected the change made on top of it"
         elif item_type == "match_set" and base["status"] in (Status.APPROVED.value, Status.PUBLISHED.value):
             note = "kept the approved rules: the change was rejected"
+        elif item_type == "business_rule" and base["status"] in (
+            Status.APPROVED.value,
+            Status.PUBLISHED.value,
+        ):
+            note = "kept the approved rule: the change was rejected"
         else:
             return None
         restore = dict(base)
@@ -1122,7 +1172,9 @@ class ReviewService:
                 published_hash=None,
                 publish_error=None,
             )
-            if not (own_formula and certified):  # a certified formula keeps who proposed it
+            if item_type == "business_rule":  # it was in force all along, so who approved it and when stands
+                restore.update(reviewer=base["reviewer"], reviewed_at=base["reviewed_at"])
+            elif not (own_formula and certified):  # a certified formula keeps who proposed it
                 restore.update(proposed_by=f"user:{actor.name}", proposed_at=items.now())
         current = items.get_current(self.store, item_type, row[id_col])
         new = items.add_version(
@@ -1534,6 +1586,9 @@ class ReviewService:
             return False
         if item_type == "dq_rule" and could_not_run(row):
             res.skipped[iid] = "Gaia couldn't try this rule on the data"
+            return False
+        if item_type == "dq_rule" and rows_break_it(row):
+            res.skipped[iid] = "rows break it today, so someone looks at them first"
             return False
         if item_type == "dq_rule":
             try:

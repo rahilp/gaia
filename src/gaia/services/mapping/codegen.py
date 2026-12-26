@@ -38,12 +38,15 @@ from gaia.services.mapping.reads import as_sql
 from gaia.services.mapping.reads import reads as read_columns
 from gaia.services.mapping.sqlbuild import (
     ExprError,
+    asset_by_alias,
+    counted_assets,
     from_clause,
     join_path,
     join_type,
     main_table,
     qualify_expr,
     read_from,
+    with_counts,
 )
 from gaia.services.mapping.target import BATCH, existing_schema, finish, target_object, write_mode
 from gaia.services.ownership import reviewer_for
@@ -231,7 +234,8 @@ def branch_plan(
     if waiting:
         return waiting
     aliases = project.aliases()
-    alias_asset = {v: k for k, v in aliases.items()}
+    alias_asset = asset_by_alias(project)
+    counted: set[str] = set()  # sources whose rows are counted for each main row
     try:
         rows_of = list_rows(g, project)
         by_alias = source_columns(g, project)
@@ -257,6 +261,7 @@ def branch_plan(
                 return [f"aggregation of {c.name}: {e}"]
             exprs[c.name] = f"CAST({q} AS {sql_type(c.type)})"
             used |= {alias_asset[a] for a in aliases_used}
+            counted |= counted_assets(project, aliases_used)
             continue
         if (
             m is None
@@ -288,6 +293,7 @@ def branch_plan(
         if aliases_used and _row_wise(q):
             reads.append(c.name)
         used |= {alias_asset[a] for a in aliases_used}
+        counted |= counted_assets(project, aliases_used)
         if c.business_key and driving is None:
             refs = items.loads(m["source_refs_json"], [])
             driving = mapped_asset(refs[0]) if refs else None
@@ -338,6 +344,7 @@ def branch_plan(
         else:  # it reads a joined table next to another one: the main rows it leaves out are meant
             row_rules.append(f"the row filter {name}")
         used |= {alias_asset[a] for a in aliases_used}
+        counted |= counted_assets(project, aliases_used)
     group_by: list[str] = []
     if agg:
         try:
@@ -359,6 +366,10 @@ def branch_plan(
             ]
     joins = [j for j in current_joins(g, project) if j["status"] in APPROVED]
     needed = used - {driving}
+    if driving in counted:
+        return [
+            f"the rows of {AssetRef.parse(driving).table} can't be counted here: {project.entity} starts from them"
+        ]
     for j in joins:
         # An approved inner join says "only rows that have a match", whether or not a column is read from the
         # joined table. One that no approved path reaches from the main table isn't part of this target.
@@ -369,7 +380,7 @@ def branch_plan(
             join_path(joins, driving, {right})
             needed.add(right)
     try:
-        path = join_path(joins, driving, needed)
+        path = with_counts(join_path(joins, driving, needed), counted)
     except (ExprError, StopIteration) as e:
         return [f"joins: {e or 'no approved join path'}"]
     if path and (twice := _added_up_twice(g, project, driving, path, narrowed, where, agg_exprs, by_alias)):
@@ -518,10 +529,10 @@ def branch_plan(
         # target should hold the main rows those keep, each once however many rows it joins to. Rows without
         # a business key are not taken off here, so the check still sees them go missing.
         try:
-            counted = from_clause(g, project, driving, path, narrowed=narrowed, row_id=ROW)
+            numbered = from_clause(g, project, driving, path, narrowed=narrowed, row_id=ROW)
         except ExprError as e:
             return [f"joins: {e}"]
-        expected = f"SELECT COUNT(DISTINCT {drv_alias}.{ROW}) AS n {counted}" + (
+        expected = f"SELECT COUNT(DISTINCT {drv_alias}.{ROW}) AS n {numbered}" + (
             f" WHERE {' AND '.join(where)}" if where else ""
         )
         main_rows = main

@@ -186,13 +186,15 @@ def test_filter_example_masked(store, monkeypatch: pytest.MonkeyPatch) -> None:
         def sql(self, q: str) -> list[dict[str, Any]]:
             if q.startswith("SELECT COUNT(*) AS n FROM"):
                 return [{"n": 100}]
+            if "GROUP BY" in q:
+                return [{"v": "Positive", "n": 3}, {"v": "Negative", "n": 7}]
             return [{"n": 2, "example": "TEST Jane Smith"}]
 
     class _Cache:
         def __init__(self, g: Any) -> None: ...
 
         def columns(self, aid: str) -> dict[str, str]:
-            return {"FST_NM": "string", "STATUS_CD": "string"}
+            return {"FST_NM": "string", "STATUS_CD": "string", "HIV_STATUS": "string"}
 
     monkeypatch.setattr(filters, "SchemaCache", _Cache)
     monkeypatch.setattr(filters, "source_meanings", lambda g, aid: {})
@@ -205,6 +207,8 @@ def test_filter_example_masked(store, monkeypatch: pytest.MonkeyPatch) -> None:
     obs = {o["column"]: o for o in filters.observations(g, _P([ASSET]))}  # type: ignore[arg-type]
     assert obs["FST_NM"]["example"] == "[4 capitals] [4 letters, capitalized] [5 letters, capitalized]"
     assert obs["STATUS_CD"]["example"] == "TEST Jane Smith"  # not sensitive, no identifying pattern
+    asked = {o["column"] for o in filters.observations(g, _P([ASSET]), "active customers only")}  # type: ignore[arg-type]
+    assert "STATUS_CD" in asked and "HIV_STATUS" not in asked
 
 
 def test_executor_samples_honor_meaning_and_gaia_pii_tag(store) -> None:

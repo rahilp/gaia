@@ -566,7 +566,7 @@ report shows how much they added up to, so a difference has an explanation. Anyt
 the checks, and code that failed its checks can't be approved. You'll find the report under each table in
 **Approve and build**.
 
-**Mapping document.** In **Approve and build**, **Mapping document, Excel** and **Mapping document, Markdown** build the source-to-target
+**Mapping document.** In **Approve and build**, **Excel document** and **Markdown document** build the source-to-target
 spec for sign-off, as Excel or markdown. It has one row per target column (sources, transform in plain
 English and SQL, business rules, default, null policy, owner, status, approver), and sheets for joins,
 filters, precedence, aggregation, reference tables, business rules and the last validation. The document
@@ -791,9 +791,10 @@ groups that see real values. Then give a security group the **security** role in
 **What a mask shows.** On the first step an admin picks what others see for each kind of data, such as emails, phone
 numbers or dates. The example beside each one is made up, never a real value.
 
-Engineers, owners, admins and the security role can **propose a change** under **More options** on
+Engineers, owners, admins and the security role can open **Propose a change yourself** on
 the Review step. To undo a mask, filter
-or grant, open it and press **Propose removing it**; that is approved too. If the table changed between approval
+or grant, open it and press **Propose removing it**; that is approved too. What was taken off is listed under **Taken off** on the step
+Watch for changes, where you can propose putting it back. If the table changed between approval
 and applying, nothing runs and the change comes back to the approver.
 
 Good to know:
@@ -876,8 +877,9 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 | **History** | Who changed what and when, and going back to an earlier version. |
 | **Demo** | Only there when Gaia is set to the demo's tables. Clears everything in Gaia and everything Gaia made in Databricks, and loads fresh demo data, after an admin types `reset demo`. It can't be undone, and it refuses on anything but the demo. |
 
-Gaia's own catalog and schema are set at deploy time, because the app needs them to start. **Put back the defaults** in a
-section goes back to the install values. Every change is in the audit log.
+Gaia's own catalog and schema are set at deploy time, because the app needs them to start. **Changed from the
+defaults** in a section lists each value that differs, with its default. **Put back the defaults** puts back the ones you
+tick. What starts out empty, like who sees real values, isn't ticked, because putting it back clears it. Every change is in the audit log.
 
 ## For auditors
 

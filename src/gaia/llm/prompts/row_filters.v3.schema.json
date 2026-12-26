@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "ProposedRowFilter": {
+      "properties": {
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "filter_sql": {
+          "title": "Filter Sql",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "test_records",
+            "soft_deletes",
+            "status",
+            "date_range",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_id",
+        "filter_sql",
+        "description",
+        "kind",
+        "rationale",
+        "confidence"
+      ],
+      "title": "ProposedRowFilter",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``row_filters.v2``: which source rows are in scope for a target.",
+  "properties": {
+    "filters": {
+      "items": {
+        "$ref": "#/$defs/ProposedRowFilter"
+      },
+      "title": "Filters",
+      "type": "array"
+    }
+  },
+  "title": "RowFiltersResponse",
+  "type": "object"
+}

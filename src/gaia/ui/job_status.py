@@ -7,6 +7,7 @@ running its button is off and the page says why, so nobody starts it twice.
 from __future__ import annotations
 
 import html
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,6 +21,7 @@ from gaia.ui.model import AppModel
 
 e = html.escape
 OFF = "Schedule is off"
+WAIT_SECONDS = 45  # how often a page with a run that waits draws itself again
 WATCH_SECONDS = 8  # how often a page with a job going looks whether it is done
 CHIP = {
     QUEUED: ("Queued", "mid"),
@@ -40,7 +42,10 @@ STARTS_WHEN: dict[str, tuple[str, bool]] = {
     "gaia-map-propose": ("When a mapping project is created", False),
     "gaia-map-codegen": ("When every mapping in a project is decided", True),
     "gaia-map-match": ("Once your tables are described", True),
-    "gaia-pipe-draft": ("When the first mapping code is approved", True),
+    "gaia-pipe-draft": (
+        "When the first mapping code is approved, and when a table it loads has newer approved code",
+        True,
+    ),
     "gaia-gov-apply": ("When an access change is approved", False),
     "gaia-pipe-act": ("When a pipeline action is approved", False),
 }
@@ -80,7 +85,7 @@ def state(m: AppModel, job: str, params: Params = None) -> JobState:
 
 
 def chip(s: JobState) -> str:
-    word, cls = CHIP[s.state]
+    word, cls = ("Waiting", "mid") if s.state == RUNNING and s.waits else CHIP[s.state]
     return f'<span class="gaia-chip {cls}">{word}</span>'
 
 
@@ -105,6 +110,8 @@ def sentence(m: AppModel, s: JobState) -> str:
         out += f", as part of {ui.JOB_TITLES.get(s.through, s.through)}"
     elif who:
         out += f", started by {who}"
+    if s.state == RUNNING and s.waits:
+        out += ". It waits for a free place in Databricks and starts by itself"
     return out
 
 
@@ -128,11 +135,11 @@ def how_long(m: AppModel, s: JobState, params: Params = None, now: datetime | No
         return "No run like this has finished yet, so Gaia can't say how long it takes." if s.busy else ""
     if not s.busy:
         return f"Usually takes {lasts(took)}."
-    if s.state == QUEUED:
+    if s.waits:
         return f"Once it starts, it usually takes {lasts(took)}."
     if s.at is None:
         return f"It usually takes {lasts(took)}."
-    done, t = s.at + timedelta(seconds=took), now or datetime.now(UTC)
+    done, t = (s.began or s.at) + timedelta(seconds=took), now or datetime.now(UTC)
     if done <= t:
         return f"It usually takes {lasts(took)}. This run is taking longer, which happens when there is more to do."
     return f"It usually takes {lasts(took)}, so it should be done around {done.astimezone(zone()):%H:%M}."
@@ -142,9 +149,11 @@ def why_off(s: JobState) -> str:
     """Why the button can't be pressed."""
     if s.through:
         name = ui.JOB_TITLES.get(s.through, s.through)
-        return f"{name} is {'waiting to start' if s.state == QUEUED else 'running'}, and it does this too."
+        return f"{name} is {'waiting to start' if s.waits else 'running'}, and it does this too."
     if s.state == QUEUED:
         return "It's already queued and starts by itself. Pressing again would only run it twice."
+    if s.waits:
+        return "It's waiting for a free place and starts by itself. Pressing again would only run it twice."
     return "It's already running. You can start it again when it's done."
 
 
@@ -222,10 +231,13 @@ def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:
     """Draw the page again when one of these jobs starts or ends. Draws nothing itself."""
     jobs = dict(jobs)
     was = m.job_signature(jobs)
+    waits = any(s.state == RUNNING and s.waits for s in ui._run().get("job_states", {}).values())
+    drawn = time.monotonic()
 
     @st.fragment(run_every=WATCH_SECONDS)
     def look() -> None:
-        if m.job_signature(jobs) != was:
+        # the platform doesn't say when a run that waits begins, so the page looks at Gaia's own record now and then
+        if m.job_signature(jobs) != was or (waits and time.monotonic() - drawn > WAIT_SECONDS):
             ui._run().clear()
             st.rerun()
 

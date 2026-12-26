@@ -108,6 +108,11 @@ def test_nothing_deploys_without_approval(rel) -> None:
     out = release.deploy_dev(g, pid, timeout_s=60)
     assert out.ok and out.update_id
     assert any("same as the approved mapping" in m for m in out.messages), out.messages
+    spec = release.for_env(g, load_spec(g, pid), "dev")
+    g.store.update("gaia_map_artifacts", {"status": "published"}, {"is_current": True, "status": "approved"})
+    said = release.reconcile(g, spec)  # its table is built by now, and the numbers are still compared
+    g.store.update("gaia_map_artifacts", {"status": "approved"}, {"is_current": True, "status": "published"})
+    assert any("same as the approved mapping" in m for m in said), said
     (dep,) = _deployments(g, pid, "dev")
     assert dep["result"] == "deployed" and dep["approved_by"] == ADMIN.name
     assert release.deployed(g, pid)["dev"].code_hash == dep["code_hash"]

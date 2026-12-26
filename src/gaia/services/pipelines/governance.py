@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType
 from gaia.domain.nested import table_and_column
 from gaia.domain.pipelines import PipelineSpec
@@ -178,6 +179,27 @@ def old_rows(g: Gaia, table: str, before: str) -> Part:
         f"SELECT * FROM {quote_name(*table.split('.'))} WHERE _gaia_quarantined_at < TIMESTAMP '{day} 00:00:00'",
         personal=frozenset(c.lower() for c in known),
     )
+
+
+def rows_aside(g: Gaia, t: QuarantineTable) -> Part:
+    """Every row a pipeline's checks set aside in this table, with the names of the checks it failed."""
+    return Part(
+        f"Rows of {t.of} set aside in {t.fq_name}",
+        f"SELECT * FROM {g.engine.table_name(AssetRef.parse(t.fq_name))}",
+        personal=frozenset(c.lower() for c in t.columns),
+    )
+
+
+def aside_by_check(g: Gaia, t: QuarantineTable) -> dict[str, int]:
+    """Name of a check -> how many of these rows failed it. A row can fail more than one."""
+    out: dict[str, int] = {}
+    for r in g.engine.sql(
+        f"SELECT _gaia_failed_rules AS failed, COUNT(*) AS n FROM {g.engine.table_name(AssetRef.parse(t.fq_name))} "
+        "GROUP BY _gaia_failed_rules"
+    ):
+        for name in filter(None, str(r["failed"] or "").split(",")):
+            out[name] = out.get(name, 0) + int(r["n"])
+    return out
 
 
 def agree_to_delete(g: Gaia, table: str, before: str, actor: str) -> None:

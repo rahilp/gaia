@@ -134,9 +134,9 @@ def check_target(text: str) -> TargetCheck:
         check.warnings.append(
             Issue(
                 "columns",
-                "No column is marked as a business key. Without one Gaia can't tell when two source rows are the "
-                "same record, so duplicates can't be removed. Tick business key on the column that identifies a "
-                "row (for example customer_id).",
+                "No column is ticked as identifying a row. Without one Gaia can't tell when two source rows are the "
+                "same record, so duplicates can't be removed. Tick Identifies a row for the column that does (for "
+                "example customer_id).",
             )
         )
     return check
@@ -153,11 +153,11 @@ def _explain(err: Any, rows: Any) -> Issue:
         if kind == "missing":
             return Issue("target", "Give the target table a name.")
         if kind.startswith("string"):
-            return Issue("target", "The target name should be text, for example `customer`.")
+            return Issue("target", "The target name should be text, for example customer.")
         return Issue(
             "target",
             "The target name can only use letters, numbers and underscores, and can't start with a number "
-            "(for example `customer_profile`).",
+            "(for example customer_profile).",
         )
     if top == "columns":
         if len(loc) == 1:
@@ -181,7 +181,7 @@ def _explain(err: Any, rows: Any) -> Issue:
             return Issue(
                 f"column:{n}",
                 f"{label}: a column name can only use letters, numbers and underscores, and can't start with a "
-                "number (for example `first_name`).",
+                "number (for example first_name).",
             )
         if what == "type":
             return Issue(
