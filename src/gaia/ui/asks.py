@@ -327,7 +327,10 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         return Ask(
             f"Is this the right way to load {name or 'this system'} into Databricks?",
             "Its tables have to be in Databricks before Gaia can read them.",
-            str(r.get("after_approve") or "Next, Gaia can create the load once the steps below are done."),
+            str(
+                r.get("after_approve")
+                or "Next, Gaia can create the load once the steps on this page are done."
+            ),
             "Nothing is created.",
         )
     if t == "gov_control":

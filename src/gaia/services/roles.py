@@ -6,7 +6,7 @@ when the role was held from and to, who granted it, who changed it and why.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -177,13 +177,46 @@ def _is_admin(r: Row) -> bool:
     return str(r.get("role")) == Role.ADMIN.value and everywhere(r.get("scope_pattern"))
 
 
-def keep_an_admin(store: StateStore, principal: str) -> None:
-    """Refuse to take the admin role from the only one who has it: nobody could give it back in the app."""
-    if not any(
-        _is_admin(r) and str(r["principal"]).strip().lower() != principal.strip().lower()
-        for r in store.select("gaia_roles")
-    ):
-        raise ValueError("This is the only admin. Make someone else an admin first.")
+class LastAdmin(ValueError):
+    """Nobody else could give the admin role back in the app. The names in it are ones an admin typed."""
+
+    as_written = True
+
+
+def keep_an_admin(
+    store: StateStore,
+    principal: str,
+    *,
+    me: Iterable[str] = (),
+    there: Callable[[str], bool | None] | None = None,
+) -> None:
+    """Refuse to take the admin role from the only one who can use it: nobody could give it back in the app.
+
+    ``there``: whether this person can sign in or this group exists, None when that can't be asked now. A name
+    nobody has is no admin, and one Gaia can't check doesn't count either. ``me``: whoever asks, and their groups:
+    they are here, so they need no check."""
+    gone = principal.strip().lower()
+    others = {str(r["principal"]).strip() for r in store.select("gaia_roles") if _is_admin(r)}
+    others = {x for x in others if x.lower() != gone}
+    if not others:
+        raise LastAdmin("This is the only admin. Make someone else an admin first.")
+    here = {x.strip().lower() for x in me}
+    if there is None or {x.lower() for x in others} & here:
+        return
+    found = {x: there(x) for x in sorted(others, key=str.lower)}
+    if True in found.values():
+        return
+    if gone not in here and there(principal) is False:  # who can't sign in takes nothing along
+        return
+    if unsure := [x for x, ok in found.items() if ok is None]:
+        raise LastAdmin(
+            f"Gaia couldn't ask Databricks whether {' or '.join(unsure)} can sign in, so {principal} stays an admin "
+            "for now. Try again later."
+        )
+    raise LastAdmin(
+        f"This is the only admin who can sign in: nobody in Databricks can sign in as {' or '.join(found)}. Make "
+        "someone else an admin first."
+    )
 
 
 def _taken_away(store: StateStore) -> set[tuple[str, str, str]]:
@@ -203,8 +236,10 @@ def revoke(
     actor: str,
     reason: str,
     source: str = "app",
+    keep: Callable[[StateStore, str], None] = keep_an_admin,
 ) -> int:
-    """Remove a role. A revoke that matches nothing is recorded as ``revoke_noop``. Returns rows removed."""
+    """Remove a role. A revoke that matches nothing is recorded as ``revoke_noop``. Returns rows removed.
+    ``keep``: refuses to take away the last admin."""
     scope = (scope or "*").strip() or "*"
     if not (reason or "").strip():
         raise ValueError("Say why this role is being removed. It goes in the audit log.")
@@ -224,7 +259,7 @@ def revoke(
         )
         return 0
     if _is_admin(found[0]):
-        keep_an_admin(store, principal)
+        keep(store, principal)
     ended = items.now()
 
     def apply() -> None:
