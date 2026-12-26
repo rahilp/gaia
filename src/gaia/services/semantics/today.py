@@ -170,23 +170,44 @@ def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:
     return f"{said}{unit}" if unit == PERCENT else f"{said} {unit}".rstrip()
 
 
-def _leave_out(g: Gaia, asset: str) -> str:
-    """What a person does so that the copies no longer count, from where this table stands."""
-    found = []
-    if g.store.table_exists("gaia_dq_corrections"):
-        found = g.store.select(
-            "gaia_dq_corrections", {"asset_id": asset, "kind": "drop_copies", "is_current": True}
-        )
-    states = {str(r["status"]) for r in found}
-    use = "then choose Use the corrected data for this table's KPIs there"
-    if states & {"approved", "published"}:
-        return "Under Data quality, choose Use the corrected data for this table's KPIs"
-    if states & {"proposed", "needs_owner"}:
-        return f"Under Data quality, approve the correction that drops exact copies, {use}"
-    return (
-        "Under Data quality, approve or add the rule that the ID of this table is unique. When it fails, Gaia drafts the "
-        f"correction that drops the copies. Approve it, {use}"
-    )
+COPIES_NEXT = {
+    "use": "The correction that drops them is approved. Now this table's KPIs have to use the corrected data",
+    "approve": "The correction that drops them is ready. Approve it, and this table's KPIs can use the corrected data",
+    "again": "Someone turned down the correction that drops them. Open it to bring it back",
+    "rule": "Approve the rule that says the ID of this table is unique first. Gaia then drafts the correction that drops "
+    "the copies",
+    "run": "Gaia drafts the correction that drops them when it next checks this table",
+    "draft": "The table first needs a rule that says its ID is unique. Gaia then drafts the correction that drops the "
+    "copies",
+}
+
+
+def copies_next(g: Gaia, asset: str) -> tuple[str, str]:
+    """What is next so that the copies no longer count, one of ``COPIES_NEXT``, and the correction or rule it is
+    about."""
+
+    def rows(table: str, **where: Any) -> list[Row]:
+        if not g.store.table_exists(table):
+            return []
+        return g.store.select(table, {"asset_id": asset, "is_current": True, **where})
+
+    found = {
+        str(r["status"]): str(r["correction_id"]) for r in rows("gaia_dq_corrections", kind="drop_copies")
+    }
+    rules = {
+        str(r["status"]): str(r["rule_id"])
+        for r in rows("gaia_dq_rules", rule_type=["unique", "unique_combination"])
+    }
+    for step, states, of in (
+        ("use", ("approved", "published"), found),
+        ("approve", ("proposed", "needs_owner"), found),
+        ("again", ("rejected", "retired"), found),
+        ("run", ("approved", "published"), rules),
+        ("rule", ("proposed", "needs_owner"), rules),
+    ):
+        if hit := next((of[x] for x in states if x in of), None):
+            return step, hit
+    return "draft", ""
 
 
 def copies_said(
@@ -206,7 +227,7 @@ def copies_said(
     return (
         f"{n:,} of the {int(seen['rows'] or 0):,} {are} of another row in {table}, so {'it counts' if n == 1 else 'they count'} "
         f"twice. Without {'it' if n == 1 else 'them'} this KPI is {say(after, name, sql, unit)}, not {say(before, name, sql, unit)}. "
-        f"Gaia recommends leaving the extra copies out. {_leave_out(g, asset)}."
+        f"Gaia recommends leaving the extra copies out. {COPIES_NEXT[copies_next(g, asset)[0]]}."
     )
 
 

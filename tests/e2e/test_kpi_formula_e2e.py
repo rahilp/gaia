@@ -158,7 +158,7 @@ def test_rejecting_a_changed_formula_puts_the_certified_one_back(fg) -> None:
     back = current(fg, NET)
     assert back["status"] == "published", back.get("publish_error")
     assert back["expression_sql"] == certified and back["certified_at"]
-    assert back["review_note"] == "kept the certified formula: the change was rejected"
+    assert back["review_note"] == "kept the official formula: the change was rejected"
     assert measures(fg)["net_revenue"] == certified
     assert not AppModel(fg, FINANCE).kpi_library()["in_use"]
 

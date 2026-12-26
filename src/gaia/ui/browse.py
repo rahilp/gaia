@@ -856,9 +856,16 @@ def _whose(owner: str) -> str:
     return "Gaia" if owner.startswith(("gaia:", "ai:", "rule:")) else owner.split("@")[0]
 
 
+def formula_fold(sql: Any, open_: bool = False) -> str:
+    """The SQL of a rule, folded away under its sentence: ``open_`` for the person who is asked about it."""
+    if not sql:
+        return ""
+    return f'<details class="fold"{" open" if open_ else ""}><summary>Formula</summary>{mono(str(sql))}</details>'
+
+
 def _rule_status(r: dict[str, Any]) -> str:
     if r["status"] in ("proposed", "needs_owner"):
-        half = "Statement to approve" if not r.get("statement_approved_by") else "SQL to approve"
+        half = "Words to approve" if not r.get("statement_approved_by") else "Formula to approve"
         return chip(half, "mid")
     return status_chip(r["status"])
 
@@ -961,7 +968,7 @@ def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
     ):
         st.markdown(
             f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {chip("New", "hi") if new else ""} {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
-            + (mono(r["expression_sql"]) if r.get("expression_sql") else "")
+            + formula_fold(r.get("expression_sql"))
             + f"</div><div>{e(kind)}<br>{used}"
             "</div></div>",
             unsafe_allow_html=True,
@@ -992,8 +999,8 @@ def _write_rule_dialog(m: AppModel) -> None:
         placeholder="An order is large when its total is 1,000 or more.",
     )
     st.caption(
-        "Gaia finds the columns it needs and writes the SQL. The rule then waits in the list, where its business "
-        "owner approves the words and an engineer approves the SQL."
+        "Gaia finds the columns it needs and writes the formula. The rule then waits in the list, where its business "
+        "owner approves the words and an engineer approves the formula."
     )
     if need.button(
         "Draft the rule",
@@ -1007,7 +1014,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         desk.start(
             m,
             "business_rules",
-            "Writing the SQL for your rule…",
+            "Writing the formula for your rule…",
             lambda _: m.draft_business_rules("typed", words),
         )
         st.rerun()

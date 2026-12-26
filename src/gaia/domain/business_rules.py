@@ -151,7 +151,7 @@ def true_elsewhere(statement: str, expression_sql: str) -> str | None:
     if not isinstance(tree, exp.And):
         return None
 
-    def names_the_rows(n: exp.Expression) -> bool:
+    def names_the_rows(n: exp.Expr) -> bool:
         n = n.unnest()
         said = [n.expression] if isinstance(n, exp.EQ) else n.expressions if isinstance(n, exp.In) else []
         return bool(said) and all(
@@ -167,7 +167,7 @@ def true_elsewhere(statement: str, expression_sql: str) -> str | None:
     if not when or not then:
         return None
 
-    def text(some: list[exp.Expression]) -> str:
+    def text(some: list[exp.Expr]) -> str:
         return re.sub(r"\bin__(\w+)", r"{\1}", " AND ".join(p.sql(dialect="databricks") for p in some))
 
     return f"CASE WHEN {text(when)} THEN {text(then)} ELSE TRUE END"

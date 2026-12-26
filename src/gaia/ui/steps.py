@@ -185,8 +185,8 @@ def side_job(
 
 
 def genie_card(m: AppModel) -> None:
-    """The Genie space Gaia keeps from approved work: where it is, what is in it, and how many certified KPI
-    questions Genie answered the way the certified formula does (D-188). Before there is one it says what it
+    """The Genie space Gaia keeps from approved work: where it is, what is in it, and how many official KPI
+    questions Genie answered the way the official formula does (D-188). Before there is one it says what it
     is waiting for, so nobody has to look for it."""
     try:
         sp = m.genie_space()
@@ -200,7 +200,7 @@ def genie_card(m: AppModel) -> None:
             text(
                 "Gaia writes a Genie space from approved work, so people can ask the data questions in "
                 f"plain words. There isn't one yet: the link shows up here, and on Home, {m.publish_wait()} "
-                "of the first approved meaning or certified KPI."
+                "of the first approved meaning or official KPI."
             )
             return
         if sp["removed"] or not sp["url"]:
@@ -221,7 +221,7 @@ def genie_card(m: AppModel) -> None:
         n, k = sp["tables"], sp["kpis"]
         text(
             f"Gaia keeps a Genie space written from approved work: {n:,} table{'' if n == 1 else 's'}"
-            + (f" and {k:,} certified KPI{'' if k == 1 else 's'}" if k else "")
+            + (f" and {k:,} official KPI{'' if k == 1 else 's'}" if k else "")
             + ". People ask it questions in plain words."
         )
         st.link_button("Open in Genie", str(sp["url"]), width="stretch")
@@ -230,10 +230,10 @@ def genie_card(m: AppModel) -> None:
         ck = sp["check"]
         bits = [f"Updated {ui._near(sp['updated_at'])}"]
         if ck and ck["status"] == "running":
-            bits.append("Genie is answering the certified KPI questions now")
+            bits.append("Genie is answering the official KPI questions now")
         elif ck and ck["status"] == "done" and ck["questions"]:
             bits.append(
-                f"Genie got {ck['correct']:,} of {ck['questions']:,} certified KPI questions right"
+                f"Genie got {ck['correct']:,} of {ck['questions']:,} official KPI questions right"
                 + ("" if ck["current"] else ", before the latest change")
             )
         meta("<br>".join(e(x) for x in bits))
@@ -255,7 +255,7 @@ def genie_card(m: AppModel) -> None:
                     else:
                         meta("Genie didn't answer with a query.")
                 meta(
-                    "A certified KPI's meaning or the column meanings it uses may need clearer words. "
+                    "An official KPI's meaning or the column meanings it uses may need clearer words. "
                     "Gaia asks again after the next change."
                 )
 
@@ -310,7 +310,7 @@ def _genie_areas(sp: dict[str, Any]) -> None:
             + (
                 "Each schema's own space has them."
                 if areas
-                else "It keeps the tables certified KPIs use, then the best described."
+                else "It keeps the tables official KPIs use, then the best described."
             )
         )
     if not areas:

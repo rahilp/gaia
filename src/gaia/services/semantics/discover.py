@@ -552,7 +552,7 @@ def write_candidate(
             evidence.append(f"the model's SQL didn't run ({e}); showing {rec}'s logic instead")
             sql, conf = rec_variant.sql, min(conf, 0.5)
         if current is not None and current["status"] in (Status.APPROVED.value, Status.PUBLISHED.value):
-            evidence.append("new versions appeared since this KPI was certified")
+            evidence.append("new versions appeared since this KPI became official")
         row.update(
             diff_summary=resp.diff_summary,
             proposed_definition=resp.proposed_definition,

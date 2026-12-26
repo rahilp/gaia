@@ -926,7 +926,7 @@ class _Planner:
                 "kpi_certify",
                 "Choose the official version",
                 "done" if certified else ("waiting" if waiting else ("ready" if found else "needs")),
-                f"{certified} certified" if certified else f"{waiting} waiting for the business owner",
+                f"{certified} official" if certified else f"{waiting} waiting for the business owner",
                 "Business owners",
                 (OWNER,),
                 Action("KPI library", "Certify", {"step": "certify", "kpi": named[0].id if named else None}),

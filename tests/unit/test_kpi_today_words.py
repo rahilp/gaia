@@ -55,3 +55,21 @@ def test_a_change_outside_gaia_is_shown_in_words() -> None:
     assert today.outside_words(json.dumps(m)) == "Formula: SUM(a)\nMeaning: All of it."
     assert today.outside_words("A comment on a column") == "A comment on a column"
     assert today.outside_words(None) == ""
+
+
+def test_what_is_next_for_copies_follows_how_far_the_table_is():
+    from types import SimpleNamespace
+
+    from gaia.services.semantics.today import COPIES_NEXT, copies_next
+
+    kept = {"gaia_dq_corrections": [], "gaia_dq_rules": []}
+    store = SimpleNamespace(table_exists=lambda t: True, select=lambda t, where=None: kept[t])
+    g = SimpleNamespace(store=store)
+    assert copies_next(g, "c.s.t") == ("draft", "")
+    kept["gaia_dq_rules"] = [{"rule_id": "r", "status": "needs_owner"}]
+    assert copies_next(g, "c.s.t") == ("rule", "r")
+    kept["gaia_dq_rules"] = [{"rule_id": "r", "status": "approved"}]
+    assert copies_next(g, "c.s.t") == ("run", "r")
+    for status, step in (("rejected", "again"), ("proposed", "approve"), ("published", "use")):
+        kept["gaia_dq_corrections"] = [{"correction_id": "c", "status": status}]
+        assert copies_next(g, "c.s.t") == (step, "c") and step in COPIES_NEXT

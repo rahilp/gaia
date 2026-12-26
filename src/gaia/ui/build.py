@@ -14,13 +14,15 @@ import streamlit as st
 
 from gaia.services.mapping.checkwords import NAMES as CHECK_NAMES
 from gaia.services.mapping.checkwords import why as why_failed
+from gaia.services.semantics import units
 from gaia.services.semantics.brief import version_name, without_ids
 from gaia.services.semantics.today import say
 from gaia.services.semantics.words import version_words
-from gaia.ui import asks, desk, job_status, leaving, need, redraw
+from gaia.ui import asks, desk, handoff, job_status, leaving, need, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import _counted, _filter, _segments, chip, mono, panel_head, status_chip
 from gaia.ui.browse import html_table as table
+from gaia.ui.layout import bring_into_view
 from gaia.ui.model import DONE, PUBLISH_JOB, WAITING, AppModel
 from gaia.ui.steps import (
     genie_card,
@@ -1249,7 +1251,7 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
                 ("With more than one version", sum(len(loads(c["variants_json"], [])) > 1 for c in found)),
                 ("Waiting for a choice", len(lib["candidates"])),
                 (
-                    "Certified, with the ones added by hand",
+                    "Official, with the ones added by hand",
                     sum(k["status"] in ("approved", "published", "drifted") for k in lib["kpis"])
                     + len(lib.get("in_use") or []),
                 ),
@@ -1438,6 +1440,7 @@ def _official(
     m: AppModel, cand: dict[str, Any], found: list[dict[str, Any]], names: dict[str, str], pick: str
 ) -> None:
     from gaia.services.semantics.decide import KPIChoice
+    from gaia.services.semantics.sql import variant_sql
 
     cid = str(cand["candidate_id"])
     by = {str(v["variant_id"]): v for v in found}
@@ -1493,7 +1496,10 @@ def _official(
         if several:
             meta(f"<b>{e(version_words(by[v], names))}</b>")
         name = st.text_input(
-            "Official name", "" if several else str(cand["kpi_name"]), key=f"n_{cid}_{v}_{int(several)}"
+            "Official name",
+            str(cand["kpi_name"]) if v == pick or not several else "",
+            key=f"n_{cid}_{v}_{int(several)}",
+            placeholder="A name that says how this one differs" if several else None,
         )
         said = (
             str(cand.get("proposed_definition") or "").split(": ", 1)[-1]
@@ -1501,8 +1507,21 @@ def _official(
             else f"{version_words(by[v], names)}."
         )
         definition = st.text_area("Definition", said, key=f"d_{cid}_{v}", height=90)
+        counted = {
+            "source_asset": cand["source_asset"],
+            "expression_sql": variant_sql(by[v]["expression"], list(by[v]["filters"])),
+        }
+        unit = st.text_input(
+            "Unit",
+            m.kpi_unit(counted),
+            key=f"u_{cid}_{v}",
+            placeholder="minutes, USD, %, orders",
+            help="What the number is counted in.",
+        )
         if name.strip():
-            choices.append(KPIChoice(name=name.strip(), variant=v, definition=definition.strip() or None))
+            choices.append(
+                KPIChoice(name=name.strip(), variant=v, definition=definition.strip() or None, unit=unit)
+            )
     if cand.get("assigned_to"):
         lines([("Owner", e(str(cand["assigned_to"])))])
     if m.read_only():
@@ -1510,6 +1529,8 @@ def _official(
     owner = str(cand.get("assigned_to") or "")
     # their own decision isn't one that somebody else agreed to
     on_behalf = None if m.is_me(owner) else ui._on_behalf_form(cid, owner or None)
+    if chosen and len(choices) != len(chosen):
+        meta("Give each version you keep its own name first.")
     if (
         st.button(
             "Make it official" if len(chosen) < 2 else f"Make {len(chosen)} official",
@@ -1580,24 +1601,30 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
             # read before it is drawn: the title beside it counts what it leaves
             find = str(ss.get("kpi_find") or "").strip().lower() if len(live) > 1 else ""
             shown = [k for k in live if find in f"{k['name']} {k.get('business_definition') or ''}".lower()]
-            head = panel_head("kpis", _counted(len(shown), len(live), "certified KPI"))
+            head = panel_head("kpis", _counted(len(shown), len(live), "official KPI"))
             if len(live) > 1:
                 _filter(head, "kpi_find")
             if not live:
                 nothing(
-                    "kpis", "No certified KPIs yet. Pick a version in the step before, or add one yourself."
+                    "kpis", "No official KPIs yet. Pick a version in the step before, or add one yourself."
                 )
             elif not shown:
                 old = sum(find in str(k["name"]).lower() for k in gone)
                 more = f" {old} under Retired or removed {'does' if old == 1 else 'do'}." if old else ""
-                nothing("kpis", f"No certified KPI matches.{more}")
+                nothing("kpis", f"No official KPI matches.{more}")
             limit = int(ss.get("kpis_shown", 20))
             day = kpi_day(m, live, "lib")
             uses = m.kpi_uses(shown[:limit])
+            left_out = _gone_now(gone)
             for k in shown[:limit]:
+                if left_out and left_out[1].lower() < str(k["name"]).lower():
+                    _retired_here(m, *left_out)
+                    left_out = None
                 kid = str(k["kpi_id"])
                 view = lib["publishing"]["views"].get(str(k["source_asset"]), "")
                 _kpi_row(m, k, view, day.get(kid), uses.get(kid, ""))
+            if left_out:
+                _retired_here(m, *left_out)
             if len(shown) > limit:
                 with st.container(key="more_kpis"):
                     if st.button(f"Show {len(shown) - limit} more", key="kpis_more", type="tertiary"):
@@ -1609,11 +1636,43 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
                     _reopen(m, "kpi", str(k["kpi_id"]), str(k["name"]), k.get("review_note"))
     with right, st.container(key="panel_side"):
         _by_hand(m)
+        if ss.pop("kpi_add_here", False):  # on a phone it is below the list
+            bring_into_view("panel_side")
+
+
+def _gone_now(gone: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """The KPI this person just retired, for as long as that is news."""
+    kid, name, at = st.session_state.get("kpi_gone") or ("", "", 0.0)
+    return (
+        (kid, name) if time.time() - at < desk.SAID and any(str(k["kpi_id"]) == kid for k in gone) else None
+    )
+
+
+def _retired_here(m: AppModel, kid: str, name: str) -> None:
+    """Said where its row was, because that is where the person looks."""
+    with st.container(
+        key=f"okstrip_gone_{kid}",
+        horizontal=True,
+        vertical_alignment="center",
+        horizontal_alignment="distribute",
+    ):
+        st.markdown(
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;<b>{e(name)}</b> is retired. {e(ui.RETIRE_EFFECT["kpi"])}',
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if (
+            st.button("Reopen it", key=f"kgone_back_{kid}", type="tertiary")
+            and ui._guard(m.reopen_kpi, "kpi", kid) is not None
+        ):
+            st.session_state.pop("kpi_gone", None)
+            ui._run().clear()
+            ui._done(f"{name} is open again. Decide it at the top of this page.")
 
 
 KPI_STATUS = {
-    "approved": ("Publishing", "mid"),
-    "published": ("Published", "hi"),
+    "approved": ("Official, being published", "mid"),
+    "published": ("Official", "hi"),
     "drifted": ("Changed outside Gaia", "lo"),
 }
 
@@ -1624,7 +1683,7 @@ def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str, say: bool = True)
 
     if not rows or m.read_only():
         return {}
-    of = sorted((str(k["kpi_id"]), str(k["expression_sql"])) for k in rows)
+    of = sorted((str(k["kpi_id"]), f"{k['expression_sql']} {k.get('unit') or ''}") for k in rows)
     kept: dict[tuple[str, str], dict[str, str]] = st.session_state.setdefault("_kpi_numbers", {})
     work = f"kpi_day_{key}_{hashlib.md5(repr(of).encode(), usedforsecurity=False).hexdigest()[:10]}"
     w = desk.get(m, work)
@@ -1646,9 +1705,42 @@ def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str, say: bool = True)
     return got
 
 
-def kpi_numbers_said(got: dict[str, str] | None) -> None:
-    if got and got.get("copies"):
-        st.warning(got["copies"], icon=":material/content_copy:")
+COPIES_GO = {
+    "use": "Use the corrected data",
+    "approve": "Look at the correction",
+    "again": "Look at the correction",
+    "rule": "Look at the rule",
+    "run": "Check the table",
+    "draft": "Add the rule",
+}
+
+
+def kpi_numbers_said(m: AppModel, got: dict[str, str] | None, asset: str, key: str, where: Any = st) -> None:
+    """That exact copies count twice in a KPI, and one button to where that is settled."""
+    if not got or not got.get("copies"):
+        return
+    where.warning(got["copies"], icon=":material/content_copy:")
+    if m.read_only() or not m.can_define_kpi(asset):
+        return
+    step, about = m.kpi_copies_next(asset)
+    if step not in COPIES_GO or not where.button(COPIES_GO[step], key=f"copies_{key}"):
+        return
+    if step == "use":
+        from gaia.ui.steps import _kpis_corrected
+
+        st.session_state.pop("kpis_corrected", None)
+        _kpis_corrected(m, asset, True)
+    elif about and step != "run":
+        ui._open_item(
+            "dq_rule" if step == "rule" else "dq_correction", about, back=("KPI library", "Back to the KPIs")
+        )
+    else:
+        if step == "draft":  # filled in, so it only has to be read and pressed
+            words = f"{m.kpi_table_key(asset) or 'The ID'} is different in every row"
+            st.session_state.update(
+                own_t=asset, own_words=words, own_read=words, own_by_hand=True, own_why=""
+            )
+        handoff.go("Quality", {"quiet": True, "step": step, "assets": [asset]}, ui._pages())
 
 
 def _agreed(k: dict[str, Any]) -> str:
@@ -1711,6 +1803,7 @@ def _kpi_row(
                     and ui._guard(m.retire_item, "kpi", kid, why) is not None
                 ):
                     ui._forget_undo()
+                    st.session_state["kpi_gone"] = (kid, str(k["name"]), time.time())
                     ui._run().clear()
                     ui._done(f"{k['name']} is retired. You can reopen it under Retired or removed.")
         if agreed := _agreed(k):
@@ -1733,13 +1826,14 @@ def _kpi_row(
         )
         if uses:
             meta(f"<b>Used:</b> {e(uses)}")
-        kpi_numbers_said(day)
+        kpi_numbers_said(m, day, str(k["source_asset"]), kid)
 
 
 NEW_KPI_SEEN = (
     "nkpi_kept", "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked", "nkpi_copies", "nkpi_wrote",
+    "nkpi_unit_was", "nkpi_unit_of",
 )  # fmt: skip
-NEW_KPI = ("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_def", "nkpi_dims")
+NEW_KPI = ("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_unit", "nkpi_def", "nkpi_dims")
 
 
 def _by_hand(m: AppModel) -> None:
@@ -1769,11 +1863,13 @@ def _new_kpi(m: AppModel) -> None:
         ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = named, table_, words_
         ss["nkpi_sql"], ss["nkpi_def"] = draft["expression_sql"], draft["definition"]
         ss["nkpi_dims"], ss["nkpi_open"] = draft["dimensions"], table_
+        ss["nkpi_unit"] = ss["nkpi_unit_was"] = draft.get("unit") or ""
         ss["nkpi_guess"] = None
         ss["nkpi_value"] = (draft["expression_sql"], draft.get("value"))
         ss["nkpi_copies"] = (draft["expression_sql"], draft.get("copies") or "")
         ss["nkpi_wrote"] = (draft["expression_sql"], draft["definition"])
 
+    _added(m)
     desk.take(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
     described = " ".join(str(ss.get(k) or "") for k in ("nkpi_name", "nkpi_words")).strip()
     fit: dict[str, Any] = {"tables": [], "missing": []}
@@ -1866,15 +1962,27 @@ def _new_kpi(m: AppModel) -> None:
         return
     sql = st.text_area("Formula", key="nkpi_sql", height=80, placeholder="SUM(net_amount) / COUNT(*)")
     of, value = ss.get("nkpi_value") or ("", None)
+    if (now := (str(asset), sql)) != ss.get("nkpi_unit_of"):  # another formula may count something else
+        if ss.get("nkpi_unit_of") and str(ss.get("nkpi_unit") or "") == str(ss.get("nkpi_unit_was") or ""):
+            said = m.kpi_unit({"source_asset": asset, "expression_sql": sql})
+            ss["nkpi_unit"] = ss["nkpi_unit_was"] = said or ss.get("nkpi_unit") or ""
+        ss["nkpi_unit_of"] = now
+    unit = st.text_input(
+        "Unit", key="nkpi_unit", placeholder="minutes, USD, %, orders", help="What the number is counted in."
+    )
     if value is not None and of == sql:
-        meta(f"Today this comes to <b>{_number(value, name, sql)}</b>.")
+        meta(f"Today this comes to <b>{e(_number(value, name, sql, units.clean(unit)))}</b>.")
         if (twice := ss.get("nkpi_copies") or ("", ""))[0] == sql:
-            kpi_numbers_said({"copies": twice[1]})
+            kpi_numbers_said(m, {"copies": twice[1]}, str(asset), "new")
     elif (
         sql.strip()
         and m.can_view_values(str(asset))
         and st.button("See what it comes to today", key="nkpi_try", type="tertiary")
-        and (got := ui._guard(lambda: (m.kpi_value(str(asset), sql), m.kpi_copies(str(asset), sql, name))))
+        and (
+            got := ui._guard(
+                lambda: (m.kpi_value(str(asset), sql), m.kpi_copies(str(asset), sql, name, unit))
+            )
+        )
         is not None
     ):
         if got[0] is None:
@@ -1914,21 +2022,50 @@ def _new_kpi(m: AppModel) -> None:
         go
         and (
             row := ui._guard(
-                m.define_kpi, name, asset, sql, definition, dims, by_gaia=bool(sql.strip()) and of == sql
+                m.define_kpi,
+                name,
+                asset,
+                sql,
+                definition,
+                dims,
+                by_gaia=bool(sql.strip()) and wrote[0] == sql,
+                unit=unit,
             )
         )
         is not None
     ):
-        redraw.forget(("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_dims", "nkpi_def"))
+        redraw.forget(NEW_KPI)
+        desk.drop(m, "draft_kpi")  # why an earlier try didn't work is no news about the next KPI
         for k in (*NEW_KPI_SEEN, "nkpi_open"):
             ss.pop(k, None)
         ss["nkpi_added"] = True  # or the copy that brings the fields back would keep the old table
+        mine = m.review.may(m.actor, row, "kpi", "approve")
+        ss["nkpi_new"] = (str(row["kpi_id"]), name.strip(), mine)
         ui._run().clear()
-        ui._done(
-            "Added. Approve it in the list on this page."
-            if m.review.may(m.actor, row, "kpi", "approve")
-            else "Added. It waits for the table's owner."
+        ui._done(f"{name.strip()} is added. {_NEXT_MINE if mine else _NEXT_OWNER}")
+
+
+_NEXT_MINE = "It isn't official yet: check it and approve it."
+_NEXT_OWNER = "It becomes official when the table's owner approves it."
+
+
+def _added(m: AppModel) -> None:
+    """What became of the KPI this person just added, where they pressed the button, until the next one is typed."""
+    ss = st.session_state
+    kid, name, mine = ss.get("nkpi_new") or ("", "", False)
+    if not kid:
+        return
+    if any(ss.get(k) for k in ("nkpi_name", "nkpi_words")) or not m.kpi_waits(kid):
+        ss.pop("nkpi_new")
+        return
+    with st.container(key="okstrip_nkpi"):
+        st.markdown(
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;<b>{e(name)}</b> is added. '
+            f"{_NEXT_MINE if mine else _NEXT_OWNER}",
+            unsafe_allow_html=True,
         )
+        if st.button("Check and approve it" if mine else "Look at it", key="nkpi_new_go"):
+            ui._open_item("kpi", kid, back=("KPI library", "Back to the KPIs"))
 
 
 def _new_meaning(m: AppModel, asset: str, sql: str) -> None:
@@ -1950,7 +2087,7 @@ def _take_meaning(said: str) -> None:
 def _forget_new_kpi() -> None:
     """A new KPI starts empty, the table too: a table left from the one before gave the next one a wrong number."""
     ss = st.session_state
-    for k in ("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_def"):
+    for k in ("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_unit", "nkpi_def"):
         ss[k] = ""
     ss["nkpi_asset"], ss["nkpi_dims"] = None, []
     for k in (*NEW_KPI_SEEN, "nkpi_open"):
@@ -1962,10 +2099,9 @@ def _still_needs(*parts: tuple[str, Any]) -> str:
     return f"It still needs {' and '.join([', '.join(left[:-1]), left[-1]] if len(left) > 1 else left)}."
 
 
-def _number(value: float, name: str, sql: str = "") -> str:
+def _number(value: float, name: str, sql: str = "", unit: str = "") -> str:
     """A share is read as a percentage; other small numbers keep their digits."""
-    said = say(value, name, sql)
-    return f"{value:,.2f}" if abs(value) >= 1 else said
+    return say(value, name, sql, unit)
 
 
 def _table_fits(m: AppModel, asset: str | None, fit: dict[str, Any], called: Any) -> bool:
@@ -2041,8 +2177,8 @@ def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:
         side_job(
             m,
             PUBLISH_JOB,
-            "Publishing is automatic" if auto else "Publish what's certified",
-            "Certified KPIs become metric views, so dashboards and Genie use the same number.",
+            "Publishing is automatic" if auto else "Publish the official KPIs",
+            "Official KPIs become metric views in Databricks, so dashboards and Genie use the same number.",
             "Publish now",
             primary=not auto and bool(pub["waiting"]) and not pub["blocked"],
         )

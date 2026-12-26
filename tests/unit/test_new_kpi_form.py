@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from gaia.services.semantics import units
 from gaia.ui.matches import _matches_nothing
 from gaia.ui.model import AppModel
 
@@ -41,6 +42,8 @@ class Fake:
         self.g = SimpleNamespace(extras={}, store=SimpleNamespace(select=_rows))
         self.drafted: list[tuple[str, str]] = []
         self.added: list[str] = []
+        self.how: dict[str, Any] = {}
+        self.next = ("approve", "c1")
 
     kpi_fit = inspect.unwrap(AppModel.kpi_fit)
 
@@ -74,9 +77,27 @@ class Fake:
             "dimensions": [],
             "value": 12.0,
             "copies": twice,
+            "unit": "USD",
         }
 
-    def kpi_copies(self, asset: str, sql: str, name: str = "") -> str:
+    def kpi_unit(self, k: dict[str, Any]) -> str:
+        return units.guess(str(k["expression_sql"]), {"weight": "lbs", "revenue": "USD"}, {})
+
+    def can_define_kpi(self, asset: str) -> bool:
+        return True
+
+    def kpi_waits(self, kpi_id: str) -> bool:
+        return kpi_id in self.waits
+
+    waits = ("k",)
+
+    def kpi_copies_next(self, asset: str) -> tuple[str, str]:
+        return self.next
+
+    def kpi_table_key(self, asset: str) -> str:
+        return "load_id"
+
+    def kpi_copies(self, asset: str, sql: str, name: str = "", unit: str = "") -> str:
         return "40 of the 540 rows are exact copies" if "revenue" in sql else ""
 
     def kpi_like(self, name: str, asset: str, sql: str = "") -> dict[str, Any] | None:
@@ -87,6 +108,7 @@ class Fake:
 
     def define_kpi(self, name: str, asset: str, *a: Any, **k: Any) -> dict[str, Any]:
         self.added.append(asset)
+        self.how = k
         return {"kpi_id": "k"}
 
 
@@ -138,10 +160,11 @@ def test_a_table_that_does_not_fit_is_said_before_anything_is_calculated(fake):
     assert at.selectbox(key="nkpi_asset").value == LOADS and "Gaia finds nothing" not in _say(at)
     _press(at, "Draft it")
     assert fake.drafted == [("Revenue per load", LOADS)]
-    assert at.text_area(key="nkpi_sql").value == "SUM(revenue)" and "12.00" in _say(at)
+    assert at.text_area(key="nkpi_sql").value == "SUM(revenue)" and "<b>12 USD</b>" in _say(at)
+    assert at.text_input(key="nkpi_unit").value == "USD"
 
     _press(at, "Add KPI")
-    assert fake.added == [LOADS]
+    assert fake.added == [LOADS] and fake.how == {"by_gaia": True, "unit": "USD"}
     at.run()
     assert at.selectbox(key="nkpi_asset").value is None and at.text_input(key="nkpi_name").value == ""
 
@@ -216,3 +239,66 @@ def test_a_formula_changed_by_hand_offers_new_words_for_its_meaning(fake):
     _press(at, "Use these words")
     assert at.text_area(key="nkpi_def").value == "The average of gallons."
     assert not any("still describe" in w.value for w in at.warning)
+
+
+def test_the_unit_follows_the_formula_until_a_person_types_one(fake):
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue per load").run()
+    at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
+    _press(at, "Draft it")
+    at.text_area(key="nkpi_sql").set_value("SUM(weight)").run()
+    assert at.text_input(key="nkpi_unit").value == "lbs"
+    at.text_input(key="nkpi_unit").set_value("tons").run()
+    at.text_area(key="nkpi_sql").set_value("AVG(revenue)").run()
+    assert at.text_input(key="nkpi_unit").value == "tons"
+    _press(at, "Add KPI")
+    assert fake.how == {"by_gaia": False, "unit": "tons"}  # the formula is the person's, not Gaia's
+
+
+def test_after_adding_the_form_says_so_and_what_comes_next(fake, monkeypatch):
+    from gaia.ui import screens
+
+    opened: list[Any] = []
+    monkeypatch.setattr(screens, "_open_item", lambda *a, **k: opened.append(a))
+    works = Fake.draft_kpi
+    monkeypatch.setattr(Fake, "draft_kpi", lambda *a: 1 / 0)
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue per load").run()
+    at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
+    _press(at, "Draft it")
+    assert len(at.error) == 1
+    at.text_area(key="nkpi_words").set_value("Total revenue by the number of loads").run()
+    _press(at, "Write the formula")
+    at.text_area(key="nkpi_sql").set_value("SUM(revenue)").run()
+    at.text_area(key="nkpi_def").set_value("All of it.").run()
+    monkeypatch.setattr(Fake, "draft_kpi", works)
+    _press(at, "Add KPI")
+    assert not at.run().error  # why the first try didn't work is no news about the next KPI
+    at.run()
+    assert "<b>Revenue per load</b> is added. It isn't official yet: check it and approve it." in _say(at)
+    _press(at, "Check and approve it")
+    assert opened == [("kpi", "k")]
+    fake.waits = ()  # approved meanwhile
+    assert "is added" not in _say(at.run())
+
+
+def test_a_warning_about_copies_has_a_button_to_where_it_is_settled(fake, monkeypatch):
+    from gaia.ui import handoff, screens
+
+    opened: list[Any] = []
+    monkeypatch.setattr(screens, "_open_item", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(screens, "_pages", dict)
+    monkeypatch.setattr(handoff, "go", lambda page, job, pages: opened.append((page, job["step"])))
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue per load").run()
+    at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
+    _press(at, "Draft it")
+    _press(at, "Look at the correction")
+    fake.next = ("rule", "r1")
+    at.run()
+    _press(at, "Look at the rule")
+    fake.next = ("draft", "")
+    at.run()
+    _press(at, "Add the rule")
+    assert opened == [("dq_correction", "c1"), ("dq_rule", "r1"), ("Quality", "draft")]
+    assert at.session_state["own_t"] == LOADS and at.session_state["own_words"].startswith("load_id is diff")

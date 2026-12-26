@@ -22,8 +22,8 @@ from gaia.domain.review import Actor, Approval, OnBehalf
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService, kpi_owner, same_formula
-from gaia.services.semantics.discover import slug
 from gaia.services.semantics import units
+from gaia.services.semantics.discover import slug
 from gaia.services.semantics.sql import (
     check_expr,
     check_measure,

@@ -504,7 +504,7 @@ def publish_reason(error: str) -> str:
     if "PERMISSION" in error.upper() or "PRIVILEGE" in error.upper():
         return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Grants."
     if error.startswith("metric view returns"):
-        return f"The published view gives a different number than the certified calculation: {error}."
+        return f"The published view gives a different number than the official calculation: {error}."
     return text[:300]
 
 
@@ -1215,6 +1215,9 @@ READ_ACTIONS = frozenset(
         "kpi_value",
         "kpis_today",
         "kpi_unit",
+        "kpi_waits",
+        "kpi_copies_next",
+        "kpi_table_key",
         "kpi_copies",
         "kpi_uses",
         "kpi_like",
@@ -2094,7 +2097,8 @@ class AppModel:
 
         if not sets.installed(self.g):
             return {"sets": [], "things": [], "silent": [], "looked": False}
-        counts = Counter((str(r["set_id"]), str(r["status"])) for r in self.g.store.select(sets.PAIRS))
+        kept = self.g.store.select(sets.PAIRS)
+        counts = Counter((str(r["set_id"]), str(r["status"])) for r in kept)
         out = []
         things = self.g.store.select(sets.THINGS, order_by="name")
         news = {
@@ -2106,6 +2110,8 @@ class AppModel:
                 continue  # Gaia took its own draft back: it is under "Nothing to match", with the reason
             sid, plan = str(row["set_id"]), sets.plan_of(row)
             use = sets.in_use(self.g, row)
+            mine = [r for r in kept if str(r["set_id"]) == sid]
+            off = use is None and row["status"] in (Status.REJECTED.value, Status.RETIRED.value)
             out.append(
                 {
                     "row": row,
@@ -2115,8 +2121,10 @@ class AppModel:
                     "news": news.get(sid) or "",
                     "written": _loads((use or {}).get("written_json"), {}) or {},
                     "undelivered": sets.undelivered(self.g, row),
-                    "open": counts[sid, sets.OPEN],
+                    "off": off,  # turned down, so its pairs are nobody's work
+                    "open": 0 if off else counts[sid, sets.OPEN],
                     "decided": counts[sid, sets.SAME] + counts[sid, sets.DIFFERENT],
+                    "unclear": 0 if off else sets.unclear(row, mine),
                     "may": sets.may_decide(self.review, self.actor, [s.asset for s in plan.sources]),
                 }
             )
@@ -2942,6 +2950,29 @@ class AppModel:
         """What exact copies of rows do to a formula that isn't saved yet."""
         row = {"kpi_id": "new", "name": name, "source_asset": asset, "expression_sql": sql, "unit": unit}
         return self.kpis_today([row])["new"]["copies"]
+
+    def kpi_waits(self, kpi_id: str) -> bool:
+        row = items.get_current(self.g.store, "kpi", kpi_id)
+        return row is not None and row["status"] in WAITING
+
+    def kpi_copies_next(self, asset: str) -> tuple[str, str]:
+        """Where the extra copies in a KPI's table are settled (``today.copies_next``)."""
+        from gaia.services.semantics.today import copies_next
+
+        step, about = copies_next(self.g, asset)
+        if step == "use" and not any(str(k["source_asset"]) == asset for k in self._official_kpis()):
+            return "", ""  # nothing uses the table yet, so there is nothing to change over
+        return step, about
+
+    def kpi_table_key(self, asset: str) -> str:
+        """The columns that identify a row of a table, as far as Gaia knows."""
+        if not self.g.store.table_exists("gaia_table_keys"):
+            return ""
+        rows = self.g.store.select(
+            "gaia_table_keys", {"asset_id": asset, "kind": "primary", "is_current": True}
+        )
+        rows = [r for r in rows if r["status"] not in ("rejected", "retired")]
+        return " and ".join(str(c) for c in _loads(rows[0]["columns_json"], [])) if rows else ""
 
     def kpi_uses(self, rows: list[Row]) -> dict[str, str]:
         """KPI -> where it is used: its metric view, and who worked with this calculation when Gaia found it."""
@@ -7567,7 +7598,7 @@ class AppModel:
                     "library",
                     "KPI library",
                     certified > 0 and kpi["waiting"] == 0,
-                    f"{certified} certified" + (f", {kpi['waiting']} waiting" if kpi["waiting"] else ""),
+                    f"{certified} official" + (f", {kpi['waiting']} waiting" if kpi["waiting"] else ""),
                 ),
                 Step(
                     "publish",
