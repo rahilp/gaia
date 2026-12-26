@@ -1480,6 +1480,8 @@ def correction_values(
         notes.append(
             "Each digit shows as 9 here, because such a number can be personal. The real digits are kept."
         )
+    if any(_added_zeros(str(p.get("was")), str(p.get("now")), params) != str(p.get("now")) for p in preview):
+        notes.append("The zeros in front are the ones it adds.")
     if any(was == now for was, now in seen):
         notes.append("Some look the same before and after, because what changes in them is hidden.")
     if len(preview) >= PREVIEW:

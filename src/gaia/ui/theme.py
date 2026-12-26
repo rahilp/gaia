@@ -1084,7 +1084,7 @@ def review_css() -> str:
     [data-testid="stTooltipIcon"] button::after {{ content: ""; position: absolute; inset: -9px; }}
   }}
   .st-key-panel_set_area, [class*="st-key-panel_rows_asked_"], [class*="st-key-okstrip_"],
-  [class*="st-key-pick_"], .st-key-panel_rows_audit {{ scroll-margin-top: 76px; }}
+  [class*="st-key-pick_"], .st-key-panel_rows_audit, .st-key-decided_rules {{ scroll-margin-top: 76px; }}
   [data-testid="stLayoutWrapper"]:has(> [class*="st-key-script_"]) {{ display: none; }}
   [data-testid="stButtonGroup"] button:focus-visible {{ outline: 2px solid {PRIMARY} !important; outline-offset: -3px; }}
 {CODE_CSS}
