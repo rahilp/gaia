@@ -82,11 +82,17 @@ def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:
         h = content_hash(_code(files))
         there = expected_artifact(g, pid, env) or art
         runs = running_art(g, pid, env)  # its approval may have been undone since: still nobody's edit
-        same = h in (there["code_hash"], art["code_hash"], runs["code_hash"] if runs else "")
-        if same and ref.code_hash != h:  # the customer's CI/CD deployed it
+        same = h in (
+            there["code_hash"],
+            art["code_hash"],
+            runs["code_hash"] if runs else "",
+        ) or h in _put_there(g, pid, env)
+        # The customer's CI/CD deployed it. In dev nobody but Gaia deploys, and code that a test without writing left
+        # there never ran, so it isn't what runs there (``not_run_in_dev``).
+        if env == "prod" and same and ref.code_hash != h:
             _remember(g, pid, ref.model_copy(update={"code_hash": h}))
         if env == "prod":
-            _release_state(g, pid, "released" if same else "drifted", h)
+            _release_state(g, pid, "released" if same else "drifted", h, str(there["code_hash"]))
             if same:
                 stats.released.append(env)
         if same:
@@ -96,12 +102,29 @@ def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:
     return stats
 
 
-def _release_state(g: Gaia, pid: str, state: str, h: str) -> None:
+def _put_there(g: Gaia, pid: str, env: str) -> set[str]:
+    """Code that is there without being a hand edit, beside what is approved: in dev, a version Gaia tested without
+    writing; in production, one whose release a person approved and the customer's CI/CD deploys."""
+    if env == "dev":
+        return {r["code_hash"] for r in items.history(g.store, "pipeline_artifact", f"{pid}:code")}
+    rows = g.store.select("gaia_pipeline_deployments", {"pipeline_id": pid, "env": env})
+    return {r["code_hash"] for r in rows if r.get("release_state") in ("pending", "merged")}
+
+
+def _release_state(g: Gaia, pid: str, state: str, h: str, expected: str) -> None:
+    """Only the release of the code that is there, or of the code that should be: another one, whose pull request
+    is still open, isn't out because the version before it still runs."""
+    done = ("released", "drifted")
+    # Gaia deploys what is merged itself, so the merge says when it is out; else the customer's CI/CD does
+    waits = () if g.cfg.pipelines.deploy_mode() == "git_then_gaia" else ("merged", "pending")
     rows = [
         r
         for r in g.store.select("gaia_pipeline_deployments", {"pipeline_id": pid, "env": "prod"})
-        if r.get("release_state") in ("pending", "merged", "released", "drifted")
+        if r.get("release_state") in (*done, *waits)
     ]
+    mine = [r for r in rows if r["code_hash"] == (h if state == "released" else expected)]
+    rows = mine or [r for r in rows if r["release_state"] in done]
+    rows = [r for r in rows if r["release_state"] != "pending"] or rows
     if rows:
         last = max(rows, key=lambda r: str(r["deployed_at"]))
         _set_release_state(g, last, state, actor="gaia:pipe-drift")
@@ -198,9 +221,10 @@ def restore(g: Gaia, drift_id: str, actor: Actor) -> None:
         raise ReleaseError("Prod is released by your CI/CD in git mode: revert the change in the repository.")
     runs = running_art(g, pid, env)
     own = running_spec(g, pid, env) if runs and runs["version"] == art["version"] else spec_of(g, pid, art)
-    spec = for_env(g, own or load_spec(g, pid), env)
+    home = own or load_spec(g, pid)
+    spec = for_env(g, home, env)
     files = bundle.bundle_files(
-        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"]), home=home
     )
     with platform_write(
         g.store,
@@ -238,8 +262,16 @@ def keep(g: Gaia, drift_id: str, actor: Actor, *, note: str = "") -> None:
             "draft the pipeline again. To take a mask off, propose removing it in Governance."
         )
     cur = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
+    base = expected_artifact(g, pid, env)  # the version that was edited
+    if cur and base and cur["status"] in items.WAITING and int(cur["version"]) > int(base["version"]):
+        raise ReleaseError(
+            "A newer version of this code waits for a decision, and keeping the edit would take its place. Approve "
+            "or reject that version first."
+        )
     row = {
         **(cur or {}),
+        **({"pipeline_version": base["pipeline_version"]} if base else {}),
+        "validation_report_json": items.dumps({}),  # nobody tested the edit yet
         "files_json": items.dumps(code),
         "code_hash": content_hash(code),
         "change_class": "drift",

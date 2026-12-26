@@ -3789,7 +3789,7 @@ class AppModel:
         out = [
             t
             for env in deployed(self.g, pid)
-            for t in pg.quarantine_tables(self.g, running_spec(self.g, pid, env), env)
+            for t in pg.quarantine_tables(self.g, running_spec(self.g, pid, env), env, ever=True)
         ]
         return list(dict.fromkeys(t.fq_name for t in out if t.streaming))
 
@@ -3801,12 +3801,12 @@ class AppModel:
         from gaia.services.pipelines.draft import running_spec
 
         spec = running_spec(self.g, pid, env)
-        tables = pg.quarantine_tables(self.g, spec, env)
+        tables = pg.quarantine_tables(self.g, spec, env, ever=True)
         return self._aside_seen(pid, spec, [(t, pg.rows_aside(self.g, t)) for t in tables])
 
     def rows_back(self, pid: str) -> list[dict[str, Any]]:
-        """The rows production keeps aside now that the newest version would load, because a check changed or is
-        gone. Like ``rows_aside``."""
+        """The rows production keeps aside now that pass the checks of the newest version, because a check changed or
+        is gone. Like ``rows_aside``, with ``stays``: they only load when the table is rebuilt."""
         from gaia.services.pipelines import governance as pg
         from gaia.services.pipelines.draft import load_spec, running_spec
         from gaia.services.pipelines.release import deployed
@@ -3841,6 +3841,7 @@ class AppModel:
                 {
                     "table": t.fq_name,
                     "of": t.of,
+                    "stays": t.streaming,
                     "seen": seen,
                     "checks": {words.get(k, k.replace("_", " ")): n for k, n in failed.items()},
                 }
@@ -3859,7 +3860,7 @@ class AppModel:
         tables = [t for t in self.set_aside(pid) if self._there(t)]
         what = leftout.signature("quarantine", pid, {"before": before}) + before
         if not leftout.is_agreed(what):
-            seen = [self._left_out(pg.old_rows(self.g, t, before), "pipeline", pid) for t in tables]
+            seen = [self._left_out(pg.old_rows(self.g, pid, t, before), "pipeline", pid) for t in tables]
             if not (seen := [x for x in seen if x.total]):
                 return 0
             raise leftout.LookFirst(seen, [what], deletes=True)

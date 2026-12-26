@@ -112,13 +112,29 @@ def let_in(old: PipelineSpec, new: PipelineSpec, name: str) -> list[Expectation]
     ]
 
 
+def _once(d: Dataset) -> bool:
+    """The table is filled from a stream, which reads each row of its source once. A change to its code only reaches
+    the rows that come after it, until a full refresh (Databricks: "Without a full refresh, a streaming table only
+    sees each row once")."""
+    return d.kind in ("streaming_table", "auto_cdc")
+
+
+REBUILT = "until the table is rebuilt"
+
+
 def _checks(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
     """What the changed checks do to the rows of the table, for each one that keeps rows out before or after."""
     was, now = _tests(old, name), _tests(new, name)
     said = []
     for e in let_in(old, new, name):
         n = now.get(e.name)
-        if n is None:
+        if _once(new.dataset(name)) and e.action != "fail":  # a load that stopped reads its rows again
+            what = f"the check {_said(e)} is gone" if n is None else f"the check {_said(n)} changed"
+            said.append(
+                f"{what}, so new rows that it keeps out today can load. Rows that are {OUT[e.action]} already stay "
+                f"that way {REBUILT}"
+            )
+        elif n is None:
             said.append(
                 f"the check {_said(e)} is gone. Rows that fail it are {OUT[e.action]} today, and will load"
             )
@@ -168,7 +184,13 @@ def classify(
                 f"{name}: the column that says which row is newer changes from {o.sequence_by or 'none'} "
                 f"to {n.sequence_by or 'none'}"
             )
-        out.reasons += [f"{name}: {x}" for x in _formulas(old, new, name)]
+        formulas = _formulas(old, new, name)
+        out.reasons += [f"{name}: {x}" for x in formulas]
+        if formulas and _once(n):
+            out.reasons.append(
+                f"{name}: only rows that arrive from now on are filled this way. The rows that are there stay as they "
+                f"are {REBUILT}"
+            )
         oc = {c.name.lower(): c for c in old.outputs.get(name, [])}
         nc = {c.name.lower(): c for c in new.outputs.get(name, [])}
         if oc and nc:

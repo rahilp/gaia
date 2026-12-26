@@ -1735,16 +1735,27 @@ def _back_today(m: AppModel, d: dict[str, Any], pid: str) -> list[dict[str, Any]
 
 
 def _back_words(back: list[dict[str, Any]]) -> str:
-    n = sum(x["seen"].total for x in back)
-    names = _names([str(x["of"]).split(".")[-1] for x in back])
-    how = f"{n:,} row{'' if n == 1 else 's'}" if all(x["seen"].rows is not None for x in back) else "Rows"
-    return (
-        f"{how} of {names} that production keeps aside now would be loaded into the table with this version, because "
-        "a check changed or is gone."
-    )
+    def rows(of: list[dict[str, Any]]) -> str:
+        n = sum(x["seen"].total for x in of)
+        names = _names([str(x["of"]).split(".")[-1] for x in of])
+        how = f"{n:,} row{'' if n == 1 else 's'}" if all(x["seen"].rows is not None for x in of) else "Rows"
+        return f"{how} of {names} that production keeps aside now"
+
+    said = []
+    if load := [x for x in back if not x.get("stays")]:
+        said.append(
+            f"{rows(load)} would be loaded into the table with this version, because a check changed or is gone."
+        )
+    if stay := [x for x in back if x.get("stays")]:
+        said.append(
+            f"{rows(stay)} would pass the checks of this version, but a load reads each row only once, so they stay "
+            "aside. To load them, choose Rebuild a table in the step Run and watch, after the release. A rebuild only has the "
+            "rows that the source still holds."
+        )
+    return " ".join(said)
 
 
-@st.dialog("Rows that would be loaded again", width="large")
+@st.dialog("Rows kept aside that pass now", width="large")
 def _rows_back(back: list[dict[str, Any]]) -> None:
     text(e(_back_words(back)) + " To keep them out, choose what happens to a failing row under Checks.")
     leaving.rows_of([x["seen"] for x in back])

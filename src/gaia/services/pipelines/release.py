@@ -21,7 +21,7 @@ from gaia.domain.scrub import plain_error, scrub_error
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
-from gaia.services.pipelines.draft import load_spec, out_of_step, running_art, running_spec
+from gaia.services.pipelines.draft import load_spec, out_of_step, running_art, running_spec, spec_of
 from gaia.services.platform_writes import Write, platform_write
 from gaia.services.review import ReviewService
 
@@ -83,6 +83,17 @@ def running_code(g: Gaia, pid: str, env: str) -> dict[str, Any]:
     if content_hash(items.loads(art["files_json"], {})) != art["code_hash"]:
         raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
     return art
+
+
+def spec_for(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec:
+    """The pipeline this code was written for, on the schedule people agreed to. An edit that was kept is code of the
+    version it was made in, which isn't always the newest one."""
+    now = load_spec(g, pid)
+    own = spec_of(g, pid, art)
+    if own is None:
+        return now
+    own.schedule, own.timezone = now.schedule, now.timezone
+    return own
 
 
 def _decided_since(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
@@ -263,10 +274,15 @@ def _bundle(g: Gaia, spec: PipelineSpec, art: dict[str, Any]) -> dict[str, str]:
     )
 
 
+def _this_version(art: dict[str, Any]) -> dict[str, Any]:
+    """Where a report about this code goes: a newer version can be drafted while the test runs, and it wasn't tested."""
+    return {"artifact_id": art["artifact_id"], "version": art["version"]}
+
+
 # -- validate (no approval needed: a validate-only update writes no data) ----------------------------------
 def validate(g: Gaia, pid: str, *, actor: str = "gaia:pipe-validate") -> ReleaseResult:
     art = _artifact(g, pid)
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     ops = _ops(g)
     with platform_write(
         g.store,
@@ -299,7 +315,7 @@ def validate(g: Gaia, pid: str, *, actor: str = "gaia:pipe-validate") -> Release
     g.store.update(
         "gaia_pipeline_artifacts",
         {"validation_report_json": items.dumps(report), "cost_estimate_json": items.dumps(est)},
-        {"artifact_id": art["artifact_id"], "is_current": True},
+        _this_version(art),
     )
     items.audit(
         g.store,
@@ -328,7 +344,7 @@ def deploy_dev(
     g: Gaia, pid: str, *, actor: str = "gaia:pipe-deploy", timeout_s: float = 3600
 ) -> ReleaseResult:
     art = _approved(g, pid)
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     ops = _ops(g)
     prev = deployed(g, pid).get("dev")
     w: Write | None = None
@@ -388,7 +404,7 @@ def deploy_dev(
     g.store.update(
         "gaia_pipeline_artifacts",
         values,
-        {"artifact_id": art["artifact_id"], "is_current": True},
+        _this_version(art),
     )
     _collect(g, pid)
     return out
@@ -452,8 +468,8 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
         if a["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)  # published once its table is built
     }
     for d in spec.published():
-        if not d.target or d.layer in ("validation", "quarantine"):
-            continue
+        if not d.target or d.layer in ("validation", "quarantine") or d.kind == "merge_task":
+            continue  # a SQL job writes into a table that also holds other rows
         a = arts.get(d.target.lower())
         if a is None:
             continue
@@ -507,6 +523,23 @@ def dev_failed(art: dict[str, Any]) -> bool:
     return bool(ran) and ran.get("state") != "COMPLETED"
 
 
+def not_run_in_dev(g: Gaia, pid: str, art: dict[str, Any]) -> str:
+    """Why this code can't go to production yet, or "": it has to be in dev, and its last run there has to have ended
+    well. The record of that run counts. That the same code is in dev isn't enough: a test without writing also puts
+    it there, and so does an edit someone kept."""
+    dev = deployed(g, pid).get("dev")
+    runs = [
+        r
+        for r in g.store.select("gaia_pipeline_deployments", {"pipeline_id": pid, "env": "dev"})
+        if r["code_hash"] == art["code_hash"] and r["result"] in ("deployed", "failed")
+    ]
+    if dev is None or dev.code_hash != art["code_hash"] or not runs:
+        return "Deploy this version to dev and let it run before promoting it."
+    if dev_failed(art) or max(runs, key=lambda r: str(r["deployed_at"]))["result"] == "failed":
+        return "This version's last run in dev failed. Test it again before promoting it."
+    return ""
+
+
 # -- promotion (a separate approval by the technical owner) ------------------------------------------------
 def alone(g: Gaia, actor: Actor) -> bool:
     """An admin may give both halves of an approval, flagged, unless this company wants two people (D-255)."""
@@ -534,7 +567,7 @@ def second_promoter(g: Gaia, pid: str, art: dict[str, Any], actor: Actor) -> boo
 
 def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult:
     art = _approved(g, pid)
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     roles = ReviewService(g.store).roles_for(actor, None)
     if not roles & PROMOTERS:
         raise access.deny(
@@ -546,11 +579,8 @@ def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult
             entity_type="pipeline",
             entity_id=pid,
         )
-    dev = deployed(g, pid).get("dev")
-    if dev is None or dev.code_hash != art["code_hash"]:
-        raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
-    if dev_failed(art):
-        raise ReleaseError("This version's last run in dev failed. Test it again before promoting it.")
+    if why := not_run_in_dev(g, pid, art):
+        raise ReleaseError(why)
     if why := no_place(g, pid, spec):
         raise ReleaseError(why)
     same = second_promoter(g, pid, art, actor)
@@ -596,7 +626,11 @@ def _deploy_prod(
             ref = ops.deploy(
                 prod,
                 bundle.bundle_files(
-                    g, prod, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+                    g,
+                    prod,
+                    items.loads(art["files_json"], {}),
+                    version=int(art["pipeline_version"]),
+                    home=spec,
                 ),
                 "prod",
             )
@@ -672,7 +706,7 @@ def _open_pr(
     if branch == p.release_branch:
         raise ReleaseError("Refusing to push to the release branch.")
     prod = for_env(g, spec, "prod")
-    files = bundle.bundle_files(g, prod, items.loads(art["files_json"], {}), version=version)
+    files = bundle.bundle_files(g, prod, items.loads(art["files_json"], {}), version=version, home=spec)
     root = bundle.folder(spec)
     report = items.loads(art["validation_report_json"], {})
     est = items.loads(art["cost_estimate_json"], {})
@@ -768,12 +802,21 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
         return ReleaseResult(
             pid, "prod", "merged", pr_url=last["pr_url"], messages=["Merged; your CI/CD deploys it."]
         )
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     merged = gops.files_at(sha or "", bundle.folder(spec))
     code = {k: v for k, v in merged.items() if k in items.loads(art["files_json"], {})}
     files = items.loads(art["files_json"], {})
     msg = None
+    from gaia.services.pipelines.requests import undecided
+
     if (
+        art["code_hash"] != last["code_hash"]
+    ):  # neither the one that was merged nor the new one may go out by itself
+        msg = (
+            "Gaia wrote a newer version of the code after this pull request was opened. Release that version "
+            "instead. Nothing was deployed."
+        )
+    elif (
         art["status"] != Status.APPROVED.value
         or content_hash(code) != last["code_hash"]
         or len(code) != len(files)
@@ -781,6 +824,8 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
         msg = "The merged code isn't the approved code (edited in the pull request?). Nothing was deployed."
     elif why := _decided_since(g, pid, files):  # someone said no while the pull request was open
         msg = f"{why} Nothing was deployed."
+    elif left := undecided(g, pid):  # reopened while the pull request was open
+        msg = f"Decide {left} first, then release it again. Nothing was deployed."
     if msg:
         _set_release_state(g, last, "blocked", actor=actor)
         items.audit(
@@ -804,9 +849,10 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
 def export(g: Gaia, pid: str, *, env: str = "dev") -> bytes:
     """The bundle as a zip (approved or not: reading code deploys nothing)."""
     art = _artifact(g, pid)
-    spec = for_env(g, load_spec(g, pid), env)
+    home = spec_for(g, pid, art)
+    spec = for_env(g, home, env)
     files = bundle.bundle_files(
-        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"]), home=home
     )
     return bundle.archive(files, bundle.folder(spec))
 
@@ -899,10 +945,9 @@ def run_now(g: Gaia, pid: str, actor: Actor, *, env: str = "prod", timeout_s: fl
     if ref is None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")
     ready = precheck(g, pid, actor=actor.name)
-    if not ready.ok:
-        raise ReleaseError(
-            "A source column is gone: " + "; ".join(f"{a}: {c}" for a, c in ready.blocked.items())
-        )
+    if ready.stops(env):  # what only another environment reads doesn't stop this one
+        gone = ready.missing(env)
+        raise ReleaseError("A source column is gone: " + "; ".join(f"{a}: {c}" for a, c in gone.items()))
     spec = for_env(g, load_spec(g, pid), env)
     uid, state, err = _run_update(g, pid, spec, ref, env, actor=actor.name, timeout_s=timeout_s)
     _collect(g, pid)
@@ -944,7 +989,8 @@ def full_refresh(
     if ref is None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")
     art = running_code(g, pid, env)
-    spec = for_env(g, running_spec(g, pid, env), env)
+    home = running_spec(g, pid, env)
+    spec = for_env(g, home, env)
     if gone := [n for n in datasets if n != "*" and n not in {d.name for d in spec.published()}]:
         raise ReleaseError(f"The version that runs there doesn't build {', '.join(gone)}.")
     names = [d.name for d in spec.published()] if datasets == ["*"] else datasets
@@ -1008,7 +1054,7 @@ def full_refresh(
         )
     ops = _ops(g)
     files = bundle.bundle_files(
-        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"]), home=home
     )
     who = actor.name
     uid, state = "", "FAILED"
