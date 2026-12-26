@@ -380,8 +380,8 @@ def _singles(m: AppModel, rows: Sequence[Any], key: str, first: bool) -> None:
         return
     with fold:
         st.markdown(
-            '<div class="gaia-meta">Compare each guess with the values next to it. Choose <b>Approve</b> if it is '
-            "right, or <b>Edit</b> to correct it. Where the guess doesn’t answer the question, choose <b>Answer</b>. "
+            '<div class="gaia-meta">Compare each guess with the values next to it. Approve it if it is right. '
+            "Choose <b>Answer</b> or <b>Edit</b> to write what the column really holds. "
             "<b>Reject</b> leaves the column without a meaning.</div>",
             unsafe_allow_html=True,
         )

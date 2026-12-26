@@ -162,6 +162,7 @@ def test_databricks_own_catalogs_are_left_out_unless_asked_for() -> None:
     def tree(include: list[str]) -> dict[str, Any]:
         g = SimpleNamespace(
             collector=SimpleNamespace(list_assets=lambda scope: there),
+            store=SimpleNamespace(table_exists=lambda t: False),
             cfg=SimpleNamespace(scope=SimpleNamespace(include=include, exclude=[])),
         )
         me: Any = SimpleNamespace(g=g, _admin=lambda action: None, audit_context=lambda c: None)
