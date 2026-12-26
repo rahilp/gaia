@@ -3063,7 +3063,14 @@ class AppModel:
             )
         ):
             return edits
-        if again := rule_drafting.sql_for(self.g, row, str(edits["statement"])):
+        try:
+            again = rule_drafting.sql_for(self.g, row, str(edits["statement"]))
+        except (
+            Exception
+        ) as e:  # the change is saved anyway, and the page says the SQL is older than the words
+            log.warning("the SQL of rule %s wasn't written again: %s", rule_id, scrub_error(e))
+            again = None
+        if again:
             self._sql_again = rule_id
             return {**edits, **again}
         return edits

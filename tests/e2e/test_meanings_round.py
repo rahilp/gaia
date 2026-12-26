@@ -85,11 +85,12 @@ def test_a_text_someone_rewrote_has_no_percentage_and_no_old_reasons(g, admin) -
 
 def test_a_text_rewritten_before_this_was_kept_is_found_by_its_versions(g, admin) -> None:
     d = next(r for r in admin.waiting(["column_meaning"]) if r["status"] == "proposed")
+    cur = items.get_current(g.store, "column_meaning", d["meaning_id"])
     items.add_version(  # as an approval with changes was saved before
         g.store,
         "column_meaning",
-        items.get_current(g.store, "column_meaning", d["meaning_id"]),
-        {**d, "description": "By hand.", "proposed_by": "user:maya", "status": "approved"},
+        cur,
+        {**cur, "description": "By hand.", "proposed_by": "user:maya", "status": "approved"},
         actor="maya",
         actor_type="user",
         action="approve",
@@ -195,7 +196,7 @@ def test_every_count_of_the_sure_ones_leaves_out_what_a_second_model_doubts(g, a
     assert admin.home()["one_click"] == home - 1
 
 
-def _banner(rows: list[dict[str, Any]]) -> None:
+def _banner() -> None:
     import streamlit as st
 
     from gaia.ui import screens
@@ -235,7 +236,7 @@ def test_approve_all_takes_only_what_the_page_showed(monkeypatch) -> None:
             "evidence_json": "[]",
         }
 
-    at = AppTest.from_function(_banner, args=([],), default_timeout=60)
+    at = AppTest.from_function(_banner, default_timeout=60)
     at.session_state["rows"] = [row(1), row(2), row(3)]
     at.run()
     assert not at.exception
@@ -359,3 +360,14 @@ def test_evidence_reads_as_words() -> None:
         "Gaia wrote this from what tells its rows apart, what its columns mean, the tables it is made from and how "
         "many rows it has.",
     ]
+
+
+def test_an_approved_key_opens_from_its_table(g, admin) -> None:
+    k = next(
+        r for r in admin.waiting(["table_key"]) if r.get("kind") != "foreign" and r["status"] == "proposed"
+    )
+    assert admin.table_description(k["asset_id"])["key_id"] is None
+    admin.approve("table_key", k["key_id"])
+    assert admin.table_description(k["asset_id"])["key_id"] == k["key_id"]
+    admin.retire_item("table_key", admin.table_description(k["asset_id"])["key_id"], "Not the key.")
+    assert admin.table_description(k["asset_id"])["key_id"] is None
