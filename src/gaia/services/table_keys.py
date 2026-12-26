@@ -935,6 +935,18 @@ REMOVED = (
 )
 
 
+def _after_rebuild(g: Gaia, row: Row) -> Row:
+    """The key as it is once what Gaia's own build took off the table is put back. A key somebody else took off
+    stays off."""
+    from gaia.services.publish import put_back_texts
+
+    try:
+        put_back_texts(g, str(row["asset_id"]))
+    except Exception as e:
+        log.warning("texts of %s not put back: %s", row["asset_id"], scrub_error(e))
+    return items.get_current(g.store, ITEM, str(row["key_id"])) or row
+
+
 def detect_key_drift(g: Gaia) -> tuple[int, list[str]]:
     """(published keys checked, those gone from the catalog). A missing key goes back to review."""
     if not installed(g) or not g.cfg.keys.write_to_catalog:
@@ -949,6 +961,10 @@ def detect_key_drift(g: Gaia) -> tuple[int, list[str]]:
             continue
         if live is not None and _same(live, columns_of(r)):
             continue
+        if live is None:
+            r = _after_rebuild(g, r)
+            if r["status"] != Status.PUBLISHED.value or live_columns(g, r) is not None:
+                continue  # Gaia's own build took it off, and it is declared again or says why it can't be
         items.set_status(
             g.store, ITEM, r, Status.SUPERSEDED, actor="gaia:drift", actor_type=ActorType.SERVICE
         )

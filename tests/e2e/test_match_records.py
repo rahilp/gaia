@@ -20,7 +20,7 @@ from gaia.llm.backends.fake import FakeBackend
 from gaia.llm.backends.fake_heuristics import DEFAULT_RESPONDERS
 from gaia.services import items
 from gaia.services.job_state import RUNNING, JobState
-from gaia.services.matching import sets
+from gaia.services.matching import sets, writer
 from gaia.services.review import PermissionDenied
 from gaia.ui.model import AppModel
 
@@ -279,6 +279,45 @@ def _published(g):
     m.approve("match_set", sid)
     job_match(g, target=sid)
     return m, sid, target
+
+
+def test_a_key_stays_when_gaia_writes_the_matches_again(g):
+    """Replacing the table takes its key off. Gaia declares it again and asks nobody."""
+    from gaia.services import table_keys as tk
+    from gaia.services.drift import detect_drift
+
+    m, sid, target = _published(g)
+    job_profile(g, assets=[target])
+    tk.propose_keys(g, asset_ids=[target], force=True)
+    (key,) = [
+        k
+        for k in g.store.select(tk.TABLE, {"asset_id": target, "is_current": True})
+        if k["kind"] == tk.PRIMARY
+    ]
+    m.approve("table_key", key["key_id"])
+    job_publish(g)
+
+    def there() -> bool:
+        now = items.get_current(g.store, "table_key", key["key_id"])
+        return now["status"] == "published" and tk.live_columns(g, now) == ["record_id"]
+
+    assert there()
+    writer.write(g, items.get_current(g.store, "match_set", sid))
+    assert there()
+
+    # a run that stopped before it put the key back: the check for outside changes does it
+    old, writer_put_back = key["constraint_name"], "gaia.services.publish.put_back_texts"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(writer_put_back, lambda *_: 0)
+        writer.write(g, items.get_current(g.store, "match_set", sid))
+        g.publisher.platform.drop_constraint(target, old)
+    detect_drift(g)
+    assert there()
+
+    # taken off by somebody afterwards: that is asked about
+    g.publisher.platform.drop_constraint(target, old)
+    detect_drift(g)
+    assert items.get_current(g.store, "table_key", key["key_id"])["status"] == "proposed"
 
 
 def test_answers_that_are_not_in_the_table_are_counted(g, monkeypatch):
