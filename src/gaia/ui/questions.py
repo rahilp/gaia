@@ -813,6 +813,8 @@ def panel(
             lead = (
                 f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
+                else f"Gaia has no more questions, but it isn't sure about {it}{waits}"
+                if guesses
                 else f"Every question about your columns is answered{waits}"
                 if done == total
                 else f"Gaia has no more questions{waits}"
