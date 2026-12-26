@@ -878,6 +878,11 @@ def glossary() -> None:
                             f'<b title="{e(str(r.get("used_in") or ""))}">{e(str(r["term"]))}</b>',
                             e(str(r.get("definition") or ""))
                             + (
+                                f'<div class="gaia-meta">Also called {e(str(r["synonyms"]))}</div>'
+                                if r.get("synonyms")
+                                else ""
+                            )
+                            + (
                                 f'<div class="gaia-meta">{e(str(r["used_in"]))}</div>'
                                 if r.get("used_in") and same[str(r["term"]).lower()] > 1
                                 else ""
@@ -1003,9 +1008,13 @@ def rules() -> None:
                 if box and st.session_state.get(box, sent) == sent:  # they are here: it is for the next ones
                     ui._start_again(box)
             elif said:
+                why = " ".join(
+                    x.rstrip(".") + "." for x in res.skipped[:2]
+                )  # such as "No table has a score."
                 st.markdown(
-                    f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said)}”. Name the table or '
-                    "column it is about, or say which values count, and try again. Nothing was saved.</div>",
+                    f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said.strip().rstrip("."))}”. '
+                    f"{e(why)} Name the table or column it is about, or say which values count, and try again. "
+                    "Nothing was saved.</div>",
                     unsafe_allow_html=True,
                 )
                 if st.button("Change the words", key="br_again"):
@@ -1020,7 +1029,11 @@ def rules() -> None:
         shown = [
             r
             for r in every
-            if (want is None or r["status"] in want)
+            if (
+                want is None
+                or r["status"] in want
+                or (str(r["rule_id"]) in fresh and r["status"] in ui.WAITING)
+            )
             and all(
                 w
                 in " ".join(

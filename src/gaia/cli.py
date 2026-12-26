@@ -504,6 +504,9 @@ def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
         rv.mapping_retry = lambda row: try_again(g, row)
         rv.filter_edit = lambda row: counted_again(g, row)
         rv.rule_check = lambda row, run: rule_can_run(g, row, run=run)
+        from gaia.services.rule_counts import check as formula_runs
+
+        rv.formula_runs = lambda row: formula_runs(g, row)
         from gaia.services.semantics.sql import checked_formula
 
         rv.formula_check = lambda row, sql: checked_formula(g, str(row["source_asset"]), sql)

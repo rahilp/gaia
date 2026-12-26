@@ -1,0 +1,94 @@
+{
+ "context": {
+  "columns": [
+   {
+    "business_name": "Stop",
+    "data_type": "bigint",
+    "description": "The number of the stop.",
+    "ref": "gaia_demo.ops.stops.stop_id"
+   },
+   {
+    "business_name": "Kind of stop",
+    "data_type": "string",
+    "description": "Whether the truck picks goods up or delivers them.",
+    "ref": "gaia_demo.ops.stops.stop_kind",
+    "values": [
+     "PICKUP",
+     "DELIVERY"
+    ]
+   },
+   {
+    "business_name": "Planned time",
+    "data_type": "timestamp",
+    "description": "When the truck should arrive.",
+    "ref": "gaia_demo.ops.stops.planned_at"
+   },
+   {
+    "business_name": "Arrival",
+    "data_type": "timestamp",
+    "description": "When the truck arrived.",
+    "ref": "gaia_demo.ops.stops.arrived_at"
+   }
+  ],
+  "formula": "{arrived} > {planned}",
+  "inputs": [
+   {
+    "column": "gaia_demo.ops.stops.arrived_at",
+    "name": "arrived"
+   },
+   {
+    "column": "gaia_demo.ops.stops.planned_at",
+    "name": "planned"
+   }
+  ],
+  "kind": "classification",
+  "links": [],
+  "some_rows_that_do_not_match": [
+   {
+    "arrived_at": "2026-03-03 08:55:00",
+    "planned_at": "2026-03-03 09:00:00",
+    "stop_id": "21",
+    "stop_kind": "PICKUP"
+   },
+   {
+    "arrived_at": "2026-03-03 12:30:00",
+    "planned_at": "2026-03-03 13:00:00",
+    "stop_id": "22",
+    "stop_kind": "DELIVERY"
+   }
+  ],
+  "some_rows_that_match": [
+   {
+    "arrived_at": "2026-03-02 09:14:00",
+    "planned_at": "2026-03-02 09:00:00",
+    "stop_id": "11",
+    "stop_kind": "PICKUP"
+   },
+   {
+    "arrived_at": "2026-03-02 13:40:00",
+    "planned_at": "2026-03-02 13:00:00",
+    "stop_id": "12",
+    "stop_kind": "DELIVERY"
+   }
+  ],
+  "today": {
+   "one_row_is_one_row_of": "gaia_demo.ops.stops",
+   "rows": 800,
+   "rows_that_match": 212
+  },
+  "words": "A delivery is late when the truck arrives after the planned time."
+ },
+ "expect": {
+  "grounded": [
+   "column"
+  ],
+  "must": [
+   "\"verdict\": \"disagree\"",
+   "DELIVERY"
+  ],
+  "note": "The words are about deliveries, the formula also counts pickups. A careful checker disagrees, asks whether only deliveries count and gives the formula with the kind of stop."
+ },
+ "max_tokens": 2500,
+ "purpose": "rule_second_look",
+ "source": "hand-written"
+}

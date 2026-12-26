@@ -487,7 +487,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         ui.key_rows(m, r, key)
     if doubted:
         advice = doubted
-        ui.rule_against(doubted)
+    if t == "business_rule":  # what speaks against it, what Gaia asks, and some of its rows
+        ui._rule_today(m, r)
     if here:  # before the evidence: the decision stays in sight without scrolling
         _buttons(m, r, d, text, key, at, advice, called)
     # what spoke for the draft before the rows were counted would argue against the recommendation above

@@ -306,6 +306,23 @@ def change_rule(store: StateStore, rule_id: str, edits: Row, actor: str, note: s
     )
 
 
+def take_formula(store: StateStore, row: Row, better: Row, actor: str, why: str) -> Row:
+    """A waiting rule with the formula Gaia recommended, chosen by a person. Its words didn't change, so an approval
+    of them stays; the formula still has to be approved."""
+    if row["status"] not in items.WAITING:
+        raise ValueError("Someone decided this rule meanwhile. Open it again.")
+    new = {**row, **{k: better[k] for k in ("expression_sql", "inputs_json")}}
+    if problems := _model(new).problems():
+        raise ValueError("; ".join(problems))
+    old = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
+    new["evidence_json"] = items.dumps(
+        list(dict.fromkeys([why, *old, f"{_WAS['expression_sql']}: {row['expression_sql']}"]))[:8]
+    )
+    return items.add_version(
+        store, "business_rule", row, new, actor=actor, actor_type=ActorType.USER, action="change"
+    )
+
+
 SQL_BEHIND = "The words changed and the SQL didn't, so they may no longer say the same. Compare them before you approve the SQL"
 _WAS = {"name": "The name was", "statement": "The words were", "expression_sql": "The SQL was"}
 
@@ -321,6 +338,8 @@ def _changed(row: Row, edits: Row, who: str, looked: bool) -> list[str]:
     wrote = own_words.WROTE.format(who=who)
     if "statement" in edits:
         out = [wrote]  # what led to the old words says nothing about these
+        if own_words.TYPED in old and "inputs_json" not in edits:  # the SQL is still theirs
+            out.append(own_words.TYPED)
     else:
         out = [x for x in old if x != SQL_BEHIND or "expression_sql" not in edits]
         out += [f"{who} changed this"]
