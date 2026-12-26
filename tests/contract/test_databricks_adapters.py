@@ -160,6 +160,31 @@ def test_lineage_walks_hops_and_reads_column_edges() -> None:
     assert lin.column_edges[0].target_column == "MBR_ID"
 
 
+def test_a_page_asks_for_the_tables_beside_it_in_one_statement() -> None:
+    edges = [
+        ("main.raw.m", "main.crm.mbr_mstr"),
+        ("main.crm.mbr_mstr", "main.gold.members"),
+        ("x.y.z", "x.y.w"),
+    ]
+    r = FakeRunner([(r"table_lineage", [{"s": s, "t": t} for s, t in edges])])
+    c = DatabricksContextCollector(r)
+    lin, full = c.tables_beside(ASSET), c.lineage(ASSET)
+    assert (lin.upstream_tables, lin.downstream_tables) == (["main.raw.m"], ["main.gold.members"])
+    assert (full.upstream_tables, full.downstream_tables) == (lin.upstream_tables, lin.downstream_tables)
+    assert sum("column_lineage" in sql for sql, _ in r.log) == 1 and len(r.log) == 3  # the page's was one
+    assert (
+        DatabricksContextCollector(FakeRunner([(r"table_lineage", Exception("no"))]))
+        .tables_beside(ASSET)
+        .unread
+    )
+
+
+def test_columns_are_one_statement() -> None:
+    r = FakeRunner([(r"DESCRIBE", DESCRIBE_ROWS)])
+    assert DatabricksContextCollector(r).columns(ASSET) == {"MBR_ID": "string", "ZIP": "string"}
+    assert len(r.log) == 1
+
+
 def test_publisher_comment_sql_is_escaped_and_view_fallback() -> None:
     r = FakeRunner([(r"ALTER TABLE .* ALTER COLUMN", Exception("[EXPECT_TABLE_NOT_VIEW] is a view"))])
     DatabricksPublisher(r).set_column_comment(ASSET, "ZIP", "Member's ZIP")

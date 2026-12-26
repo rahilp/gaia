@@ -908,6 +908,7 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     sid = str(s["row"]["set_id"])
     rows = m.match_pairs(sid, "open") if s["plan"].rules else []
     answers = not ro and s["may"]
+    tried = answers and _answered(m, rows, int(st.session_state.get(f"mat_{sid}", 0)))
     with _pick_pair(m, s, rows, f"mat_{sid}"), st.container(key="panel_match_pairs"):
         if not rows:
             _no_pairs(s, sid)
@@ -930,9 +931,9 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             hidden = _pair(m, s, p, ask=answers, show=1)
             if answers:
                 bar = button_row(f"mpair_{sid}")  # Gaia only says its guess, so neither button stands out
-                if bar.button("Same", key=f"msame_{pid}"):
+                if bar.button("Same", key=f"msame_{pid}") and not tried:
                     _answer(m, pid, "same")
-                if bar.button("Different", key=f"mdiff_{pid}"):
+                if bar.button("Different", key=f"mdiff_{pid}") and not tried:
                     _answer(m, pid, "different")
                 if len(rows) > 1 and bar.button("Not sure, skip", type="tertiary", key=f"mnext_{sid}"):
                     st.session_state[f"mat_{sid}"] = (at + 1) % len(rows)
@@ -1106,6 +1107,17 @@ def _answer(m: AppModel, pid: str, answer: str) -> None:
     if ui._try(m.decide_match, pid, answer):
         st.toast(SAVED[answer], icon=":material/check:")
         _refresh()
+
+
+def _answered(m: AppModel, rows: list[dict[str, Any]], at: int) -> bool:
+    """Save an answer that was just clicked before anything is drawn. The page is drawn again after it anyway, and
+    drawing the answered pair once more reads both records from their tables. True when it couldn't be saved."""
+    pid = str(rows[min(at, len(rows) - 1)]["pair_id"]) if rows else ""
+    for key, answer in (("msame", "same"), ("mdiff", "different")):
+        if pid and st.session_state.get(f"{key}_{pid}"):
+            _answer(m, pid, answer)
+            return True
+    return False
 
 
 def _why(s: dict[str, Any], p: dict[str, Any], fields: list[dict[str, Any]]) -> str:

@@ -14,7 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.enums import Role
-from gaia.services import module_setup
+from gaia.services import module_setup, snapshot
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
 from gaia.services.roles import everywhere
@@ -1782,6 +1782,11 @@ def _held(x: dict[str, Any]) -> str:
 
 @st.dialog("Roles", width="large")
 def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
+    with snapshot.page(m.g.store, "dialog", "roles", m.actor.name):  # its own when only this is redrawn
+        _person_form(m, name, held)
+
+
+def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
     k = f"per_{name or 'new'}"
     if name:
         st.markdown(f'<div class="swname">{e(name)}</div>', unsafe_allow_html=True)

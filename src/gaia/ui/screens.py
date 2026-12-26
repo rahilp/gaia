@@ -6555,8 +6555,29 @@ def main() -> None:
     st.markdown(CSS + brand_css() + busy_css() + command_css() + review_css(), unsafe_allow_html=True)
     _run().clear()
     with snapshot.drawing():  # D-204; around the start of the app too, so its reads count for this page
-        snapshot.ahead(_gaia().store, "frame", usual=first_reads.frame)
+        snapshot.ahead(_gaia().store, "frame", usual=first_reads.frame, then=_page_reads(_opening()))
         _main()
+
+
+def _opening() -> str:
+    """The title of the page this run draws, before the menu is made; empty when it can't be told yet."""
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+    from streamlit.util import calc_hash
+
+    ctx = get_script_run_ctx()
+    at = str(getattr(ctx, "page_script_hash", "") or "")
+    names = {calc_hash(url): TITLES.get(name, name) for name, url in _URLS.items()}
+    return names.get(at) or str(st.session_state.get("_at") or "")
+
+
+def _page_reads(title: str) -> tuple[str, ...]:
+    """What the reads of a page are remembered by: the page and who has it open, and on an item's own page the
+    item, because the next one reads other rows."""
+    who = str(st.session_state.get("_who") or "")
+    item = st.session_state.get("item")
+    if not title or not who:
+        return ()
+    return (title, ":".join(map(str, item)), who) if title == "Review item" and item else (title, who)
 
 
 def _main() -> None:
@@ -6647,7 +6668,17 @@ def _page(m: AppModel) -> None:
         st.session_state.pop("home_new", None)
     desk.tell(m, page.title)
     title = page.title
-    snapshot.ahead(m.g.store, title, m.actor.name, usual=lambda: first_reads.screen(title, m.installed()))
+    st.session_state["_who"] = m.actor.name
+    item = st.session_state.get("item")
+    snapshot.ahead(
+        m.g.store,
+        *_page_reads(title),
+        usual=lambda: (
+            first_reads.item(*map(str, item))
+            if title == "Review item" and item
+            else first_reads.screen(title, m.installed())
+        ),
+    )
     shell.top_bar(m, _path(m, page.title), known, _run())
     page.run()
     st.session_state["_page_drawn"] = page.url_path  # so a page knows when someone has just come to it

@@ -64,6 +64,15 @@ def chain(store: StateStore, item_type: str, item_id: str, version: Any | None =
     return out
 
 
+def drafting_call(store: StateStore, item_type: str, item_id: str, version: Any) -> str | None:
+    """The id of the AI call ``provenance`` will look up, when this version names it itself."""
+    try:
+        r = _creation_row(store, item_type, item_id, version)
+    except Exception:  # said by ``provenance``
+        return None
+    return str(r["ai_call_id"]) if r and r.get("ai_call_id") else None
+
+
 def _call_row(store: StateStore, call_id: str) -> Row | None:
     rows = store.select("gaia_llm_calls", {"call_id": call_id}, limit=1)
     return rows[0] if rows else None

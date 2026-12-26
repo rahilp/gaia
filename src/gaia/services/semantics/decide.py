@@ -379,7 +379,7 @@ def certify(
         )
         if rv.on_approved:
             rv.on_approved("kpi", new)
-        out.append(items.get_current(g.store, "kpi", kid) or new)
+        out.append(_as_published(g, rv, new))
     return out
 
 
@@ -493,7 +493,15 @@ def fix_kpi(
     )
     if rv.on_approved:
         rv.on_approved("kpi", new)
-    return items.get_current(g.store, "kpi", kpi) or new
+    return _as_published(g, rv, new)
+
+
+def _as_published(g: Gaia, rv: ReviewService, new: Row) -> Row:
+    """The KPI after its approval, with how publishing went where that is done on the spot. In the app on
+    Databricks a job publishes it later, so there is nothing newer to read."""
+    if getattr(rv.on_approved, "aside", False):
+        return new
+    return items.get_current(g.store, "kpi", str(new["kpi_id"])) or new
 
 
 def read_corrected(g: Gaia, rv: ReviewService, asset: str, on: bool, actor: Actor) -> list[Row]:

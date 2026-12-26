@@ -96,15 +96,21 @@ def platform_write(
                 log.error("critical handler for %s on %s failed: %s", op, entity_id, scrub_error(ce))
         raise
     try:
-        items.audit(
+        ends = items.audit_rows(
             store,
-            outcome="done",
-            before=before,
-            after={"attempt": attempt, "target": target, **w.result},
-            **kw,
+            [
+                dict(
+                    outcome="done",
+                    before=before,
+                    after={"attempt": attempt, "target": target, **w.result},
+                    **kw,
+                )
+            ],
         )
     except Exception as le:  # the write landed; verify reports the attempt as unconfirmed
         log.warning("couldn't record the done %s on %s %s: %s", op, entity_type, entity_id, le)
+    else:
+        items.log_end(store, ends, f"{op} on {entity_type} {entity_id}")
 
 
 def earlier_writes(store: StateStore, op: str, entity_type: str, target: str) -> list[dict[str, Any]]:
