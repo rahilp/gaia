@@ -1762,7 +1762,8 @@ class AppModel:
         out["ai_cost_month"] = round(sum(float(c["est_cost"] or 0) for c in calls), 2)
         out["ai_budget_month"] = self.g.cfg.llm.max_tokens_per_month
         if "quality" in self.installed():
-            out["open_incidents"] = len(s.select("gaia_dq_incidents", {"status": ["open", "acknowledged"]}))
+            problems = self.problems()
+            out["open_incidents"], out["taken_incidents"] = problems["open"], problems["taken"]
             out["failing_rules"] = self.failing_rules()
             out["quality_trend"] = self.quality_trend()
         out["recent_runs"] = s.select("gaia_runs", order_by="started_at DESC", limit=10)
@@ -2018,8 +2019,14 @@ class AppModel:
                     if fail > n
                     else ""
                 )
+                if taken := int(command.get("taken_incidents") or 0):
+                    more += f" Somebody is already looking into {_n(taken, 'other problem')}."
                 add(0, f"{_n(n, 'data quality problem')} to look at", "Each one comes with a likely cause and what to do next." + more, screen,
                     "Look", module=key, step="fix")  # fmt: skip
+            elif key == "quality" and command.get("taken_incidents"):  # it stays in sight until it is solved
+                n = int(command["taken_incidents"])
+                add(2, f"Somebody is looking into {_n(n, 'data quality problem')}", "Say there when it is solved.",
+                    screen, "Look", module=key, step="fix")  # fmt: skip
             for job in (mod.get("failed_jobs") or [])[:1]:
                 # Gaia has already run it again, or knows running it again won't help (D-182)
                 note = self.job_notes().get(job)
