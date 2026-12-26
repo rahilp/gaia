@@ -17,6 +17,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -570,10 +571,12 @@ def verify(
     findings += archive_findings(store)
     status: dict[str, str] = {}
     logs: list[ItemLog] | None = None
+    settled: list[Finding] = []
     try:
         logs = item_logs(store)
         findings += reconcile_items(store, now=now, since=reconcile_since, logs=logs)
-        findings += unresolved_attempts(store, now=now)
+        still_open, settled = attempts_without_outcome(store, now=now, logs=logs)
+        findings += still_open
         findings += protection_findings(store)
         status["reconcile"] = "ok"
     except Exception as ex:  # a check that can't run is reported, not fatal
@@ -591,7 +594,7 @@ def verify(
     except Exception as ex:
         log.warning("role reconciliation failed: %s", ex)
         status["roles"] = f"error: {str(ex)[:200]}"
-    notices = stuck_runs(store, now=now, timeout=run_timeout)
+    notices = stuck_runs(store, now=now, timeout=run_timeout) + settled
     try:
         notices += sensitive_setting_notices(store)
     except Exception as ex:  # a notice that can't be built never fails the check
@@ -672,7 +675,9 @@ def reconcile_items(
     """Every item version has its creation audit row, and every creation row its item version (D-116).
 
     A creation row is an audit row whose after has ``is_current`` and ``version`` (what ``add_version`` writes).
-    Attempts that failed (outcome ``failed`` naming them) don't count. Audit rows newer than ``now - grace`` (a
+    Attempts that failed (outcome ``failed`` naming them) don't count, and neither does an attempt with no
+    outcome that the item shows never landed (``_settled``, D-292): the log never said that version was saved,
+    and the check says what became of the attempt in its notices. Audit rows newer than ``now - grace`` (a
     change may still be landing), older than the module's install (purged and installed again) or older than
     ``since`` aren't checked for a missing item."""
     if not store.table_exists("gaia_audit_log"):
@@ -708,12 +713,17 @@ def reconcile_items(
                 )
             )
         floor = max(installed.get(t.module.value, ""), since_t)
+        shown: dict[str, _Shown] | None = None
         for (iid, v), r in sorted(created.items()):
             if (iid, v) in versions:
                 continue
             at = _ts(r.get("event_at"))
             if at > cutoff or (floor and at < floor):
                 continue
+            if r.get("outcome") == "attempt":
+                shown = _settled(t, versions_rows, rows, cutoff) if shown is None else shown
+                if (s := shown.get(str(r.get("event_id")))) is not None and s.landed is False:
+                    continue
             out.append(
                 _finding(
                     "audit_without_item",
@@ -797,6 +807,19 @@ class _Played:
 _BESIDE_COLUMNS = frozenset({"version", "rule_versions"})
 
 
+def _applies(r: Row, a: dict[str, Any], change_keys: AbstractSet[str]) -> str | None:
+    """How an audit row changes an item version, by what the writers in ``items`` leave (``played`` says which):
+    ``made`` for the row of its creation, ``changed`` for a row that names the version and, besides it, only
+    columns of the table, ``handed`` for a ``reassign``. None for every other row, which changes no version."""
+    if "is_current" in a and "version" in a:
+        return "made"
+    if a.get("version") is not None and set(a) <= change_keys:
+        return "changed"
+    if a.get("version") is None and r.get("action") == "reassign":
+        return "handed"
+    return None
+
+
 def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, str], _Played]:
     """What the audit rows of one item type leave in each item version, by ``(item id, version)``.
     ``columns`` are the columns of the item's table.
@@ -813,8 +836,8 @@ def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, s
     check, a suggestion that was dismissed. It changes nothing here, whatever its keys are called (a
     promotion names the pipeline's version and the code's hash, a dismissed suggestion a ``status``). Neither
     do rows of a write on the platform, outcomes (``done``, ``failed``) and failed attempts. An attempt with
-    no outcome may or may not have landed (``unresolved_attempts`` reports it), so the columns it wrote are
-    ``unsure`` until a later row writes them."""
+    no outcome may or may not have landed (``attempts_without_outcome`` says which, or reports it), so the
+    columns it wrote are ``unsure`` until a later row writes them."""
     failed, done = _attempts(audit_rows, "failed"), _attempts(audit_rows, "done")
     change_keys = _BESIDE_COLUMNS | set(columns)
     by_item: dict[str, list[tuple[str, int, Row, dict[str, Any]]]] = {}
@@ -837,7 +860,8 @@ def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, s
         v: str | None
         for at, _, r, a in events:
             landed = r.get("outcome") != "attempt" or str(r.get("event_id")) in done
-            if "is_current" in a and "version" in a:
+            how = _applies(r, a, change_keys)
+            if how == "made":
                 for earlier in state.values():
                     earlier.values["is_current"] = False
                     earlier.unsure = (
@@ -847,12 +871,9 @@ def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, s
                 before = state[current].saves if current in state else []
                 state[current] = _Played(dict(a), r, at, saves=[*before, r])
                 continue
-            if a.get("version") is not None and set(a) <= change_keys:
-                v = str(a["version"])
-            elif a.get("version") is None and r.get("action") == "reassign":
-                v = current
-            else:
+            if how is None:
                 continue
+            v = str(a["version"]) if how == "changed" else current
             if v is None or v not in state:
                 continue
             wrote = {k: x for k, x in a.items() if k not in _BESIDE_COLUMNS}
@@ -963,28 +984,400 @@ def item_changes(
     return out
 
 
-def unresolved_attempts(
-    store: StateStore, *, now: datetime, grace: timedelta = timedelta(hours=1)
-) -> list[Finding]:
+# How long an attempt the check has settled stays in its notices.
+SETTLED_SHOWN = timedelta(days=7)
+# Above this many items the whole item type is read instead of the items by id.
+_BY_ID = 200
+# Platform writes that put one value in place whole. A later recorded write of the same text leaves the object
+# as the earlier one would have, whichever of the two went in last.
+_WHOLE_VALUE = frozenset({"column_comment", "table_comment"})
+
+
+@dataclass
+class _Shown:
+    """What became of an attempt that got no outcome row, as the item and the log's later rows show it."""
+
+    landed: bool | None  # None: a platform write that was made again, so it doesn't matter
+    rule: str  # the evidence it rests on: attempts of one click or run settled the same way are said together
+    one: str  # said of one attempt
+    many: str  # said of several
+
+
+@dataclass
+class _Step:
+    """One audit row that changes an item version, in the order the log is played."""
+
+    at: str
+    row: Row
+    after: dict[str, Any]
+    how: str  # ``_applies``
+    version: str | None  # None: a hand-over before the log says which version is current
+    landed: bool  # False: an attempt with no outcome
+
+
+def _wrote(after: dict[str, Any]) -> dict[str, Any]:
+    return {k: x for k, x in after.items() if k not in _BESIDE_COLUMNS}
+
+
+def _by(r: Row) -> str:
+    return f"{r.get('action')} by {r.get('actor')} at {_ts(r.get('event_at'))}"
+
+
+def _on_platform(r: Row) -> bool:
+    return str(r.get("action") or "").startswith("platform:")  # D-128
+
+
+def _settled(t: items.ItemType, versions: list[Row], rows: list[Row], cutoff: str) -> dict[str, _Shown]:
+    """What became of the attempts on items of one type that got no outcome row, by the attempt's event id,
+    wherever the item and the log show it (D-292). An attempt that isn't in the answer is still open.
+
+    A process that is cut off between a change and its ``done`` row (a cancelled job, a warehouse that stops
+    answering) leaves the change in place and the log without its outcome. Cut off one statement earlier, it
+    leaves the attempt and no change. Which of the two it was shows afterwards:
+
+    - a change to one version (``set_status``, ``set_fields``, a hand-over) is one statement, so it wrote all
+      of its columns or none. In the columns no later recorded change has written, the version holds what
+      the attempt wrote, or still what it held before. Where later changes have written all of them, the next
+      recorded change of the status says what it found: a status is only changed from the one that was read;
+    - a new version is in its table once and holds what was saved, and the one before it is no longer current.
+      Or it isn't there and the one before it still is. Or a later save of the same version is recorded: the
+      store lets one of two in (D-242), and that one says it went in.
+
+    Anything else stays open: a version that holds neither or some of each, a status the next change found
+    that no record explains, two open attempts on one version, a new version that is missing while the one
+    before it is no longer current (half of the change landed), a version saved again after a reinstall, and
+    a row that changes no item version. Attempts newer than ``cutoff`` may still be landing: they aren't
+    looked at, and one of them on the same version keeps an older one open."""
+    failed, done = _attempts(rows, "failed"), _attempts(rows, "done")
+    ended = failed | done
+    about = {
+        str(r.get("entity_id"))
+        for r in rows
+        if r.get("outcome") == "attempt" and str(r.get("event_id")) not in ended and not _on_platform(r)
+    }
+    if not about:
+        return {}
+    change_keys = _BESIDE_COLUMNS | set(versions[0].keys() if versions else ())
+    held: dict[tuple[str, str], list[Row]] = {}
+    for row in versions:
+        if str(row[t.id_col]) in about:
+            held.setdefault((str(row[t.id_col]), str(row["version"])), []).append(row)
+    by_item: dict[str, list[tuple[str, int, Row, dict[str, Any]]]] = {}
+    for n, r in enumerate(rows):
+        iid = str(r.get("entity_id"))
+        if iid not in about or r.get("outcome") in ("done", "failed") or _on_platform(r):
+            continue
+        if str(r.get("event_id")) in failed:
+            continue
+        a = items.loads(r.get("after_json"), None)
+        if isinstance(a, dict):
+            by_item.setdefault(iid, []).append((_ts(r.get("event_at")), n, r, a))
+    out: dict[str, _Shown] = {}
+    for iid, events in by_item.items():
+        events.sort(key=lambda e: e[:2])
+        steps: list[_Step] = []
+        current: str | None = None
+        for at, _, r, a in events:
+            how = _applies(r, a, change_keys)
+            if how is None:
+                continue
+            if how == "made":
+                current = str(a["version"])
+            v = str(a["version"]) if how == "changed" else current
+            steps.append(
+                _Step(at, r, a, how, v, r.get("outcome") != "attempt" or str(r.get("event_id")) in done)
+            )
+        for i, s in enumerate(steps):
+            if s.landed or s.at >= cutoff or s.version is None:
+                continue
+            if any(o is not s and not o.landed and o.version in (s.version, None) for o in steps):
+                continue  # two open attempts on one version: what one left can't be told from the other
+            shown = (_saved if s.how == "made" else _changed)(t, iid, steps, i, held)
+            if shown is not None:
+                out[str(s.row.get("event_id"))] = shown
+    return out
+
+
+def _changed(
+    t: items.ItemType, iid: str, steps: list[_Step], i: int, held: dict[tuple[str, str], list[Row]]
+) -> _Shown | None:
+    """An open change to one version (``_settled``)."""
+    s, v = steps[i], str(steps[i].version)
+    there = held.get((iid, v), [])
+    saves = [n for n, x in enumerate(steps) if x.how == "made" and x.version == v]
+    if len(there) != 1 or len(saves) > 1 or any(n > i for n in saves):
+        return None
+    row = there[0]
+    logged: dict[str, Any] = {}  # what the recorded changes before it left in the version
+    for x in steps[:i]:
+        if x.version == v and x.landed:
+            logged = dict(x.after) if x.how == "made" else {**logged, **_wrote(x.after)}
+    later = [x for x in steps[i + 1 :] if x.version == v and x.landed]
+    rewritten = {k for x in later for k in _wrote(x.after)}
+    read = items.loads(s.row.get("before_json"), None)
+    read = read if isinstance(read, dict) else {}
+    wrote = _wrote(s.after)
+    was: dict[str, Any] = {}  # the columns it changed, with what each held before
+    for k, x in wrote.items():
+        if k not in read and k not in logged:
+            continue
+        before = read[k] if k in read else logged[k]
+        if not (_compared(k, x) and _compared(k, before)):
+            continue
+        if k in read and k in logged and _compared(k, logged[k]) and not _same_value(logged[k], read[k]):
+            return None  # it started from something the log doesn't hold
+        if not _same_value(before, x):
+            was[k] = before
+    see = [k for k in was if k not in rewritten and k in row]
+    by_row: bool | None = None
+    if see:
+        if all(_same_value(wrote[k], row[k]) for k in see):
+            by_row = True
+        elif all(_same_value(was[k], row[k]) for k in see):
+            by_row = False
+        else:
+            return None  # neither, or some of each: one statement writes all or nothing
+    by_next: bool | None = None
+    nxt = next((x for x in later if "status" in x.after), None)
+    if "status" in was and nxt is not None:
+        found = items.loads(nxt.row.get("before_json"), None)
+        if isinstance(found, dict) and "status" in found:
+            if _same_value(wrote["status"], found["status"]):
+                by_next = True
+            elif _same_value(was["status"], found["status"]):
+                by_next = False
+            else:
+                return None  # a status no record explains
+    if by_row is None and by_next is None:
+        return None
+    if by_row is not None and by_next is not None and by_row != by_next:
+        return None
+    if by_row is True:
+        return _Shown(
+            True,
+            "holds",
+            f"It landed: version {v} holds what it wrote.",
+            "They landed: each item holds what was written.",
+        )
+    if by_row is False:
+        return _Shown(
+            False,
+            "holds_before",
+            f"It didn't land: version {v} still holds what it held before.",
+            "They didn't land: each item still holds what it held before.",
+        )
+    assert nxt is not None
+    if by_next:
+        return _Shown(
+            True,
+            "next_found",
+            f"It landed: the next recorded change of version {v} ({_by(nxt.row)}) started from what it wrote.",
+            "They landed: the next recorded change of each item started from what was written.",
+        )
+    return _Shown(
+        False,
+        "next_found_before",
+        f"It didn't land: the next recorded change of version {v} ({_by(nxt.row)}) started from what was "
+        "there before.",
+        "They didn't land: the next recorded change of each item started from what was there before.",
+    )
+
+
+def _saved(
+    t: items.ItemType, iid: str, steps: list[_Step], i: int, held: dict[tuple[str, str], list[Row]]
+) -> _Shown | None:
+    """An open save of a new version (``_settled``)."""
+    s, v = steps[i], str(steps[i].version)
+    there = held.get((iid, v), [])
+    if any(x.how == "made" and x.version == v for x in steps[:i]) or len(there) > 1:
+        return None  # made again after a reinstall, or in its table twice: which row is whose can't be told
+    again = [x for x in steps[i + 1 :] if x.how == "made" and x.version == v]
+    if again:
+        if len(again) != 1 or not again[0].landed or len(there) != 1:
+            return None
+        return _Shown(
+            False,
+            "saved_again",
+            f"It didn't land: version {v} was saved again ({_by(again[0].row)}), and that save is recorded.",
+            "They didn't land: each version was saved again, and those saves are recorded.",
+        )
+    read = items.loads(s.row.get("before_json"), None)
+    prev = str(read["version"]) if isinstance(read, dict) and read.get("version") is not None else None
+    before = held.get((iid, prev), []) if prev is not None else []
+    if not there:
+        if prev is None:
+            if any(k[0] == iid for k in held):
+                return None
+            return _Shown(
+                False,
+                "not_there",
+                f"It didn't land: the item isn't in {t.table}.",
+                f"They didn't land: the items aren't in {t.table}.",
+            )
+        if len(before) != 1 or _truth(before[0].get("is_current")) is not True:
+            return None  # the version before it is no longer the current one: half of the change landed
+        return _Shown(
+            False,
+            "not_saved",
+            f"It didn't land: version {v} isn't in {t.table}, and version {prev} is still the current one.",
+            f"They didn't land: the new versions aren't in {t.table}, and the ones before them are still "
+            "current.",
+        )
+    if prev is not None and (len(before) != 1 or _truth(before[0].get("is_current")) is not False):
+        return None
+    expect = dict(s.after)  # what the save and the recorded changes after it leave in the version
+    for x in steps[i + 1 :]:
+        if x.how == "made":  # a newer version takes over, if its save landed
+            if x.landed:
+                expect["is_current"] = False
+            else:
+                expect.pop("is_current", None)
+        elif x.version == v and x.landed:
+            expect.update(_wrote(x.after))
+    row = there[0]
+    if any(k in row and _compared(k, x) and not _same_value(x, row[k]) for k, x in expect.items()):
+        return None
+    return _Shown(
+        True,
+        "saved",
+        f"It landed: version {v} is in {t.table} and holds what was saved.",
+        f"They landed: each version is in {t.table} and holds what was saved.",
+    )
+
+
+def _comment(target: Any, text_hash: Any) -> tuple[str, str, str] | None:
+    """The comment a platform write puts in place, as (object, kind, hash of the text). None for any other
+    write."""
+    if isinstance(target, dict) and target.get("kind") in _WHOLE_VALUE and target.get("object") and text_hash:
+        return str(target["object"]).lower(), str(target["kind"]), str(text_hash)
+    return None
+
+
+def _logs_of(store: StateStore, attempts: list[Row]) -> list[ItemLog]:
+    """The versions and the audit rows of the items these attempts are about, read by id."""
+    ids: dict[str, set[str]] = {}
+    for r in attempts:
+        if str(r.get("entity_type")) in items.ITEM_TYPES and not _on_platform(r):
+            ids.setdefault(str(r["entity_type"]), set()).add(str(r.get("entity_id")))
+    out: list[ItemLog] = []
+    for name, some in ids.items():
+        t = items.ITEM_TYPES[name]
+        if not store.table_exists(t.table):
+            continue
+        which: Any = sorted(some) if len(some) > 1 else next(iter(some))
+        one = {} if len(some) > _BY_ID else {t.id_col: which}
+        log_ = {"entity_type": name} if len(some) > _BY_ID else {"entity_type": name, "entity_id": which}
+        out.append((t, store.select(t.table, one or None), store.select("gaia_audit_log", log_)))
+    return out
+
+
+def _settled_notice(rs: list[Row], said: dict[str, _Shown]) -> Finding:
+    """One notice for the attempts of one click or run that were settled the same way."""
+    rs = sorted(rs, key=lambda r: (_ts(r.get("event_at")), str(r["event_id"])))
+    first = rs[0]
+    s = said[str(first["event_id"])]
+    kind = "platform_write_settled" if _on_platform(first) else "change_settled"
+    start = f"{first.get('actor')} started {first.get('action')} on"
+    if len(rs) == 1:
+        return _finding(
+            kind,
+            "gaia_audit_log",
+            str(first["event_id"]),
+            "attempt",
+            f"{start} {first.get('entity_type')} {first.get('entity_id')} at {_ts(first.get('event_at'))}, and "
+            f"no outcome was recorded. {s.one}",
+        )
+    ids = [str(r.get("entity_id")) for r in rs]
+    names = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
+    return _finding(
+        kind,
+        "gaia_audit_log",
+        str(first["event_id"]),
+        f"attempts:{len(rs)}",
+        f"{start} {len(rs)} {first.get('entity_type')} items between {_ts(first.get('event_at'))} and "
+        f"{_ts(rs[-1].get('event_at'))}, and no outcome was recorded. {s.many} They are {names}.",
+    )
+
+
+def attempts_without_outcome(
+    store: StateStore,
+    *,
+    now: datetime,
+    grace: timedelta = timedelta(hours=1),
+    logs: list[ItemLog] | None = None,
+    shown: timedelta = SETTLED_SHOWN,
+) -> tuple[list[Finding], list[Finding]]:
     """On a store without transactions every change logs ``attempt`` first, then ``done`` or ``failed`` (D-116).
-    An attempt older than ``grace`` with neither: the process stopped between the audit row and the change, so
-    whether the change landed is unknown."""
+    An attempt older than ``grace`` with neither: the process stopped between the audit row and the change, or
+    between the change and its outcome row.
+
+    Returns the attempts that are still open, which fail the check until an admin accepts each, and notices
+    for the ones that are settled (D-292). What became of a change to an item shows in the item and in the
+    log's later rows (``_settled``). A comment on a column or a table is as a recorded write left it once the
+    same text was written there again: the next run does that when a write was cut off. Every other write to
+    the platform stays open: only the platform shows whether it landed. A settled attempt is in the notices
+    of every check for ``shown`` after it was made, the attempts of one click or run that were settled the
+    same way in one notice."""
     if not store.table_exists("gaia_audit_log"):
-        return []
+        return [], []
     rows = store.select("gaia_audit_log", {"outcome": "attempt"})
     if not rows:
-        return []
-    closed = {
-        str((items.loads(r.get("after_json"), {}) or {}).get("attempt"))
-        for o in ("done", "failed")
-        for r in store.select("gaia_audit_log", {"outcome": o})
-    }
+        return [], []
+    closed: set[str] = set()
+    rewrites: dict[tuple[str, str, str], list[str]] = {}  # a comment -> the attempts of its recorded writes
+    for o in ("done", "failed"):
+        for r in store.select("gaia_audit_log", {"outcome": o}):
+            a = items.loads(r.get("after_json"), {}) or {}
+            closed.add(str(a.get("attempt")))
+            if o == "done" and _on_platform(r) and (c := _comment(a.get("target"), a.get("comment_sha256"))):
+                rewrites.setdefault(c, []).append(str(a.get("attempt")))
     cutoff = _ts(now - grace)
-    out: list[Finding] = []
-    for r in rows:
-        if str(r["event_id"]) in closed or _ts(r.get("event_at")) >= cutoff:
+    open_ = [r for r in rows if str(r["event_id"]) not in closed and _ts(r.get("event_at")) < cutoff]
+    if not open_:
+        return [], []
+    said: dict[str, _Shown] = {}
+    kinds = {str(r.get("entity_type")) for r in open_ if not _on_platform(r)}
+    try:
+        for t, versions, audit_rows in _logs_of(store, open_) if logs is None else logs:
+            if t.name in kinds:
+                said.update(_settled(t, versions, audit_rows, cutoff))
+    except Exception as ex:  # what can't be worked out stays open
+        log.warning("couldn't settle open attempts from the items: %s", ex)
+    by_id = {str(r["event_id"]): r for r in rows}
+    for r in open_:
+        if not _on_platform(r):
             continue
-        if str(r.get("action") or "").startswith("platform:"):  # D-128
+        a = items.loads(r.get("after_json"), {}) or {}
+        intended = a.get("intended")
+        c = _comment(a.get("target"), intended.get("comment_sha256") if isinstance(intended, dict) else None)
+        at = _ts(r.get("event_at"))
+        again = sorted(
+            (_ts(by_id[x].get("event_at")), x)
+            for x in (rewrites.get(c, []) if c else [])
+            if x in by_id and _ts(by_id[x].get("event_at")) > at
+        )
+        if again:
+            said[str(r["event_id"])] = _Shown(
+                None,
+                "written_again",
+                f"The same text was written to {a['target']['object']} again afterwards "
+                f"({_by(by_id[again[0][1]])}), and that write is recorded.",
+                "The same text was written to each again afterwards, and those writes are recorded.",
+            )
+    since = _ts(now - shown)
+    out: list[Finding] = []
+    groups: dict[tuple[str, ...], list[Row]] = {}
+    for r in open_:
+        s = said.get(str(r["event_id"]))
+        at = _ts(r.get("event_at"))
+        if s is not None:
+            if at >= since:
+                # one click or one run; where the row names neither, the ones started in the same minute
+                one = str(r.get("correlation_id") or r.get("run_id") or at[:16])
+                key = (one, str(r.get("entity_type")), str(r.get("action")), str(r.get("actor")), s.rule)
+                groups.setdefault(key, []).append(r)
+            continue
+        if _on_platform(r):
             target = (items.loads(r.get("after_json"), {}) or {}).get("target") or {}
             obj = target.get("object") if isinstance(target, dict) else None
             out.append(
@@ -994,8 +1387,7 @@ def unresolved_attempts(
                     str(r["event_id"]),
                     "attempt",
                     f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} "
-                    f"at {_ts(r.get('event_at'))}, but no outcome was recorded: check "
-                    f"{obj or 'the object'} on the platform.",
+                    f"at {at}, but no outcome was recorded: check {obj or 'the object'} on the platform.",
                 )
             )
             continue
@@ -1006,10 +1398,21 @@ def unresolved_attempts(
                 str(r["event_id"]),
                 "attempt",
                 f"{r.get('actor')} started {r.get('action')} on {r.get('entity_type')} {r.get('entity_id')} at "
-                f"{_ts(r.get('event_at'))}, but no outcome was recorded: check whether the change landed.",
+                f"{at}, but no outcome was recorded: check whether the change landed.",
             )
         )
-    return out
+    return out, [_settled_notice(rs, said) for rs in groups.values()]
+
+
+def unresolved_attempts(
+    store: StateStore,
+    *,
+    now: datetime,
+    grace: timedelta = timedelta(hours=1),
+    logs: list[ItemLog] | None = None,
+) -> list[Finding]:
+    """The attempts older than ``grace`` with no outcome that are still open (``attempts_without_outcome``)."""
+    return attempts_without_outcome(store, now=now, grace=grace, logs=logs)[0]
 
 
 def protection_findings(store: StateStore) -> list[Finding]:
