@@ -1391,13 +1391,11 @@ def sync(g: Gaia, asset_id: str) -> bool:
         )
     for r in good:
         if r["status"] == Status.APPROVED.value:
-            items.set_status(
+            items.set_published(
                 g.store,
                 ITEM,
                 r,
-                Status.PUBLISHED,
                 actor=PUBLISHER,
-                actor_type=ActorType.SERVICE,
                 extra={"published_at": items.now(), "published_hash": r["fix_hash"], "publish_error": None},
             )
         elif r.get("publish_error"):
@@ -1420,7 +1418,8 @@ def publish_correction(g: Gaia, row: Row, stats: Any = None) -> Row:
     if stats is not None:
         done = now["status"] == Status.PUBLISHED.value
         stats.published += done
-        stats.failed += not done
+        # undone or replaced while the view was written is no failure: the sweep takes it out again (D-283)
+        stats.failed += not done and int(now["version"]) == int(row["version"])
     return now
 
 
