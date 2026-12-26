@@ -175,6 +175,14 @@ def test_a_version_that_a_job_marked_as_replaced_keeps_what_was_written(g: Any) 
     assert _nothing_to_report(g)
 
 
+def test_the_audit_page_says_it_in_words() -> None:
+    from gaia.ui import audit_page
+
+    row = {"action": "written_before_change", "entity_type": "kpi", "reason": items.WRITTEN_BEFORE}
+    assert audit_page.said(row).startswith("Recorded what Gaia had already written for ")
+    assert "written_before" not in audit_page.said(row)
+
+
 def test_two_runs_that_wrote_the_same_version_record_it_once(g: Any) -> None:
     row = _approved(g)
     first = items.set_published(g.store, "column_meaning", row, actor=publish.PUBLISHER, extra=dict(WROTE))
