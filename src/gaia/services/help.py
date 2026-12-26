@@ -222,6 +222,28 @@ def written(question: str, page: str = "", guide: str = "", why: str = "") -> Re
     return Reply(top.text, "written", title=top.title, more=more, why_written=why)
 
 
+_WHEN = (
+    r"(?:yesterday|today|last|this) ?(?:week|month|quarter|year)?|in (?:q[1-4]|20\d\d|january|february|march|april|may|"
+    r"june|july|august|september|october|november|december)"
+)
+_OF_DATA = re.compile(
+    rf"^\W*(?:what (?:was|were|is|are)|what'?s|show me|give me|how (?:many|much)|who (?:are|is|were)|which)\b"
+    rf".*(?:\b(?:our|my|we)\b.*\b(?:{_WHEN})\b|\b(?:top|best|biggest|largest) (?:\d+ )?(?:selling )?\w+s\b)"
+    rf"|^\W*how many (?:\w+ ){{1,3}}(?:do|did|have) we (?:have|sell|sold|get|got|make|made|lose|lost)\b",
+    re.I,
+)
+_OF_GAIA = re.compile(
+    r"\b(?:gaia|ai|budget|tokens?|tables?|columns?|drafts?|rules?|mappings?|jobs?|pipelines?|roles?|approv\w*|"
+    r"decisions?|meanings?|modules?)\b",
+    re.I,
+)
+
+
+def of_their_data(question: str) -> bool:
+    """A question for the data, such as last month's sales. The chat can't see data, and says so."""
+    return bool(_OF_DATA.search(question)) and not _OF_GAIA.search(question)
+
+
 def exact(question: str, guide: str = "") -> Reply | None:
     """The answer to a question the help already has, word for word: no model is asked."""
     p = next((p for p in passages(guide) if p.question and same(p.title, question)), None)
@@ -324,6 +346,8 @@ def ask(
 ) -> Reply:
     """Answer one question. Never raises: without a usable answer from the model the written help answers."""
     if (known := exact(question, guide)) is not None:
+        return known
+    if of_their_data(question) and (known := exact(GENERAL_ABOUT, guide)) is not None:
         return known
     if len(_words(question)) > 1 and not find(question, page, guide):  # not about Gaia: no model is asked
         return Reply("", "none")

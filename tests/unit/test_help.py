@@ -166,6 +166,36 @@ def test_no_model_is_asked_what_is_already_written_or_not_about_gaia() -> None:
     assert not m.seen
 
 
+@pytest.mark.parametrize(
+    "q",
+    [
+        "What was our net revenue in October?",
+        "How many customers do we have?",
+        "show me our sales last month",
+        "who are our top 10 customers",
+    ],
+)
+def test_a_question_for_the_data_is_told_no_without_ai(q: str) -> None:
+    """The button says Ask Gaia, so people will ask it for numbers (D-282)."""
+    m = Model(RuntimeError("asked"))
+    got = ask(m, q)
+    assert got.text.startswith("No. It explains Gaia") and "can't see your tables" in got.text and not m.seen
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "how much is the AI costing us this month",
+        "how many tables do we have",
+        "what is a business key",
+        "what are the rules we approved last week",
+        "how do I see our KPIs this month",
+    ],
+)
+def test_a_question_about_gaia_is_not_taken_for_one_about_data(q: str) -> None:
+    assert not svc.of_their_data(q)
+
+
 def test_personal_data_in_a_question_does_not_reach_the_model() -> None:
     m = Model({"found": False, "answer": "", "used": []})
     ask(m, "why is the approval for jane.doe@example.com waiting?")

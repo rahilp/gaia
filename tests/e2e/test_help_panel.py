@@ -1,4 +1,4 @@
-"""Help chat on every page, and Help in the menu (D-282), in the app."""
+"""Ask Gaia on every page, and Help in the menu (D-282), in the app."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""The help behind Help chat on every page (D-282): what a page is for, what to do on the step that is open, the words
+"""The help behind Ask Gaia on every page (D-282): what a page is for, what to do on the step that is open, the words
 on it and the questions people ask there. The help chat answers from the same texts and from the user guide.
 
 ``**Bold**`` is the name of something on the screen: a button, a step, a page or a setting, written the way the

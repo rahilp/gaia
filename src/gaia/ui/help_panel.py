@@ -1,4 +1,4 @@
-"""Help on every page (D-282): Help chat in the top bar opens a panel about the page and the step that is open, with a
+"""Help on every page (D-282): Ask Gaia in the top bar opens a panel about the page and the step that is open, with a
 chat that answers from Gaia's written help. The Help page has the same chat, the questions people ask and the guide."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from gaia.ui.model import AppModel
 
 e = html.escape
-BUTTON = "Help chat"  # not "Ask Gaia": it explains Gaia, and questions about data are for Genie
+BUTTON = "Ask Gaia"
 KEPT = 12  # questions a chat keeps
 WHY_WRITTEN = {
     "budget": "The AI budget is nearly used up, so this comes straight from the written help.",
@@ -120,7 +120,7 @@ def _reply(m: AppModel, x: svc.Asked, i: int, last: bool) -> None:
         ask = f" You can also ask an admin: {', '.join(admins)}." if admins else ""
         near = [p for p in r.more if p.question][:2]
         st.html(
-            '<div class="help-a"><p>Gaia\'s help has no answer to that. '
+            "<div class=\"help-a\"><p>Gaia's help has no answer to that. This chat explains how Gaia works and can't see your data. "
             + e(("One of these may help, or try other words." if near else "Try other words.") + ask)
             + "</p></div>"
         )
@@ -166,7 +166,7 @@ def chat(where: str) -> None:
 
 # The panel --------------------------------------------------------------------------------------------------
 class Panel:
-    """Help chat in the top bar. Drawn before the page, so it is there while the page loads, and its text once more
+    """Ask Gaia in the top bar. Drawn before the page, so it is there while the page loads, and its text once more
     after it when the page opened another step."""
 
     def __init__(self, m: AppModel, name: str, help_page: Any) -> None:
@@ -203,7 +203,7 @@ def page() -> None:
     m = ui._model()
     ui._header(
         "Help",
-        "Ask a question, or read how Gaia works. On any other page, Help chat at the top does the same.",
+        "Ask a question, or read how Gaia works. On any other page, Ask Gaia at the top does the same.",
     )
     came = str(st.session_state.get("_came_from") or "")
     guide = ui._guide()
