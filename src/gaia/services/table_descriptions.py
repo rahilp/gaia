@@ -7,15 +7,17 @@ from elsewhere (meaning descriptions, the existing comment) goes through the sam
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain import ai_lineage
-from gaia.domain.assets import AssetRef
+from gaia.domain.assets import AssetRef, TableProfile
 from gaia.domain.enums import ActorType, Role, Status
 from gaia.domain.meanings import TableDescriptionResponse
 from gaia.domain.review import Actor, route_proposal
+from gaia.domain.unfamiliar import shares_a_word
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
 from gaia.services import items
@@ -53,6 +55,21 @@ def current(g: Gaia, asset_id: str) -> Row | None:
     return items.get_current(g.store, ITEM, asset_id) if installed(g) else None
 
 
+def _known_key(g: Gaia, asset_id: str) -> list[str]:
+    """The key Gaia found that the data bears out, before it is in the catalog."""
+    from gaia.domain.keys import approval_problem, columns_of
+    from gaia.services.table_keys import pk_id
+
+    row = (
+        items.get_current(g.store, "table_key", pk_id(asset_id))
+        if g.store.table_exists("gaia_table_keys")
+        else None
+    )
+    if row is None or row["status"] in (Status.REJECTED.value, Status.RETIRED.value) or approval_problem(row):
+        return []
+    return columns_of(row)
+
+
 def _mask(g: Gaia, text: Any) -> str | None:
     if text in (None, ""):
         return None
@@ -74,7 +91,7 @@ def description_context(g: Gaia, asset_id: str) -> dict[str, Any]:
         else None
     )
     try:
-        keys = list(g.collector.primary_key(asset))
+        keys = list(g.collector.primary_key(asset)) or _known_key(g, asset_id)
     except Exception:  # keys are a hint; a catalog without constraints still gets a description
         keys = []
     try:
@@ -113,6 +130,12 @@ def description_context(g: Gaia, asset_id: str) -> dict[str, Any]:
             )
         ][:1]
     notes = _quality_notes(g, asset_id, keys, cols)
+    if stacked(profile):
+        notes.insert(
+            0,
+            "the rows of several systems are stacked, not matched: something that is in two systems has two rows, so "
+            "say one row per record",
+        )
     tname = None
     if table and table.get("status") not in (Status.REJECTED.value, Status.RETIRED.value):
         tname = {
@@ -134,10 +157,37 @@ def description_context(g: Gaia, asset_id: str) -> dict[str, Any]:
     }
 
 
+def stacked(profile: TableProfile | None) -> bool:
+    """The rows of several systems under each other, not matched: ``_source_system`` names one system a row."""
+    p = profile.column("_source_system") if profile else None
+    return bool(p and p.distinct_count > 1 and not any("," in str(v.value or "") for v in p.top_values))
+
+
+_ONE_ROW = re.compile(r"\b(?:one|a|each) row (?:per|for each|is one) ([^.;(]+)", re.I)
+
+
+_TOGETHER = re.compile(r",| and | per |\b(combination|pair)", re.I)
+
+
+def grain_doubt(text: str, keys: list[str], several_systems: bool) -> str | None:
+    """Why "one row per customer" can't be right, going by the table's key and the systems it is made from."""
+    said = _ONE_ROW.search(text)
+    if said is None:
+        return None
+    if several_systems and not re.search(r"\b(record|row|system|source)", said[1].split(",")[0], re.I):
+        return "The table has the rows of several systems, so one thing can have a row for each system"
+    named = [k for k in keys if shares_a_word(k, said[1])]
+    if named and len(named) < len(keys) and not _TOGETHER.search(said[1]):
+        return f"The rows are told apart by {', '.join(keys)} together, not by one of them"
+    return None
+
+
 def _quality_notes(g: Gaia, asset_id: str, keys: list[str], cols: list[dict[str, Any]]) -> list[str]:
     """Known caveats a reader should see: gaps or repeats in the keys, and open quality incidents."""
     notes: list[str] = []
     by = {str(c["name"]).lower(): c for c in cols}
+    if len(keys) > 1:
+        notes.append(f"one row is one combination of {', '.join(keys)}, not one of each")
     for k in keys:
         c = by.get(k.lower()) or {}
         label = c.get("business_name") or k
@@ -204,7 +254,8 @@ def draft_description(
             )
         stats.skipped += 1
         return None
-    prompt = render(PURPOSE, description_context(g, asset_id), manifest_extra=profile_evidence(g, [asset_id]))
+    context = description_context(g, asset_id)
+    prompt = render(PURPOSE, context, manifest_extra=profile_evidence(g, [asset_id]))
     try:
         resp = gateway.complete_json(PURPOSE, prompt, TableDescriptionResponse)
         stats.llm_calls += 1
@@ -221,9 +272,21 @@ def draft_description(
     known = {c.name.lower(): c.name for c in g.collector.describe(AssetRef.parse(asset_id)).columns}
     keys = [known[k.lower()] for k in resp.key_columns if k.lower() in known]  # never invent columns
     conf = round(float(resp.confidence), 2)
+    prof = profile_from_rows(
+        AssetRef.parse(asset_id),
+        g.store.select("gaia_profiles", {"asset_id": asset_id, "column_name": "_source_system"}),
+    )
+    doubt = next(
+        (d for t in (resp.grain, resp.description) if (d := grain_doubt(t, context["keys"], stacked(prof)))),
+        None,
+    )
+    if doubt:  # below "approve all", wherever an admin has set it
+        conf = min(conf, 0.6, round(max(0.0, g.cfg.review.bulk_approve_min_confidence - 0.01), 2))
     routing = _routing(g, conf)
     by = f"ai:{g.llm_backend.name}:{prompt.template}"
     evidence = list(resp.evidence) or ["drafted from the table's column meanings"]
+    if doubt:
+        evidence.insert(0, doubt)
     if regenerate and actor:
         evidence.append(f"regenerated by {actor}")
     with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):

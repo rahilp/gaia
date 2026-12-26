@@ -27,7 +27,7 @@ from decimal import Decimal
 from typing import Any, TypeVar, cast
 
 from gaia.adapters.base import Row
-from gaia.domain import audit_context, evidence, rule_words
+from gaia.domain import audit_context, evidence, own_words, rule_words
 from gaia.domain.assets import AssetRef
 from gaia.domain.audit_context import AuditContext
 from gaia.domain.config import check_viewer, is_group
@@ -238,6 +238,26 @@ def _kinds(by_type: dict[str, int], *, asking: bool = False) -> str:
         return _n(sum(kinds.values()), "draft")
     said = [_n(n, w) for w, n in kinds.most_common()]
     return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
+
+
+def _by_whom(item_type: str, row: Row, hist: list[Row]) -> Row:
+    """The row as it is shown. Gaia's reasons and its percentage are about Gaia's words, so a text that a person
+    wrote says who wrote it instead (texts changed before this was kept with the change are found by their versions)."""
+    fields = own_words.TEXT_OF.get(item_type)
+    if not fields or own_words.by_a_person(item_type, row):
+        return row
+    same: Row = row
+    for h in sorted(hist, key=lambda h: -int(h.get("version") or 0)):
+        if int(h.get("version") or 0) > int(row.get("version") or 0):
+            continue
+        if any(str(h.get(k) or "") != str(row.get(k) or "") for k in fields):
+            break
+        same = h
+    by = str(same.get("proposed_by") or "")
+    if not by.startswith("user:") or int(same.get("version") or 1) <= 1:
+        return row
+    wrote = own_words.WROTE.format(who=by.removeprefix("user:"))
+    return {**row, "evidence_json": items.dumps([wrote]), "rationale": None}
 
 
 def _whose(rows: list[Row], own: str, me: set[str] | None = None) -> str:
@@ -971,6 +991,7 @@ READ_ACTIONS = frozenset(
         "rows_left_out",
         "history_lost",
         "after_note",
+        "rule_matches",
         "matches_of",
         "answers_given",
         "asked",
@@ -1512,7 +1533,7 @@ class AppModel:
         ]
         own = self.actor.name
         asks = [r for r in mine if r["item_type"] in ASKS and r.get("status") == "needs_owner"]
-        sure = [r for r in mine if approvable_together(str(r["item_type"]), r, thr)]
+        sure = self._sure(mine, thr)
         return {
             "total": len(mine),
             "by_type": dict(Counter(str(r["item_type"]) for r in mine)),
@@ -1540,11 +1561,7 @@ class AppModel:
             "columns_approved": approved,
             "pct_columns_approved": round(100.0 * approved / len(meanings), 1) if meanings else 0.0,
             "pending_by_module": dict(Counter(r["module"] for r in queue)),
-            "one_click": sum(
-                1
-                for r in queue
-                if approvable_together(str(r["item_type"]), r, self.g.cfg.review.bulk_approve_min_confidence)
-            )
+            "one_click": len(self._sure(queue, self.g.cfg.review.bulk_approve_min_confidence))
             if self.can_bulk()
             else 0,
             "assigned_to_me": self._assigned(queue),
@@ -2266,6 +2283,7 @@ class AppModel:
         call = provenance.drafting_call(self.g.store, item_type, item_id, row.get("version"))
         snapshot.together(self.g.store, first_reads.around(item_type, row, call))
         hist = items.history(self.g.store, item_type, item_id)
+        row = _by_whom(item_type, row, hist)
         detail: dict[str, Any] = {
             "type": item_type,
             "row": row,
@@ -2399,6 +2417,12 @@ class AppModel:
         detail["row"] = {
             k: v for k, v in detail["row"].items() if k not in _RAW_VALUE_COLS or k in t.editable
         }
+        # what the page asks the evidence, which isn't part of the row it gets
+        detail["row"]["own_words"] = own_words.by_a_person(item_type, row)
+        if item_type == "business_rule":
+            from gaia.services.business_rules import sql_behind
+
+            detail["row"]["sql_behind"] = sql_behind(row)
         detail["history"] = [{k: h.get(k) for k in HISTORY_COLS} for h in hist]
         detail["provenance"] = self._provenance(item_type, item_id, row.get("version"))
         if self.read_only():
@@ -2980,6 +3004,8 @@ class AppModel:
         if item_type == "gov_control":
             self._can_apply(item_id)
         edits = self._unlocked(item_type, item_id, edits)
+        if item_type == "business_rule" and edits:
+            edits = self._sql_for_the_words(item_id, edits)
         self._look_first([(item_type, item_id, edits)])
         fix = self._fits_the_grouping(item_type, item_id, edits)
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
@@ -3019,12 +3045,41 @@ class AppModel:
         if why := governance.not_chosen(self.g, governance.control_of(row)):
             raise ValueError(why)
 
+    def _sql_for_the_words(self, rule_id: str, edits: Row) -> Row:
+        """A business rule whose words change gets its SQL written again from the new words, unless the person
+        changed the SQL too. When Gaia can't write it, the rule says that the two may not agree."""
+        from gaia.services import rule_drafting
+
+        row = self.review.get("business_rule", rule_id)
+        edits = {k: v for k, v in edits.items() if v != row.get(k)}
+        if (
+            "statement" not in edits
+            or "expression_sql" in edits
+            or not row.get("expression_sql")
+            or row.get("rule_type") == "precedence"
+            or not (
+                self.review.may(self.actor, row, "business_rule", "approve")
+                or self.review.may(self.actor, row, "business_rule", "change")
+            )
+        ):
+            return edits
+        if again := rule_drafting.sql_for(self.g, row, str(edits["statement"])):
+            self._sql_again = rule_id
+            return {**edits, **again}
+        return edits
+
+    _sql_again = ""  # the rule whose SQL Gaia has just written again
+
     after_note = ""  # what the person should know right after an approval, besides that it is approved
 
     def _what_came_of_it(self, item_type: str, item_id: str, edits: Row | None, saved: Row) -> str:
         if item_type == "dq_rule":
             tried, self._tried = self._tried, None
             return self._new_numbers(item_id, tried[1]) if tried and tried[0] == item_id else ""
+        if item_type == "business_rule":
+            again, self._sql_again = self._sql_again, ""
+            if again == item_id:
+                return "Gaia wrote the SQL again for the new words. Check it before you approve it."
         # where a job publishes it later, there is nothing newer than what was saved
         later = getattr(self.review.on_approved, "aside", False)
         now = saved if later else items.get_current(self.g.store, item_type, item_id) or {}
@@ -3191,6 +3246,8 @@ class AppModel:
                 str(edits.get("business_definition", k.get("business_definition") or "")),
                 note or "",
             )
+        if item_type == "business_rule":
+            edits = self._sql_for_the_words(item_id, edits)
         self._look_first([(item_type, item_id, edits)], changing=True)
         fix = self._fits_the_grouping(item_type, item_id, edits)
         row = self.review.change(item_type, item_id, self.actor, edits=edits, note=note)
@@ -3407,6 +3464,20 @@ class AppModel:
     def can_describe(self, asset_id: str) -> bool:
         return bool(self.roles(asset_id) & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
 
+    def _approved_key(self, asset_id: str) -> str | None:
+        """The approved key of a table, to open it from the table's own page."""
+        if not self.g.store.table_exists("gaia_table_keys"):
+            return None
+        rows = self.g.store.select("gaia_table_keys", {"asset_id": asset_id, "is_current": True})
+        return next(
+            (
+                str(k["key_id"])
+                for k in rows
+                if k.get("kind") != "foreign" and k["status"] in ("approved", "published")
+            ),
+            None,
+        )
+
     def _table_keys(self, asset_id: str, row: Row | None) -> tuple[str, list[str]]:
         """("Key", its columns) once one is approved; ("Suggested key", ...) while Gaia's guess is open; nothing after
         it was turned down (D-262)."""
@@ -3437,6 +3508,7 @@ class AppModel:
             "overwrite": cfg.overwrite_existing,
             "can_edit": self.can_describe(asset_id),
             "keys": self._table_keys(asset_id, row),
+            "key_id": self._approved_key(asset_id),
         }
         live = row is not None and row.get("description") and row["status"] not in ("rejected", "retired")
         if live and row is not None:
@@ -5886,7 +5958,10 @@ class AppModel:
         rows = self.g.store.select(t.table, {"is_current": True})
         by = Counter(str(r.get("status")) for r in rows)
         thr = self.g.cfg.review.bulk_approve_min_confidence
-        high = sum(1 for r in rows if approvable_together(item_type, r, thr))
+        doubted = self._doubted_ids(rows) if item_type == "column_meaning" else set()
+        high = sum(
+            1 for r in rows if approvable_together(item_type, r, thr) and str(r[t.id_col]) not in doubted
+        )
         return {
             "total": len(rows),
             "waiting": by["proposed"] + by["needs_owner"],
@@ -5894,6 +5969,31 @@ class AppModel:
             "published": by["published"],
             "rejected": by["rejected"],
             "high": high,
+        }
+
+    def _sure(self, queue: list[Row], thr: float) -> list[Row]:
+        """The rows of the review queue that "Approve all" takes."""
+        sure = [r for r in queue if approvable_together(str(r["item_type"]), r, thr)]
+        ids = [str(r["item_id"]) for r in sure if r["item_type"] == "column_meaning"]
+        if not ids:
+            return sure
+        full = self.g.store.select("gaia_column_meanings", {"meaning_id": ids, "is_current": True})
+        doubted = self._doubted_ids(full)
+        return [r for r in sure if str(r["item_id"]) not in doubted]
+
+    def _doubted_ids(self, meanings: list[Row]) -> set[str]:
+        """Column meanings a second model didn't agree with. Gaia isn't sure about those, so no count of what it is
+        sure about has them."""
+        from gaia.services import second_opinion
+
+        rows = second_opinion.attach(
+            self.g.store,
+            [{**r, "item_type": "column_meaning"} for r in meanings if r.get("status") == "proposed"],
+        )
+        return {
+            str(r["meaning_id"])
+            for r in rows
+            if (r.get("second_opinion") or {}).get("verdict") in ("disagree", "unsure")
         }
 
     def waiting_counts(self) -> dict[str, int]:
@@ -7191,7 +7291,15 @@ class AppModel:
             return []
         known = {".".join(str(r["asset_id"]).split(".")[:2]) for r in self.g.store.select("gaia_assets")}
         cats = {k.split(".")[0] for k in known}
-        return [w for w in waiting if w not in known and w not in cats]
+        return [w for w in waiting if w not in known and w not in cats and self._chosen(w)]
+
+    def _chosen(self, where: str) -> bool:
+        """Whether any table of this schema or catalog is among the ones Gaia should read now. One that was picked
+        once and left out later needs no access."""
+        scope, n = self.g.cfg.scope, where.count(".") + 1
+        return any(
+            fnmatch.fnmatch(where.lower(), ".".join(p.lower().split(".")[:n])) for p in scope.include
+        ) and not any(fnmatch.fnmatch(where.lower() + ".x" * (3 - n), p.lower()) for p in scope.exclude)
 
     def check_scope_grants(self) -> list[str]:
         """A waiting schema passes once Gaia's jobs have discovered a table in it. Returns what still waits."""
@@ -8852,6 +8960,24 @@ class AppModel:
             "sql": (row.get("sql_approved_by"), row.get("sql_approved_at")),
             "inputs": _loads(row.get("inputs_json"), []) or [],
         }
+
+    def rule_matches(self, row: Row) -> dict[str, Any]:
+        """How many rows a waiting rule matches today, and why none when it can't match any: ``rows``, ``matching``,
+        ``never`` and ``problem``. Empty for a rule that doesn't say which rows count. Kept for ten minutes."""
+        from gaia.services import rule_counts
+
+        key = (str(row["rule_id"]), row.get("version"), str(row.get("expression_sql") or ""))
+        kept: Any = self.g.extras.setdefault("rule_matches", {})
+        if (had := kept.get(key)) and time.monotonic() - had[0] < 600:
+            return dict(had[1])
+        got = rule_counts.count(self.g, row)
+        out = (
+            {}
+            if got is None
+            else {"rows": got.rows, "matching": got.matching, "never": got.never, "problem": got.problem}
+        )
+        kept[key] = (time.monotonic(), out)
+        return out
 
     def rule_uses(self, rule_id: str) -> list[dict[str, Any]]:
         from gaia.services.business_rules import impact

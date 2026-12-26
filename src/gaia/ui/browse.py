@@ -712,7 +712,9 @@ def glossary() -> None:
             n = int(st.session_state.get("gl_saved", 0))  # a saved term leaves an empty form for the next one
             term = st.text_input("Term", key=f"gl_term_{n}")
             definition = st.text_area("Definition", height=90, key=f"gl_definition_{n}")
-            syn = st.text_input("Synonyms (optional)", placeholder="member number; mbr id", key=f"gl_syn_{n}")
+            syn = st.text_input(
+                "Synonyms (optional)", placeholder="another name; an old name", key=f"gl_syn_{n}"
+            )
             owner = st.text_input("Owner (optional)", key=f"gl_owner_{n}")
             if (
                 st.form_submit_button("Save term", type="primary", width="stretch")
@@ -770,6 +772,7 @@ def rules() -> None:
         st.session_state["br_text"] = str(goal["text"])[:2000]
         st.info("Your goal is pasted below under Draft rules. Say where it came from, then draft.")
     every, edit = m.business_rules(), m.can_edit_rules()
+    fresh: set[str] = set()
     if edit:
         busy = desk.going(m, "business_rules")
         if head.button(
@@ -787,6 +790,8 @@ def rules() -> None:
             ui._draft_result(res)
             said = str(st.session_state.get("br_said") or "")
             if res.proposed:
+                fresh = {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
+                every = sorted(every, key=lambda r: str(r["rule_id"]) not in fresh)
                 st.session_state.pop("br_said", None)
             elif said:
                 st.markdown(
@@ -829,7 +834,7 @@ def rules() -> None:
                 )
         start, end = _page_foot("br", len(shown), TERMS_PAGE)
         for r in shown[start:end]:
-            _rule_row(m, r)
+            _rule_row(m, r, str(r["rule_id"]) in fresh and r["status"] in ui.WAITING)
         if again := st.session_state.pop("br_reopen", None):  # the statement was just approved: on to the SQL
             for r in every:
                 if str(r["rule_id"]) == again:
@@ -840,7 +845,7 @@ def rules() -> None:
         _draft_rules(m, goal)
 
 
-def _rule_row(m: AppModel, r: dict[str, Any]) -> None:
+def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
     rid, uses = str(r["rule_id"]), int(r["uses"] or 0)
     live = r["status"] in (
         "approved",
@@ -855,7 +860,7 @@ def _rule_row(m: AppModel, r: dict[str, Any]) -> None:
         horizontal_alignment="distribute",
     ):
         st.markdown(
-            f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
+            f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {chip("New", "hi") if new else ""} {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
             + (mono(r["expression_sql"]) if r.get("expression_sql") else "")
             + f"</div><div>{e(kind)}<br>{used}"
             "</div></div>",
@@ -884,7 +889,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         value=st.session_state.get("br_said", ""),
         key="br_words",
         height=110,
-        placeholder="A member is active when their status is A or F and they visited in the last 90 days.",
+        placeholder="An order is large when its total is 1,000 or more.",
     )
     st.caption(
         "Gaia finds the columns it needs and writes the SQL. The rule then waits in the list, where its business "
@@ -903,7 +908,7 @@ def _write_rule_dialog(m: AppModel) -> None:
             m,
             "business_rules",
             "Writing the SQL for your rule…",
-            lambda _: m.draft_business_rules("workshop_notes", words),
+            lambda _: m.draft_business_rules("typed", words),
         )
         st.rerun()
 

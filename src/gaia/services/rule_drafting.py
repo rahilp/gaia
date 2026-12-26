@@ -107,6 +107,72 @@ def _column_lookup(refs: list[str]) -> Callable[[str], str | None]:
     return find
 
 
+def _never_true(g: Gaia, rule: BusinessRule) -> tuple[str, list[str]] | None:
+    """ "No refund" written as ``refund = 0`` where the column is blank instead: the SQL then counts a blank as 0."""
+    from gaia.services.rule_counts import blanks_as_zero
+
+    row = {
+        "rule_type": rule.rule_type,
+        "expression_sql": rule.expression_sql,
+        "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+    }
+    return blanks_as_zero(g, row)
+
+
+def sql_for(
+    g: Gaia, row: dict[str, Any], statement: str, *, run_id: str | None = None
+) -> dict[str, Any] | None:
+    """The SQL of a rule whose words a person changed, written again from the new words: ``expression_sql`` and
+    ``inputs_json``. None when the model gives nothing usable; the caller then says the two may not agree."""
+    old = [str(i.get("column") or "") for i in items.loads(row.get("inputs_json"), []) or []]
+    mine = [".".join(c.split(".")[:3]) for c in old if c.count(".") >= 3]
+    known = [str(r["asset_id"]) for r in g.store.select("gaia_assets", {"in_scope": True})]
+    columns = _columns(g, list(dict.fromkeys([*mine, *known])))[:300]
+    ctx: dict[str, Any] = {
+        "origin": "workshop_notes",
+        "text": statement[:4000],
+        "rule_before_the_change": {
+            "note": "Write this one rule again for the words in text. Keep its columns where they still fit.",
+            "statement": row.get("statement"),
+            "expression_sql": row.get("expression_sql"),
+            "inputs": items.loads(row.get("inputs_json"), []),
+        },
+        "snippets": [],
+        "columns": columns,
+        "existing_rules": [],
+    }
+    try:
+        resp = g.gateway(run_id=run_id, module="core").complete_json(
+            PURPOSE, render(PURPOSE, ctx), BusinessRulesResponse
+        )
+    except (AIFailed, BudgetExceeded) as e:
+        log.warning("the SQL of rule %s wasn't written again: %s", row.get("rule_id"), e)
+        return None
+    column_for = _column_lookup([str(c["ref"]) for c in columns])
+    for d in resp.rules:
+        if any(i.column and not column_for(i.column) for i in d.inputs):
+            continue
+        sql, inputs = tidy_inputs(
+            d.expression_sql, [(i.name, i.term, column_for(i.column or "")) for i in d.inputs]
+        )
+        rule = BusinessRule(
+            name=str(row["name"]),
+            statement=statement,
+            rule_type=row["rule_type"],
+            expression_sql=sql,
+            inputs=inputs,
+        )
+        if rule.problems():
+            continue
+        if fixed := _never_true(g, rule):
+            rule.expression_sql = fixed[0]
+        return {
+            "expression_sql": rule.expression_sql,
+            "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+        }
+    return None
+
+
 def draft_rules(
     g: Gaia,
     *,
@@ -117,8 +183,9 @@ def draft_rules(
     actor: str = "gaia:rule-drafting",
     run_id: str | None = None,
 ) -> DraftStats:
-    """``origin``: ``existing_code`` or ``workshop_notes`` (with ``text``), or ``query_history``."""
-    if origin not in ("existing_code", "query_history", "workshop_notes"):
+    """``origin``: ``existing_code``, ``workshop_notes`` or ``typed`` (a person's own sentence), with ``text``; or
+    ``query_history``."""
+    if origin not in ("existing_code", "query_history", "workshop_notes", "typed"):
         raise ValueError("draft rules from existing_code, query_history or workshop_notes")
     stats = DraftStats()
     assets = assets or [r["asset_id"] for r in g.store.select("gaia_assets", {"in_scope": True})]
@@ -134,7 +201,7 @@ def draft_rules(
     }
     columns = _columns(g, assets)[:300]
     ctx: dict[str, Any] = {
-        "origin": origin,
+        "origin": "workshop_notes" if origin == "typed" else origin,
         "text": (text or "")[:20000],
         "snippets": snippets,
         "columns": columns,
@@ -184,7 +251,11 @@ def draft_rules(
             stats.skipped.append(f"{d.name}: {'; '.join(rule.problems())}")
             continue
         snippet = next((s for s in snippets if s["sql"].lower() in (d.source_excerpt or "").lower()), None)
-        ev = [f"drafted from {origin.replace('_', ' ')}"]
+        ev = [
+            "Gaia wrote this from the words someone typed"
+            if origin == "typed"
+            else f"drafted from {origin.replace('_', ' ')}"
+        ]
         if snippet:
             ev.append(f"the same logic appears in {snippet['count']} queries: {snippet['sql']}")
         elif d.source_excerpt:
@@ -193,6 +264,9 @@ def draft_rules(
         from gaia.services.ownership import reviewer_for
 
         asset = rule_asset(rule)
+        if fixed := _never_true(g, rule):
+            rule.expression_sql, why = fixed
+            ev += why
         with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
             row = propose_rule(
                 g.store,

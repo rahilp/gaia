@@ -12,7 +12,9 @@ from typing import Any
 import streamlit as st
 
 from gaia.domain import rule_words
+from gaia.domain.keys import columns_of
 from gaia.domain.scrub import plain_error
+from gaia.services.items import ITEM_TYPES
 from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.origin import NOT_ONE_COLUMN
 from gaia.ui import desk, handoff, job_status, leaving, need
@@ -363,9 +365,16 @@ def meanings_find(m: AppModel, goal: dict[str, Any]) -> None:
 
 
 def in_catalog(
-    m: AppModel, key: str, heads: Sequence[str], rows: list[Sequence[str]], empty: str, size: int = 8
+    m: AppModel,
+    key: str,
+    heads: Sequence[str],
+    rows: list[Sequence[str]],
+    empty: str,
+    size: int = 8,
+    items: list[tuple[str, str]] | None = None,
 ) -> None:
-    """What is in the catalog now, a page at a time."""
+    """What is in the catalog now, a page at a time. ``items``: what each row is, to open it."""
+    opens = list(items or [])
     with st.container(key=f"panel_rows_{key}"):
         head = panel_head(key, "In the catalog now")
         if not rows:
@@ -373,7 +382,12 @@ def in_catalog(
             return
         if len(rows) > size:  # a decided one isn't in the list of what waits: here it is found again
             find = _filter(head, f"{key}_find")
-            rows = [r for r in rows if find in html.unescape(re.sub(r"<[^>]+>", " ", " ".join(r))).lower()]
+            keep = [
+                i
+                for i, r in enumerate(rows)
+                if find in html.unescape(re.sub(r"<[^>]+>", " ", " ".join(r))).lower()
+            ]
+            rows, opens = [rows[i] for i in keep], [opens[i] for i in keep] if opens else []
             if not rows:
                 nothing(key, "Nothing in the catalog matches that.")
                 return
@@ -381,17 +395,64 @@ def in_catalog(
         st.markdown(html_table(heads, rows[a:b]), unsafe_allow_html=True)
         if len(rows) > size:
             _draw_foot(key, len(rows), size)
+        if opens:
+            _open_one(key, rows[a:b], opens[a:b])
+
+
+def _open_one(key: str, rows: Sequence[Sequence[str]], opens: Sequence[tuple[str, str]]) -> None:
+    """Open one of the rows above, to change it or take it back."""
+    says = [" ".join(html.unescape(re.sub(r"<[^>]+>", " ", " · ".join(r[:2]))).split()) for r in rows]
+    with st.container(key=f"small_open_{key}", horizontal=True, vertical_alignment="bottom"):
+        pick = st.selectbox(
+            "Open one to change it or take it back",
+            range(len(says)),
+            index=None,
+            format_func=lambda i: says[i],
+            placeholder="Choose one from the list above",
+            key=f"{key}_pick",
+        )
+        if need.button("Open", key=f"{key}_open", needs=pick is not None, say="Choose one first.") and (
+            pick is not None
+        ):
+            ui._open_item(*opens[pick])
+
+
+PUBLISHED = ("column_meaning", "table_description", "table_key")  # what this step writes to the catalog
+
+
+def _what(t: str, r: dict[str, Any]) -> str:
+    where = ui._short(r["asset_id"])
+    return mono(f"{where}.{r['column_name']}" if t == "column_meaning" else where)
+
+
+def _says(t: str, r: dict[str, Any]) -> str:
+    if t == "table_key":
+        cols = ", ".join(columns_of(r))
+        if r.get("kind") == "foreign":
+            return e(f"Link: {cols} points to {ui._short(r.get('ref_asset'))}")
+        return e(f"Key: {cols}")
+    return "Table description" if t == "table_description" else e(str(r.get("business_name") or ""))
 
 
 def meanings_publish(m: AppModel) -> None:
-    got = m.in_catalog()
+    by = {t: m.in_catalog(t) for t in PUBLISHED}
+    if not m.g.cfg.descriptions.write_to_catalog:
+        by["table_description"]["waiting"] = []  # they stay in Gaia, so nothing is on its way
+    got = {
+        part: [(t, r) for t in PUBLISHED for r in by[t][part]] for part in ("waiting", "published", "failed")
+    }
+    got["published"].sort(key=lambda x: str(x[1].get("published_at") or ""), reverse=True)
     totals(
         [
-            ("Ready to publish", len(got["waiting"]), "column"),
-            ("Published", len(got["published"]), "column"),
-            ("Could not publish", len(got["failed"]), "column"),
+            ("Ready to publish", len(got["waiting"]), "item"),
+            ("Published", len(got["published"]), "item"),
+            ("Could not publish", len(got["failed"]), "item"),
         ]
     )
+
+    def which(t: str, r: dict[str, Any]) -> tuple[str, str]:
+        return t, str(r[ITEM_TYPES[t].id_col])
+
     left, right = st.columns([2, 1], gap="medium")
     with left:
         if got["failed"]:
@@ -399,31 +460,22 @@ def meanings_publish(m: AppModel) -> None:
                 panel_head("notpublished", "Could not publish")
                 st.markdown(
                     html_table(
-                        ["Column", "Meaning", "Why"],
-                        [
-                            (
-                                mono(f"{ui._short(r['asset_id'])}.{r['column_name']}"),
-                                e(str(r["business_name"] or "")),
-                                e(ui._err(str(r["publish_error"]))[:300]),
-                            )
-                            for r in got["failed"][:50]
+                        ["Where", "What", "Why"],
+                        failed := [
+                            (_what(t, r), _says(t, r), e(ui._err(str(r["publish_error"]))[:300]))
+                            for t, r in got["failed"][:50]
                         ],
                     ),
                     unsafe_allow_html=True,
                 )
+                _open_one("notpublished", failed, [which(*x) for x in got["failed"][:50]])
         in_catalog(
             m,
             "incatalog",
-            ["Column", "Meaning", "Published"],
-            [
-                (
-                    mono(f"{ui._short(r['asset_id'])}.{r['column_name']}"),
-                    e(str(r["business_name"] or "")),
-                    e(ui._near(r.get("published_at"))),
-                )
-                for r in got["published"]
-            ],
+            ["Where", "What", "Published"],
+            [(_what(t, r), _says(t, r), e(ui._near(r.get("published_at")))) for t, r in got["published"]],
             "Nothing is in the catalog yet. Approve meanings and Gaia writes them there.",
+            items=[which(*x) for x in got["published"]],
         )
     with right:
         auto = m.g.cfg.publish.mode == "auto_on_approve"
@@ -431,7 +483,7 @@ def meanings_publish(m: AppModel) -> None:
             m,
             "gaia-core-publish",
             "Publishing is automatic" if auto else "Publish what's approved",
-            "Approved meanings become comments in Unity Catalog, and approved keys are declared on the tables. "
+            "Approved meanings and descriptions become comments in Unity Catalog, and approved keys are declared on the tables. "
             + (
                 "Use this when you don't want to wait."
                 if auto
@@ -478,7 +530,14 @@ def _outside_change(m: AppModel, ev: dict[str, Any]) -> None:
     kind = ui.KIND_LABEL.get(t, t.replace("_", " "))
     name, where = ui._item_title(t, row, row.get("asset_id"))
     with st.container(key=f"panel_drift_{ev['drift_id']}"):
-        title(f"Someone changed {'a ' + kind.lower() if kind != 'KPI' else 'a KPI'} outside Gaia")
+        by = str(ev.get("changed_by") or "unknown")
+        what = "a KPI" if kind == "KPI" else f"a {kind.lower()}"
+        title(
+            f"{what[0].upper()}{what[1:]} was changed outside Gaia"
+            if by == "unknown"
+            else f"Someone changed {what} outside Gaia"
+        )
+        who = "Databricks doesn't say who changed it." if by == "unknown" else f"Changed by {e(by)}."
         st.markdown(f"<b>{e(name)}</b><br>{where}", unsafe_allow_html=True)
         st.markdown(
             '<div class="twobox"><div><span>Approved in Gaia</span>'
@@ -487,7 +546,6 @@ def _outside_change(m: AppModel, ev: dict[str, Any]) -> None:
             "</div></div>",
             unsafe_allow_html=True,
         )
-        by = ev.get("changed_by") or "unknown"
         if m.review.may(m.actor, row, t, "approve") and not m.read_only():
             bar = st.container(horizontal=True)
             if bar.button("Restore Gaia's text", type="primary", key=f"dr_back_{ev['drift_id']}") and (
@@ -500,9 +558,12 @@ def _outside_change(m: AppModel, ev: dict[str, Any]) -> None:
             ):
                 ui._run().clear()
                 ui._done("Kept. It's now the approved text.")
-            meta(f"Changed by {e(str(by))}. Either answer goes in the audit log.")
+            meta(
+                f"{who} Gaia recommends restoring its text, because a person approved that one. Keep the new text if "
+                "it says it better. Either answer goes in the audit log."
+            )
         else:
-            meta(f"Changed by {e(str(by))}. Waiting for {e(str(row.get('assigned_to') or 'an engineer'))}.")
+            meta(f"{who} Waiting for {e(str(row.get('assigned_to') or 'an engineer'))}.")
 
 
 # Data quality -----------------------------------------------------------------------------------------------
