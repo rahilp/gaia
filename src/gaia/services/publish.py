@@ -809,6 +809,16 @@ def _to_withdraw(g: Gaia, item_type: str) -> list[Row]:
     ]
 
 
+def _taken_back(g: Gaia, item_type: str, r: Row) -> bool:
+    """The undone approval has nothing on the platform: what it wrote was taken off by an earlier run (``r`` then
+    says what is there instead), or it never wrote anything. What is there is the version before it, and stays."""
+    if r["status"] == Status.RETIRED.value:
+        return False
+    hist = items.history(g.store, item_type, r[items.ITEM_TYPES[item_type].id_col])
+    undone = next((h for h in reversed(hist) if int(h["version"]) < int(r["version"])), None)
+    return bool(r.get("published_hash")) or not (undone and undone.get("published_hash"))
+
+
 def _before_undone(g: Gaia, item_type: str, r: Row, last: str | None) -> Row | None:
     """The version published before the one whose approval was undone: its text is the one to put back."""
     if r["status"] == Status.RETIRED.value:
@@ -826,6 +836,8 @@ def _before_undone(g: Gaia, item_type: str, r: Row, last: str | None) -> Row | N
 
 def _withdraw_column_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
     """Clear a comment that is still exactly what Gaia wrote, or put back Gaia's previous one."""
+    if _taken_back(g, "column_meaning", r):
+        return
     last = _last_published_hash(g, "column_meaning", r["meaning_id"])
     asset = AssetRef.parse(r["asset_id"])
     live = g.publisher.get_column_comment(asset, r["column_name"])
@@ -859,6 +871,8 @@ def _withdraw_column_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
 
 def _withdraw_table_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
     """A retired description: put back the comment that was there before, if Gaia's text is still there."""
+    if _taken_back(g, "table_description", r):
+        return
     last = _last_published_hash(g, "table_description", r["description_id"])
     asset = AssetRef.parse(r["asset_id"])
     try:
@@ -904,6 +918,15 @@ def _withdraw_table_comment(g: Gaia, r: Row, stats: PublishStats) -> None:
         before={"comment": live},
         after={"comment": before or ""},
     )
+    if earlier:  # Gaia's own words are there again: approving the item later writes over them
+        items.set_fields(
+            g.store,
+            "table_description",
+            r,
+            {"published_hash": text_hash(before), "comment_before": earlier.get("comment_before")},
+            actor=PUBLISHER,
+            action="withdrawn",
+        )
     stats.withdrawn += 1
 
 

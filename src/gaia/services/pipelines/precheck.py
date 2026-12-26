@@ -5,13 +5,17 @@ Mapping to propose a remap; the update doesn't run. Added columns are only repor
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
+
+import sqlglot
+from sqlglot import exp
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
 from gaia.domain.nested import table_and_column
-from gaia.domain.pipelines import PipelineSpec
+from gaia.domain.pipelines import REF, PipelineSpec
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project, load_project
@@ -20,6 +24,7 @@ from gaia.services.pipelines.draft import load_spec, running_spec
 from gaia.services.pipelines.harvest import HarvestStats, _incident
 from gaia.services.pipelines.release import deployed
 from gaia.services.platform_writes import platform_write
+from gaia.services.quality import correct
 
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
 
@@ -30,10 +35,23 @@ class PrecheckStats:
     added: dict[str, list[str]] = field(default_factory=dict)
     paused: list[str] = field(default_factory=list)  # environments whose job was paused
     remap_requested: list[str] = field(default_factory=list)
+    by_env: dict[str, dict[str, list[str]]] = field(default_factory=dict)  # deployed env -> what it misses
 
     @property
     def ok(self) -> bool:
         return not self.blocked
+
+    def missing(self, env: str) -> dict[str, list[str]]:
+        return self.by_env.get(env, {}) if self.by_env else self.blocked
+
+    def stops(self, env: str) -> bool:
+        """Whether something that ``env`` itself reads is gone."""
+        return bool(self.missing(env))
+
+    @property
+    def stops_schedule(self) -> bool:
+        """Only production runs on a schedule; before a release it is about whatever there is."""
+        return self.stops("prod") if "prod" in self.by_env else not self.ok
 
 
 def used_columns(g: Gaia, project_ids: list[str], *, ever: bool = False) -> dict[str, dict[str, str]]:
@@ -71,19 +89,59 @@ def used_columns(g: Gaia, project_ids: list[str], *, ever: bool = False) -> dict
 
 
 def running_columns(g: Gaia, spec: PipelineSpec) -> dict[str, dict[str, str]]:
-    """The same for a version of the pipeline that runs: the columns its own code names, among all that a mapping or
-    join of its projects was ever approved to read. A newer mapping that isn't released yet changes nothing there."""
-    code = " ".join(
-        str(x)
-        for d in spec.datasets
-        for x in (d.sql, *(f.sql for f in d.flows), *d.keys, d.sequence_by, d.delete_when)
-        if x
-    )
-    named = {t.lower() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code)}
+    """The same for a version of the pipeline that runs: the columns its own code reads from each table, or from the
+    corrected copy of it, among all that a mapping or join of its projects was ever approved to read. A newer mapping
+    that isn't released yet changes nothing there, and a table that only an older version read doesn't count."""
+    ever = used_columns(g, spec.project_ids, ever=True)
+    reads: dict[str, set[str]] = {}
+    for d in spec.datasets:
+        for sql in (d.sql, *(f.sql for f in d.flows)):
+            for table, cols in _reads(sql, ever).items() if sql else ():
+                reads.setdefault(table, set()).update(cols)
     out: dict[str, dict[str, str]] = {}
-    for asset, cols in used_columns(g, spec.project_ids, ever=True).items():
-        if mine := {c: p for c, p in cols.items() if c in named}:
+    for asset, known in ever.items():
+        copy = str((correct.corrected_row(g, asset) or {}).get("target_object") or "").lower()
+        named = reads.get(asset.lower(), set()) | reads.get(copy, set())
+        if mine := {c: p for c, p in known.items() if c in named}:
             out[asset] = mine
+    return out
+
+
+def _full(t: exp.Table) -> str:
+    return f"{t.catalog}.{t.db}.{t.name}".lower() if t.catalog and t.db else ""
+
+
+def _reads(sql: str, assets: Iterable[str]) -> dict[str, set[str]]:
+    """Table -> the names of columns this SQL may read from it (all lower case). A column goes to the table its alias
+    stands for. When the SQL doesn't say which table one is from, it counts for all of them: better one too many."""
+    text = REF.sub(lambda m: m.group(2), sql)
+    try:
+        tree = sqlglot.parse_one(text, read="databricks")
+    except sqlglot.errors.SqlglotError:
+        plain, words = text.replace("`", "").lower(), set(re.findall(r"[a-z_][a-z0-9_]*", text.lower()))
+        return {n: set(words) for a in assets if (n := a.lower()) in plain}
+    within = {
+        c.alias.lower(): {f for t in c.find_all(exp.Table) if (f := _full(t))} for c in tree.find_all(exp.CTE)
+    }
+    alias: dict[str, set[str]] = {}
+    for t in tree.find_all(exp.Table):
+        alias.setdefault(t.alias_or_name.lower(), set()).update(
+            {f} if (f := _full(t)) else within.get(t.name.lower(), set())
+        )
+    for s in tree.find_all(exp.Subquery):
+        if s.alias:
+            inner = {f for t in s.find_all(exp.Table) if (f := _full(t))}
+            inner |= {f for t in s.find_all(exp.Table) for f in within.get(t.name.lower(), set())}
+            alias.setdefault(s.alias.lower(), set()).update(inner)
+    out: dict[str, set[str]] = {f: set() for t in tree.find_all(exp.Table) if (f := _full(t))}
+    for c in tree.find_all(exp.Column):
+        names = [p.name.lower() for p in c.parts]
+        for table in (alias.get(names[0]) if len(names) > 1 else None) or out:
+            out[table].update(names)
+    for j in tree.find_all(exp.Join):
+        for name in j.args.get("using") or []:
+            for cols in out.values():
+                cols.add(name.name.lower())
     return out
 
 
@@ -127,9 +185,13 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
         )
     if not stats.blocked:
         return stats
+    for env, mine in reads.items():
+        stats.by_env[env] = {
+            a: got for a, cols in stats.blocked.items() if (got := [c for c in cols if c in mine.get(a, {})])
+        }
     ops = g.pipeline_ops
     for env, ref in deployed(g, pid).items():
-        if not any(c in reads[env].get(a, {}) for a, cols in stats.blocked.items() for c in cols):
+        if not stats.stops(env):
             continue
         if ops is not None:  # always paused and logged, even when the incident is already open (D-131)
             with platform_write(
@@ -139,7 +201,7 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
                 entity_id=pid,
                 op="pause_pipeline_job",
                 target={"object": f"job {ref.job_id or ref.platform_id}", "kind": "job", "env": env},
-                intended={"paused": True, "missing": stats.blocked},
+                intended={"paused": True, "missing": stats.missing(env)},
             ) as w:
                 ops.set_paused(ref, True)
                 w.note(env=env, paused=True)
@@ -173,7 +235,7 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
             asset=next(iter(stats.blocked)),
             kind="schema_change_blocked",
             key=key,
-            summary=f"{spec.name} is paused: columns it reads are gone ({lost}).",
+            summary=f"{spec.name} is paused{'' if stats.stops_schedule else ' in dev'}: columns it reads are gone ({lost}).",
             cause="A source column used by an approved mapping or join was dropped or renamed.",
             action=(
                 "Review the remap Mapping proposes"
@@ -187,13 +249,14 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
 def unpause(g: Gaia, pid: str, *, actor: str) -> list[str]:
     """After the remap is approved and the pipeline redeployed (or the column is back)."""
     stats = precheck(g, pid, actor=actor)
-    if not stats.ok:
-        raise RuntimeError(
-            "Columns are still missing: " + "; ".join(f"{a}: {c}" for a, c in stats.blocked.items())
-        )
+    if stats.stops_schedule:
+        gone = stats.missing("prod" if "prod" in stats.by_env else "")
+        raise RuntimeError("Columns are still missing: " + "; ".join(f"{a}: {c}" for a, c in gone.items()))
     out = []
     if g.pipeline_ops is not None:
         for env, ref in deployed(g, pid).items():
+            if stats.stops(env):  # dev alone still misses something
+                continue
             with platform_write(
                 g.store,
                 actor=actor,

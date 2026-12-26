@@ -607,3 +607,74 @@ def test_no_publisher_marks_an_item_published_without_keeping_the_record() -> No
             ):
                 plain.append(f"{path.relative_to(src)}:{node.lineno}")
     assert plain == []
+
+
+# --- an approval that is undone, on every run after it ------------------------------------------------------
+def _written_twice(g: Any, item_type: str, row: dict[str, Any], fn: Any) -> dict[str, Any]:
+    """Two versions, each approved and written."""
+    fn(g, row, PublishStats())
+    cur = items.get_current(g.store, item_type, row[items.ITEM_TYPES[item_type].id_col])
+    assert cur is not None
+    new = {"status": "approved", "description": "A newer text", "published_hash": None, "published_at": None}
+    fn(g, _next(g.store, item_type, cur, "approve", **new), PublishStats())
+    out = items.get_current(g.store, item_type, row[items.ITEM_TYPES[item_type].id_col])
+    assert out is not None and out["status"] == "published"
+    return out
+
+
+def test_the_text_put_back_after_an_undo_stays_on_every_later_run(g: Any) -> None:
+    row = _approved(g)
+    publish.publish_column_meaning(g, row, PublishStats())
+    first = _comment(g)
+    cur = items.get_current(g.store, "column_meaning", row["meaning_id"])
+    new = {"status": "approved", "description": "A newer text", "published_hash": None, "published_at": None}
+    publish.publish_column_meaning(g, _next(g.store, "column_meaning", cur, "approve", **new), PublishStats())
+    assert "A newer text" in str(_comment(g))
+    _undo(g.store, "column_meaning", items.get_current(g.store, "column_meaning", row["meaning_id"]))
+    for _ in range(3):
+        publish.withdraw_retired(g)
+        assert _comment(g) == first
+
+
+def test_undoing_an_approval_that_was_never_written_leaves_the_text_before_it(g: Any) -> None:
+    row = _approved(g)
+    publish.publish_column_meaning(g, row, PublishStats())
+    first = _comment(g)
+    cur = items.get_current(g.store, "column_meaning", row["meaning_id"])
+    new = {"status": "approved", "description": "A newer text", "published_hash": None, "published_at": None}
+    _undo(g.store, "column_meaning", _next(g.store, "column_meaning", cur, "approve", **new))
+    publish.withdraw_retired(g)
+    assert _comment(g) == first
+
+
+def test_a_table_description_can_be_approved_again_after_an_undo(g: Any) -> None:
+    g.cfg.descriptions.overwrite_existing = False
+    asset = AssetRef.parse(MBR)
+    row = {
+        "description_id": MBR,
+        "asset_id": MBR,
+        "description": "One row for each member",
+        "status": "approved",
+        "confidence": 0.9,
+        "evidence_json": "[]",
+        "proposed_by": "ai:test",
+        "proposed_at": items.now(),
+        "assigned_role": "engineer",
+    }
+    items.add_version(
+        g.store, "table_description", None, row, actor="gaia-job", actor_type="service", action="propose"
+    )
+    before = g.publisher.get_table_comment(asset) or ""
+    now = _written_twice(g, "table_description", row, publish.publish_table_description)
+    undone = _undo(g.store, "table_description", now)
+    for _ in range(3):
+        publish.withdraw_retired(g)
+        assert g.publisher.get_table_comment(asset) == "One row for each member"
+    undone = items.get_current(g.store, "table_description", MBR) or undone
+    again = items.set_status(g.store, "table_description", undone, Status.APPROVED, actor=PAT)
+    out = publish.publish_table_description(g, again, PublishStats())
+    assert out["status"] == "published" and not out.get("publish_error")
+    assert g.publisher.get_table_comment(asset) == "A newer text"
+    _retire(g.store, "table_description", out)
+    publish.withdraw_retired(g)
+    assert (g.publisher.get_table_comment(asset) or "") == before

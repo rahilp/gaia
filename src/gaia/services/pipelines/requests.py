@@ -34,8 +34,8 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         ReleaseError,
         _approved,
         deployed,
-        dev_failed,
         no_place,
+        not_run_in_dev,
         running_code,
         second_promoter,
     )
@@ -64,11 +64,8 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         if (items.get_current(g.store, "pipeline", pid) or {}).get("status") == "retired":
             raise ReleaseError("This pipeline was retired. Reopen it before you release it.")
         art = _approved(g, pid)
-        dev = deployed(g, pid).get("dev")
-        if dev is None or dev.code_hash != art["code_hash"]:
-            raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
-        if dev_failed(art):
-            raise ReleaseError("This version's last run in dev failed. Test it again before promoting it.")
+        if why := not_run_in_dev(g, pid, art):
+            raise ReleaseError(why)
         if why := no_place(g, pid):
             raise ReleaseError(why)
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
@@ -146,7 +143,7 @@ def ask_release(g: Gaia, pid: str, actor: Actor, note: str = "") -> bool:
     """The code's approver asks another engineer to deploy it (D-179). The ask only shows and notifies: it is
     never carried out, and the second engineer's own approval is what deploys. Returns whether it was sent out."""
     from gaia.services.notify import release_ask
-    from gaia.services.pipelines.release import ReleaseError, _approved, deployed
+    from gaia.services.pipelines.release import ReleaseError, _approved, not_run_in_dev
 
     if not ReviewService(g.store).roles_for(actor, None) & ENGINEERS:
         from gaia.services import access
@@ -161,9 +158,8 @@ def ask_release(g: Gaia, pid: str, actor: Actor, note: str = "") -> bool:
             entity_id=pid,
         )
     art = _approved(g, pid)
-    dev = deployed(g, pid).get("dev")
-    if dev is None or dev.code_hash != art["code_hash"]:
-        raise ReleaseError("Deploy this version to dev and let it run first.")
+    if why := not_run_in_dev(g, pid, art):
+        raise ReleaseError(why)
     if open_ask(g, pid):
         raise ValueError("Somebody already asked. It shows on every engineer's Home.")
     rid = items.new_id()

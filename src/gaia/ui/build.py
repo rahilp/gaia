@@ -1159,13 +1159,19 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
     if "pipelines" not in m.installed():
         return
     if (p := m.pipeline_of(project_id)) is not None:
+        from gaia.services.pipelines.draft import running_spec
+
+        live = "prod" in loads(
+            p.get("deployed_json"), {}
+        )  # with this table: a version that waits can have added it
+        live = live and project_id in running_spec(m.g, str(p["pipeline_id"]), "prod").project_ids
         named = f"<b>{e(str(p.get('name') or p['pipeline_id']))}</b>"
         text(
             f"The pipeline {named} was retired, so nothing new is released for this table."
             if p["status"] == "retired"
             else f"The pipeline {named} keeps this table loaded."
-            if "prod" in loads(p.get("deployed_json"), {})
-            else f"This table is in the pipeline {named}. It loads new rows once the pipeline is released."
+            if live
+            else f"This table is in the pipeline {named}. It loads new rows once this version of the pipeline is released."
         )
         if st.button("Open its pipeline", key="build_pipe", width="stretch"):
             st.session_state["pipe_next"] = str(p["pipeline_id"])
