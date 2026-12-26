@@ -44,6 +44,7 @@ class AppliedFix:
     summary: str = ""
     rows_before: int = 0
     lost_matches: int = 0
+    copies: bool = False  # the repeats are exact copies, so it makes no difference which row is kept
 
 
 @dataclass
@@ -611,6 +612,10 @@ def write_joins(
                 f"without the fix, {e.left_rows:,} {lt} rows become {e.fix.rows_before:,}; "
                 f"with it they stay {e.left_join_rows:,}"
             )
+            if e.fix.copies:
+                ev.append(
+                    f"the repeated {rt} rows are exact copies, so it makes no difference which one is kept"
+                )
             if e.fix.lost_matches:
                 ev.append(f"{e.fix.lost_matches:,} {lt} rows no longer find a match")
         elif e.matched_rows < e.left_rows:
@@ -651,6 +656,7 @@ def write_joins(
                     "summary": e.fix.summary if e.fix else None,
                     "by": e.fix.by if e.fix else None,
                     "rows_before": e.fix.rows_before if e.fix else None,
+                    "copies": bool(e.fix and e.fix.copies),
                     "unfixed": e.unfixed or None,
                     "tried": e.tried,
                 }

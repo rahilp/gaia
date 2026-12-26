@@ -759,6 +759,7 @@ def _draft_context(g: Gaia, project: Project, asset_id: str, words: str) -> dict
                 "data_type": str(typ),
                 "business_name": m.get("business_name"),
                 "description": m.get("description"),
+                "empty_share": round(p.null_pct, 3) if p else None,
                 "top_values": prompt_top_values(
                     [v.model_dump() for v in p.top_values[:10]],
                     sensitive_column=sens.verdict(asset_id, c, stored=p.sensitive).sensitive,

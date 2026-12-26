@@ -193,6 +193,7 @@ def try_fix(
         lost = e.matched_rows - t.matched_rows
         fix.summary = str(o["summary"])
         fix.rows_before = e.left_join_rows
+        fix.copies = safe and o["kind"] == "dedupe"
         if lost > 0:
             fix.lost_matches = lost
             if t.matched_rows < e.matched_rows * KEEPS_MATCHES:

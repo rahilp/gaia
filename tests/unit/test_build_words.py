@@ -42,7 +42,7 @@ def test_evidence_is_said_in_words_and_once() -> None:
         "It holds the pickup date.",
     )
     assert got == [
-        "Its name matches the new column's name.",
+        "Its name fits the new column's name or description.",
         "It fits best of the 5 closest source columns.",
         "Gaia tried it on 1,000 rows, and it was filled in all of them.",
     ]
