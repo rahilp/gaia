@@ -133,6 +133,59 @@ def one_row_per_key(
     )
 
 
+# How many rows of a joined table belong to a row, whatever its join keeps of them: ``<alias>_count.rows_found``.
+FOUND = "rows_found"
+
+
+def count_alias(alias: str) -> str:
+    return f"{alias}_count"
+
+
+def counted_assets(project: Project, aliases_used: Iterable[str]) -> set[str]:
+    """The sources whose matching rows an expression counts, by the aliases ``qualify_expr`` says it reads."""
+    names = {a.lower() for a in project.aliases().values()}
+    used = {a.lower() for a in aliases_used}
+    return {
+        asset
+        for asset, alias in project.aliases().items()
+        if (c := count_alias(alias).lower()) in used and c not in names
+    }
+
+
+def asset_by_alias(project: Project) -> dict[str, str]:
+    """Alias -> source, with the aliases that count a source's rows."""
+    own = {alias: asset for asset, alias in project.aliases().items()}
+    return {**{count_alias(alias): asset for alias, asset in own.items()}, **own}
+
+
+def with_counts(path: list[dict[str, Any]], counted: Collection[str]) -> list[dict[str, Any]]:
+    """The joins of ``path``, with the ones marked that ``from_clause`` also counts the matching rows of."""
+    want = {a.lower() for a in counted}
+    return [{**j, "count_rows": True} if str(j["right_asset"]).lower() in want else j for j in path]
+
+
+def _count_join(condition: str, table: str, alias: str, only: str) -> str:
+    """A second join to the same table with one row for each key: how many rows it has for it."""
+    try:
+        tree = sqlsafe.parse_one(checked(condition, "join condition"))
+    except sqlsafe.UnsafeSQL as e:
+        raise ExprError(f"join condition: {e}") from e
+    count = count_alias(alias)
+    keys: dict[str, None] = {}
+    for col in tree.find_all(exp.Column):
+        if col.table.lower() == alias.lower():
+            keys[col.name] = None
+            col.set("table", exp.to_identifier(count))
+    if not keys:
+        raise ExprError(f"the join to {alias} has no key to count its rows by")
+    by = ", ".join(_q(k) for k in keys)
+    return (
+        f"LEFT JOIN (SELECT {by}, COUNT(*) AS {FOUND} FROM {table} AS {alias}"
+        + (f" WHERE {only}" if only else "")
+        + f" GROUP BY {by}) {count} ON {sqlsafe.render(tree)}"
+    )
+
+
 def join_path(joins: list[dict[str, Any]], driving: str, needed: set[str]) -> list[dict[str, Any]]:
     """The joins needed to reach every asset in ``needed`` from ``driving``, in a valid order."""
     by_right = {str(j["right_asset"]).lower(): j for j in joins}
@@ -264,6 +317,9 @@ def from_clause(
         if only and not dedupe:
             on += f" AND {only}"
         lines.append(f"{jt} {t} AS {aliases[right]} ON {on}")
+        if j.get("count_rows"):
+            base = g.engine.table_name(read_from(g, project, right))
+            lines.append(_count_join(str(j["condition_sql"]), base, aliases[right], only))
     return "\n".join(lines)
 
 

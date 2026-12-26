@@ -188,7 +188,9 @@ def test_redraft_is_stable_and_keeps_a_persons_action(pg):
     got = next(x for d in spec.datasets for x in d.expectations if x.name == e["expectation_name"])
     assert got.action == "warn"
     art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
-    assert "ON VIOLATION DROP ROW" in art["diff_text"] and art["change_class"] == "compatible"
+    assert "ON VIOLATION DROP ROW" in art["diff_text"]
+    # nobody approved a version before this one, so all of it is new to whoever decides
+    assert art["change_class"] == "new" and items.loads(art["change_reasons_json"], []) == ["first version"]
 
 
 def test_a_table_has_one_pipeline(pg):

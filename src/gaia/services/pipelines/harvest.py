@@ -125,6 +125,7 @@ def _record(
     over: bool = False,
 ) -> None:
     quarantine = {d.quarantine_name() for d in spec.datasets if d.quarantine}
+    aside = {d.name: d.quarantine_name() for d in spec.datasets if d.quarantine}
     writes = {f.name: d.name for d in spec.datasets for f in d.flows}  # a flow's own name -> its table
     datasets: dict[str, dict[str, Any]] = {}
     exp_stats: list[dict[str, Any]] = []
@@ -159,7 +160,11 @@ def _record(
         "datasets_json": items.dumps(datasets),
         "rows_upserted": sum(v["upserted"] for k, v in datasets.items() if k in published),
         "rows_deleted": sum(v["deleted"] for k, v in datasets.items() if k in published),
-        "rows_dropped": sum(v["dropped"] for v in datasets.values()),
+        # Databricks counts a row as dropped that Gaia keeps in the table beside it: it is said once, as kept aside
+        "rows_dropped": sum(
+            max(0, v["dropped"] - datasets.get(aside.get(k, ""), {}).get("rows", 0))
+            for k, v in datasets.items()
+        ),
         "rows_quarantined": sum(v["rows"] for k, v in datasets.items() if k in quarantine),
         "cost_estimate": round(est["dbu_per_update"] * est["dbu_price"], 4),
         "cost_measured": 0,

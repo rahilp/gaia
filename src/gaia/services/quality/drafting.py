@@ -510,7 +510,28 @@ def _keys(g: Gaia, asset_id: str) -> Keys:
             there = items.loads(r.get("ref_columns_json"), []) or []
             if len(there) == 1:
                 out.links[cols[0]] = (str(r["ref_asset"]), str(there[0]))
+    own = _built_key(g, asset_id)
+    if own:  # what people approved for the table Gaia built counts before what the data looks like
+        out.own = out.of[asset_id.lower()] = own
     return out
+
+
+def _built_key(g: Gaia, asset_id: str) -> list[str]:
+    """What identifies a row of a table that Gaia built, as its mapping project says."""
+    if not g.store.table_exists("gaia_map_artifacts"):
+        return []
+    for a in g.store.select("gaia_map_artifacts", {"is_current": True}):
+        if str(a.get("target_object") or "").lower() == asset_id.lower() and a["status"] in APPROVED:
+            cols = g.store.select("gaia_map_target_columns", {"project_id": a["project_id"]})
+            return [str(c["target_column"]).lower() for c in cols if c.get("is_business_key")]
+    return []
+
+
+def part_of_the_key(rule: RuleSpec, keys: Keys) -> str | None:
+    """Two columns together identify a row, so one of them repeats, and that is right."""
+    if rule.type == "unique" and len(keys.own) > 1 and str(rule.column or "").lower() in keys.own:
+        return f"{' and '.join(keys.own)} together identify a row, so one of them may repeat"
+    return None
 
 
 def points_elsewhere(rule: DraftedRule, keys: Keys) -> str | None:
@@ -559,6 +580,7 @@ def draft_table(
     stats.tables += 1
     take_back(g, asset, schema, profile, meanings, stats)
     keys = _keys(g, asset.asset_id)
+    baseline = [d for d in baseline if not part_of_the_key(d.rule, keys)]
     ai: list[Draft] = []
     by_call: dict[int, Any] = {}  # a draft's id() -> the model call that wrote it (D-132)
     packet = build_packet(g, asset, schemas)
@@ -582,7 +604,11 @@ def draft_table(
                     stats.errors.append(f"{asset.asset_id}: dropped AI rule {r.id}: {err}")
                     continue
                 follow_scale(r, profile, meanings)
-                if why := todays_extremes(r, profile, meanings) or points_elsewhere(r, keys):
+                if why := (
+                    todays_extremes(r, profile, meanings)
+                    or points_elsewhere(r, keys)
+                    or part_of_the_key(r, keys)
+                ):
                     stats.dropped += 1
                     log.info("%s: dropped AI rule %s: %s", asset.asset_id, r.id, why)
                     continue
@@ -676,12 +702,14 @@ def take_back(
         and not str(r.get("proposed_by") or "").startswith("user:")  # someone put it back to decide on it
     ]
     drafts: dict[str, Draft] = {}
+    keys = _keys(g, asset.asset_id)
     for r in waiting:
         rule = DraftedRule(**spec_from_row(r).model_dump(), rationale="", confidence=0.0)
         before = dict(rule.params)
         why = None
         if r["origin"] == "ai":
             why = follow_scale(rule, profile, meanings) or todays_extremes(rule, profile, meanings)
+        why = why or part_of_the_key(rule, keys)
         if why is None and rule.params != before:
             why = "one of its bounds only repeats the smallest or largest value today"
         if why is None and _valid(rule, schema, g):

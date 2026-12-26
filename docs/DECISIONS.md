@@ -440,3 +440,6 @@ A job may add evidence to a question but never removes it. A draft counts as a q
 
 ### D-290 A KPI formula is tried before any save (2026-12-26)
 KPIs say what exact copies of rows do to their number, and cards show today's number. In matching, what identifies a record outweighs region or status, and a differing identifying number means Different unless each system gives out its own. All advice on a matching rule comes from one check and is the careful one.
+
+### D-291 A key must identify one row (2026-12-26)
+Gaia counts whether a target's key identifies one row, names the missing column and offers it, instead of a grouping that merges nothing. A column that leaves the target takes its waiting mapping along; a changed key takes its grouping along, approved or not. "What changed" compares with what runs in production, else the last approved code (for mapping code, the last built), never an unapproved draft, and says changes in words without values. Rows a check keeps aside can be looked at, masked, with their table and check.

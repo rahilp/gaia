@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 
 from gaia.domain.pipelines import ColumnDef, Dataset, PipelineSpec
+from gaia.services.mapping import sqlchange
 
 # Wider types to the right; moving left within a family narrows the column.
 _FAMILIES = [
@@ -53,8 +54,39 @@ def narrows(old: str, new: str) -> bool:
     return a != b  # a different family: values may not convert
 
 
+def _history(d: Dataset) -> str:
+    return "every version of a row is kept" if d.scd_type == 2 else "only the latest version of a row is kept"
+
+
+def _when(spec: PipelineSpec) -> str:
+    return f"{spec.schedule or 'none'} ({spec.timezone})" if spec.timezone else str(spec.schedule or "none")
+
+
 def _targets(spec: PipelineSpec) -> dict[str, Dataset]:
     return {d.name: d for d in spec.published() if d.layer not in ("validation", "quarantine")}
+
+
+def _fills(spec: PipelineSpec, name: str) -> dict[str, str]:
+    """The SQL of every dataset that leads to this table, its own included."""
+    by = {d.name: d for d in spec.datasets}
+    out: dict[str, str] = {}
+    todo = [name]
+    while todo:
+        d = by.get(todo.pop())
+        if d is None or d.name in out:
+            continue
+        out[d.name] = "\nUNION ALL\n".join(x for x in [d.sql, *(f.sql for f in d.flows)] if x)
+        todo += d.upstreams()
+    return out
+
+
+def _formulas(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
+    """How the table is filled now and wasn't before, in words."""
+    a, b = _fills(old, name), _fills(new, name)
+    said = [w for n in b if n in a for w in sqlchange.in_words(a[n], b[n])]
+    if set(a) != set(b):
+        said.append("it is loaded in other steps")
+    return list(dict.fromkeys(said))
 
 
 def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool = True) -> Change:
@@ -70,16 +102,19 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
         o, n = was[name], now[name]
         if o.keys != n.keys:
             out.breaking.append(
-                f"{name}: business key {', '.join(o.keys) or '(none)'} → {', '.join(n.keys) or '(none)'}"
+                f"{name}: the columns that identify a row change from {', '.join(o.keys) or 'none'} "
+                f"to {', '.join(n.keys) or 'none'}"
             )
         if o.kind != n.kind:
             out.breaking.append(f"{name}: load changes from {o.kind} to {n.kind} (grain or load pattern)")
         if o.scd_type != n.scd_type:
-            out.breaking.append(f"{name}: history changes from SCD type {o.scd_type} to {n.scd_type}")
+            out.breaking.append(f"{name}: until now {_history(o)}, from now on {_history(n)}")
         if (o.sequence_by or "") != (n.sequence_by or ""):
             out.breaking.append(
-                f"{name}: sequence column {o.sequence_by or '(none)'} → {n.sequence_by or '(none)'}"
+                f"{name}: the column that says which row is newer changes from {o.sequence_by or 'none'} "
+                f"to {n.sequence_by or 'none'}"
             )
+        out.reasons += [f"{name}: {x}" for x in _formulas(old, new, name)]
         oc = {c.name.lower(): c for c in old.outputs.get(name, [])}
         nc = {c.name.lower(): c for c in new.outputs.get(name, [])}
         if oc and nc:
@@ -97,28 +132,33 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
                         f"{name}: column {oc[c].name} widens from {oc[c].type} to {nc[c].type}"
                     )
                 elif oc[c].comment != nc[c].comment:
-                    out.reasons.append(f"{name}: comment on {oc[c].name} changed")
+                    out.reasons.append(f"{name}: the description of {oc[c].name} changed")
         oe = {(e.name, e.expr, e.action) for e in o.expectations}
         ne = {(e.name, e.expr, e.action) for e in n.expectations}
         if oe != ne:
-            out.reasons.append(
-                f"{name}: expectations changed ({len(ne - oe)} new or edited, {len(oe - ne)} removed)"
-            )
+            # by name: an edited check is one change, not one added and one removed
+            put, gone = {x[0] for x in ne - oe}, {x[0] for x in oe - ne}
+            parts = [
+                f"{len(names)} {'check' if len(names) == 1 else 'checks'} {what}"
+                for names, what in ((put - gone, "added"), (put & gone, "changed"), (gone - put, "removed"))
+                if names
+            ]
+            out.reasons.append(f"{name}: {', '.join(parts)}")
         for c in sorted(set(n.masks) - set(o.masks)):
             out.reasons.append(f"{name}: {c} is masked, as approved in Governance")
         for c in sorted(set(o.masks) - set(n.masks)):
             out.reasons.append(f"{name}: the mask on {c} is taken off, as approved in Governance")
         if o.comment != n.comment:
-            out.reasons.append(f"{name}: table comment changed")
+            out.reasons.append(f"{name}: the description of the table changed")
     if old.schedule != new.schedule or old.timezone != new.timezone:
-        out.reasons.append(f"schedule {old.schedule} → {new.schedule}")
+        out.reasons.append(f"the schedule changes from {_when(old)} to {_when(new)}")
     if out.breaking:
         out.change_class = "breaking"
         out.migration = migration_plan(old, new, out.breaking)
     elif not out.reasons:
         out.change_class = "compatible" if code_changed else "unchanged"
         if code_changed:
-            out.reasons.append("generated SQL changed (mapping, rule or template)")
+            out.reasons.append("the same tables and columns, loaded with changed code")
     return out
 
 

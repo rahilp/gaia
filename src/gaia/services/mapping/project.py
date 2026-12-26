@@ -205,7 +205,45 @@ def create_project(
         after={**after, "version": version},
         lineage=lineage,
     )
-    return Project(pid, name, model, resolved, str(row["created_by"]))
+    project = Project(pid, name, model, resolved, str(row["created_by"]))
+    if prev:
+        drop_left_columns(g, project, actor)
+        was = {
+            str(c["target_column"]).lower() for c in (before or {})["target_columns"] if c["is_business_key"]
+        }
+        if was != {c.name.lower() for c in model.business_keys}:
+            from gaia.services.mapping.keygap import drop_grouping
+
+            drop_grouping(g, project, actor, "What identifies a row was changed.", decided=True)
+    return project
+
+
+def drop_left_columns(g: Gaia, project: Project, actor: str) -> int:
+    """A column that left the target takes its waiting mapping with it: it is on no page, so nobody could decide it,
+    and the code waited for it. What a person approved stays, for when the column comes back."""
+    if not g.store.table_exists("gaia_mappings"):
+        return 0
+    names = {c.name.lower() for c in project.model.columns}
+    n = 0
+    for r in g.store.select("gaia_mappings", {"project_id": project.project_id, "is_current": True}):
+        if str(r["target_column"]).lower() in names or r["status"] not in (
+            *items.WAITING,
+            Status.PENDING_AI.value,
+            Status.AI_FAILED.value,
+        ):
+            continue
+        items.set_status(
+            g.store,
+            "mapping",
+            r,
+            Status.SUPERSEDED,
+            actor=actor,
+            actor_type=ActorType.SERVICE if actor.startswith("gaia:") else ActorType.USER,
+            extra={"review_note": f"{r['target_column']} is no longer a column of {project.entity}."},
+            check=False,
+        )
+        n += 1
+    return n
 
 
 def baseline_versions(g: Gaia, *, actor: str) -> int:

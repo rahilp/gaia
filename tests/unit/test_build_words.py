@@ -56,7 +56,7 @@ def test_evidence_is_said_in_words_and_once() -> None:
 def test_rows_left_out_say_what_they_share() -> None:
     rows = [{"stop_type": "PU", "n": i} for i in range(5)]
     assert leftout.in_common(rows, ["stop_type"], 5) == "All of them have PU in stop_type."
-    assert leftout.in_common(rows, ["stop_type"], 900) == "The first 5 all have PU in stop_type."
+    assert leftout.in_common(rows, ["stop_type"], 900) == "The first 5 of 900 all have PU in stop_type."
     assert leftout.in_common(rows, ["n"], 5) == ""
     assert leftout.in_common([{"a": None}, {"a": ""}], ["a"], 2) == "All of them have no value in a."
 
@@ -242,6 +242,15 @@ def test_after_a_release_it_says_when_the_first_run_is_and_offers_it(monkeypatch
     assert len(said) == 1  # it has run, so there is nothing to say
     control._first_run(m, _live(runs=[{"env": "dev"}]), "p")
     assert len(said) == 2
+    ran = [{"env": "prod", "started_at": "2026-12-25T05:00:00Z"}]
+    put = [{"env": "prod", "result": "deployed", "deployed_at": "2026-12-26T04:01:00Z"}]
+    control._first_run(
+        m, _live(runs=ran, deployments=put), "p"
+    )  # new code since: its new table isn't there yet
+    assert "the next run does: " in said[2] and len(buttons) == 3
+    ran[0]["started_at"] = "2026-12-26T05:00:00Z"
+    control._first_run(m, _live(runs=ran, deployments=put), "p")
+    assert len(said) == 3
 
 
 def test_the_window_before_production_names_what_the_mapping_leaves_out(monkeypatch) -> None:
@@ -311,3 +320,36 @@ def test_a_source_says_what_really_stops_a_release(path) -> None:
 
     assert refused("rejected") == "how a source is loaded"
     assert refused("draft") is None
+
+
+def test_a_score_the_model_quotes_is_left_out() -> None:
+    from gaia.ui.evidence_words import said
+
+    line = "model: load_id counts the loads (score 0.7433), one per row."
+    assert said(line) == "load_id counts the loads, one per row."
+    assert said("It is the best match with a score of 1.0.") == "It is the best match."
+    assert said("Rank (score: 0.9) fits (score of a game).") == "Rank fits (score of a game)."
+
+
+def _aside_page() -> None:
+    from types import SimpleNamespace
+
+    from gaia.services.leftout import Seen
+    from gaia.ui import control
+
+    seen = Seen("Rows of c.s.cust set aside in c.s.cust_quarantine", 13, [{"status": "X"}], "SELECT 1")
+    got = [
+        {"table": "c.s.cust_quarantine", "of": "c.s.cust", "seen": seen, "checks": {"Status is known": 13}}
+    ]
+    control._aside(SimpleNamespace(rows_aside=lambda pid, env: got), "p", "dev", 13)
+
+
+def test_the_rows_kept_aside_open_with_their_table_and_check() -> None:
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_aside_page, default_timeout=60).run()
+    at.button[0].click().run()
+    said = " ".join(x.value for x in at.markdown)
+    assert not at.exception and not at.error
+    assert "c.s.cust_quarantine" in said and "Status is known" in said and "13 rows" in said
+    assert "Personal data is masked." in said and len(at.dataframe) == 1

@@ -1354,7 +1354,7 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     c = button_row(f"mdoc_{pid}")
     _download(
         c,
-        "Mapping document, Excel",
+        "Excel document",
         lambda: m.download_mapping_document(pid, "xlsx"),
         f"{safe}_mapping.xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1363,7 +1363,7 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     )
     _download(
         c,
-        "Mapping document, Markdown",
+        "Markdown document",
         lambda: m.download_mapping_document(pid, "md"),
         f"{safe}_mapping.md",
         "text/markdown",
@@ -2903,7 +2903,7 @@ def _decide(
     if owner_call:
         who = own.owner or own.reviewer
         st.markdown(
-            f'<div class="gaia-meta">{html.escape(str(who))} {"owns" if own.owner or "@" in str(who) else "own"} this'
+            f'<div class="gaia-meta">{html.escape(_group_name(who))} {"owns" if own.owner or "@" in str(who) else "own"} this'
             + (f" ({html.escape(str(own.domain))})" if own.owner and own.domain else "")
             + ".</div>",
             unsafe_allow_html=True,
@@ -3075,6 +3075,11 @@ def _decide(
             )
             _after_decision(m, item_type, item_id, f"Rejected: {title}.", int(row["version"]), rejected=True)
     _ask_someone(m, d2, item_type, item_id, row, own, note)
+
+
+def _group_name(who: Any) -> str:
+    """``admins`` starts the sentence with a capital; a person's address or a group's own name stays as it is."""
+    return "Admins" if str(who) == "admins" else str(who)
 
 
 def _count_words(sql: str) -> str:
@@ -3929,6 +3934,9 @@ NP_KEYS = (
     "np_audit",
     "np_list",
     "np_home",
+    "np_notes",
+    "np_named",
+    "np_suggested",
 )
 
 
@@ -4512,6 +4520,20 @@ def _approve_many(
     desk.start(m, f"approve_{key}", f"Approving the confident {kinds}…", run)
 
 
+def _approved_what(r: dict[str, Any]) -> str:
+    """What was approved, as a person would say it, for the kinds whose title is only the table's name."""
+    t = str(r["item_type"])
+    if t == "map_branch":
+        return f"what one row of {_short(r.get('driving_asset'))} means"
+    if t == "map_aggregation":
+        return f"how the rows of {r.get('target_entity')} are grouped"
+    if t == "map_filter":
+        return f"the row filter on {_short(r.get('asset_id'))}" + (
+            f", {str(r['description']).rstrip('.')}" if r.get("description") else ""
+        )
+    return str(r.get("title") or r["item_id"])
+
+
 def _forget_undo() -> None:
     """Something newer was decided: an earlier list's line about the one before would mislead (D-257)."""
     for k in [str(k) for k in st.session_state if str(k).endswith("_undo")]:
@@ -5023,7 +5045,7 @@ def _review_list(
                     help=problem or ("Gaia is approving it now." if busy else None),
                 ) and _guard(m.approve, t, iid):
                     _recheck_due(t)
-                    _remember(key, f"Approved: {r.get('title') or iid}.", [(t, str(iid), int(r["version"]))])
+                    _remember(key, f"Approved: {_approved_what(r)}.", [(t, str(iid), int(r["version"]))])
                     st.rerun()
                 with act.popover("Reject", key=f"{key}_rej_{iid}"):
                     reason = st.text_input("Why is it wrong?", key=f"{key}_why_{iid}")
@@ -5597,17 +5619,32 @@ def mapping_workbench() -> None:
         names = {p["project_id"]: p["name"] for p in projects}
         if ss.get("map_project") not in names:
             ss["map_project"] = ss["map_last"] if ss.get("map_last") in names else projects[0]["project_id"]
-        pid = head.selectbox(
-            "Project",
-            list(names),
-            format_func=lambda i: f"Project: {names[i]}",
-            key="map_project",
-            width=280,
-            label_visibility="collapsed",
-            on_change=lambda: ss.update(np_open=False),  # picking a project leaves the form for a new one
-        )
+        if ss.get("np_open") and not ss.get("wizard_mapping"):  # the form is not about any of them
+            pid = ss["map_project"]
+            head.selectbox(
+                "Project",
+                ["", *names],
+                format_func=lambda i: f"Project: {names[i]}" if i else "New project, not saved yet",
+                key="map_project_new",
+                width=280,
+                label_visibility="collapsed",
+                on_change=lambda: ss.update(
+                    np_open=False, map_last=ss["map_project_new"], map_project=ss["map_project_new"]
+                ),
+            )
+            _crumb("New project")
+        else:
+            pid = head.selectbox(
+                "Project",
+                list(names),
+                format_func=lambda i: f"Project: {names[i]}",
+                key="map_project",
+                width=280,
+                label_visibility="collapsed",
+                on_change=lambda: ss.update(np_open=False),  # picking a project leaves the form for a new one
+            )
+            _crumb(names[pid])
         ss["map_last"] = pid
-        _crumb(names[pid])
     if ss.pop("np_not_deployed", False):
         st.warning(
             "Project saved, but Gaia couldn't start proposing: the Mapping jobs aren't deployed, or the app "
@@ -7143,17 +7180,16 @@ def pipelines_screen() -> None:
     if pls:
         names = {p["pipeline_id"]: f"{control._area(p)}  ({p['name']})" for p in pls}
         if goal["_fresh"] and goal.get("pipeline") in names:
-            ss["pipe_pick"], ss["pipe_chosen"] = goal["pipeline"], True
+            ss["pipe_pick"] = goal["pipeline"]
         if (nxt := ss.pop("pipe_next", None)) in names:
-            ss["pipe_pick"], ss["pipe_chosen"] = nxt, True
-        if fresh := ss.get("pipe_pick") not in names:
-            last = ss.get("pipe_last")
-            ss["pipe_pick"] = last if last in names else pls[0]["pipeline_id"]
-            ss.pop("pipe_chosen", None)
-        # a step opens on a pipeline with something to do there, unless this person picked one
-        if (fresh or ss.get("pipe_step") != step) and not ss.get("pipe_chosen"):
-            ss["pipe_pick"] = control.with_work(m, pls, step, ss["pipe_pick"])
-        ss["pipe_step"] = step
+            ss["pipe_pick"] = nxt
+        if ss.get("pipe_pick") not in names:
+            # the one this person was on, also after a reload. Only the first visit looks for one with work: another
+            # step that changes the pipeline puts "Approve code" under someone's hand for the wrong one
+            was = next(
+                (x for x in (ss.get("pipe_last"), st.query_params.get("pipeline")) if x in names), None
+            )
+            ss["pipe_pick"] = was or control.with_work(m, pls, step, str(pls[0]["pipeline_id"]))
         pid = head.selectbox(
             "Pipeline",
             list(names),
@@ -7161,8 +7197,10 @@ def pipelines_screen() -> None:
             key="pipe_pick",
             width=280,
             label_visibility="collapsed",
-            on_change=lambda: ss.update(pipe_chosen=True),
         )
+        # from the second drawing on: naming it at once would add a step the browser's Back can't get past
+        if ss.get("pipe_last") and pid and st.query_params.get("pipeline") != pid:
+            st.query_params["pipeline"] = pid
         ss["pipe_last"] = pid
     d = m.pipeline(pid) if pid else None
     _wizard(

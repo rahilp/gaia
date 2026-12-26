@@ -10,10 +10,11 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from gaia.domain.evidence import canonical_time
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
 from gaia.services.leftout import TAKES_OUT, Seen
-from gaia.services.pipelines.draft import LANDING
+from gaia.services.pipelines.draft import COMPARED, LANDING
 from gaia.services.review import approvable_together
 from gaia.ui import asks, check_words, connect, desk, job_status, leaving, need, redraw
 from gaia.ui import screens as ui
@@ -821,6 +822,7 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
                 else "A check or a mask was changed, so this code is out of date. Gaia is writing it again, and you "
                 "approve the new version here. If nothing changes in a few minutes, choose Draft pipelines now in step 1.",
             )
+            job_status.watch(m, {"gaia-pipe-draft": None})  # the page moves on when the new version is there
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_pcode"):
         # the names stay as they are: a tab whose name changes sends the person back to the first one
@@ -832,17 +834,26 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
             why = [str(x) for x in loads((art or {}).get("change_reasons_json"), [])]
             if art and (says := loads_what(d)):
                 text(f"<b>{e(says)}</b>")
-            text(
-                e("; ".join(x[:1].upper() + x[1:] for x in why) + ".")
-                if why
-                else "No code yet. Draft pipelines first."
-                if not art
-                else "The same tables, with new code."
+            if not why:
+                text("The same tables, with new code." if art else "No code yet. Draft pipelines first.")
+            against = next(
+                (x for x in loads((art or {}).get("evidence_json"), []) if str(x).startswith(COMPARED)), None
             )
+            if against:
+                meta(f"{e(str(against))}.")
+            named = {str(t["dataset"]) for t in d["datasets"]}
+            for x in why:
+                table_, _, what = x.partition(": ")
+                text(
+                    f"<b>{e(table_)}</b>: {e(what)}."
+                    if table_ in named and what
+                    else f"{e(x[:1].upper() + x[1:])}."
+                )
             if code["withheld"]:
                 st.info(code["withheld"], icon=":material/visibility_off:")
             if art:
-                ui._diff_view(code["diff"])
+                with st.expander("See the code that changed", key="pchanged_code"):
+                    ui._diff_view(code["diff"])
         with code_tab, st.container(key="pad_pcode"):
             if art:
                 ui._files_view(m, pid, code["files"], key=pid)
@@ -925,7 +936,7 @@ def _checks(m: AppModel, d: dict[str, Any]) -> None:
                 elif res is not None:
                     _none_fail(m)
                     refresh()
-    for r in rows:
+    for r in [*todo, *(x for x in rows if x not in todo)]:  # the ones to decide come first
         xid = str(r["expectation_id"])
         with st.container(key=f"prow_exp_{xid}"):
             a, b, c = st.columns([1.2, 1.1, 1.05], gap="small", vertical_alignment="center")
@@ -1266,7 +1277,7 @@ def pipes_test(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None:
         for p in pls:
             _test_row(m, p, every[str(p["pipeline_id"])], str(p["pipeline_id"]) == pid, said)
     with right, st.container(key="panel_side"):
-        _last_test(every[pid])
+        _last_test(m, every[pid])
     if says := _dev_note(m, pls):
         strip("devnote", e(says), "notestrip")
     if not m.can_run_jobs():
@@ -1320,7 +1331,36 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
             meta("<b>Deploy to dev and run</b> opens once the code is approved, in the step before this one.")
 
 
-def _last_test(d: dict[str, Any]) -> None:
+def _aside(m: AppModel, pid: str, env: str, n: Any) -> None:
+    """The way to the rows a run kept aside: a count alone doesn't tell a wrong code from a wrong check."""
+    if _whole(n) and st.button("See the rows kept aside", key=f"aside_{env}_{pid}"):
+        _rows_aside(m, pid, env)
+
+
+@st.dialog("Rows kept aside", width="large")
+def _rows_aside(m: AppModel, pid: str, env: str) -> None:
+    with st.spinner("Reading the rows\u2026"):
+        try:
+            got = m.rows_aside(pid, env)
+        except Exception as err:
+            st.error(ui._err(err))
+            return
+    got = [x for x in got if x["seen"].total or x["seen"].rows is None]
+    if not got:
+        text("No rows are kept aside now.")
+        return
+    text(
+        "These rows failed a check, so they aren't in the new table. They stay in a table of their own. If they are "
+        "right, change the check. If they are wrong, correct them where they come from."
+    )
+    for x in got:
+        if x["checks"]:
+            text(f"<b>{e(ui._short(x['of']))}</b>, by the check they failed:")
+            lines([(k, f"{v:,} row{'' if v == 1 else 's'}") for k, v in x["checks"].items()])
+    leaving.rows_of([x["seen"] for x in got])
+
+
+def _last_test(m: AppModel, d: dict[str, Any]) -> None:
     rep = loads((d["artifact"] or {}).get("validation_report_json"), {})
     est = loads((d["artifact"] or {}).get("cost_estimate_json"), {})
     title(f"Last test: {_area(d['row'])}")
@@ -1345,6 +1385,7 @@ def _last_test(d: dict[str, Any]) -> None:
             ("Expected cost", f"${float(cost):,.0f} a month" if cost is not None else ""),
         ]
     )
+    _aside(m, str(d["row"].get("pipeline_id") or ""), "dev", run.get("rows_quarantined"))
     ui._issues([str(x) for x in rep.get("errors", [])])
     for x in rep.get("reconciliation", []):
         meta(e(str(x)))
@@ -1474,6 +1515,8 @@ def _mapping_leaves_out(m: AppModel, pid: str) -> list[tuple[str, list[Any]]]:
             what = f"{mono(ui._short(r['left_asset']))} joined to {mono(ui._short(r['right_asset']))}"
             if r.get("join_filter_sql"):
                 what += f", only where {mono(r['join_filter_sql'])}"
+        if r.get("fills"):  # the same filter can belong to several tables
+            what = f"For <b>{e(ui._short(r['fills']))}</b>: {what}"
         out.append((what, _out_today(m, r["item_type"], r["item_id"], r.get("version"))))
     return out
 
@@ -1506,6 +1549,8 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
                 "Expected cost",
                 f"About ${float(est):,.0f} a month"
                 if est is not None
+                else "Gaia can't tell from the run in dev"
+                if d["deployed"].get("dev")
                 else "Not known until it has run in dev",
             ),
         ]
@@ -1519,6 +1564,8 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
             said = str(r.get("description") or str(r["expectation_name"]).replace("_", " ").capitalize())
             if str(r["expectation_id"]) in fails:
                 said = f"{said.rstrip('.')}. {_fails_words(fails[str(r['expectation_id'])])}"
+            if r.get("dataset"):  # two tables can have the same check
+                said = f"{str(r['dataset']).removesuffix('_key_check')}: {said}"
             does.setdefault(str(r["action"]), []).append(said)
     for action, says in {
         "quarantine": "A row that fails one of these is set aside, so it isn't in the new table:",
@@ -1705,15 +1752,31 @@ def _running(m: AppModel, d: dict[str, Any], pid: str, kind: str = "run") -> str
 
 def _first_run(m: AppModel, d: dict[str, Any], pid: str) -> None:
     """After a release: the tables have no rows until something runs, so say when that is and offer it now."""
-    if not d["deployed"].get("prod") or any(r["env"] == "prod" for r in d["runs"]):
+    if not d["deployed"].get("prod"):
+        return
+    ran = max((str(canonical_time(r.get("started_at"))) for r in d["runs"] if r["env"] == "prod"), default="")
+    put = max(
+        (
+            str(canonical_time(r.get("deployed_at")))
+            for r in d.get("deployments") or []
+            if r["env"] == "prod" and r.get("result") == "deployed"
+        ),
+        default="",
+    )
+    if ran and ran >= put:
         return
     if now := _running(m, d, pid):
-        text(f"{e(now)}. The new tables have their rows once it is done.")
+        text(f"{e(now)}. The tables have their new rows once it is done.")
         job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
         return
     at = schedules.next_run({"cron": d["row"].get("schedule"), "timezone": d["row"].get("timezone")})
     when = f": {job_status.clock(at)}" if at else ", which starts on its schedule"
-    text(f"<b>The tables in production are empty until the first run{e(when)}.</b>")
+    text(
+        f"<b>The release loads nothing by itself: the next run does{e(when)}.</b> Until then a new table isn't there "
+        "yet, and the others keep the rows of the version before."
+        if ran
+        else f"<b>The tables in production are empty until the first run{e(when)}.</b>"
+    )
     if m.can_run_jobs() and st.button(
         "Run it now", key=f"firstrun_{pid}", type="primary", disabled=d["paused"]
     ):
@@ -1776,6 +1839,8 @@ def pipes_watch(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
     if d["runs"]:
         with st.expander(f"Runs of {_area(d['row'])} ({len(d['runs'])})"):
             _runs(d["runs"])
+        env = "prod" if d["deployed"].get("prod") else "dev"
+        _aside(m, pid, env, sum(_whole(r.get("rows_quarantined")) or 0 for r in d["runs"] if r["env"] == env))
     if d["requests"]:
         with st.expander(f"Approved actions ({len(d['requests'])})"):
             _actions(d["requests"])

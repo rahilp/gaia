@@ -8,7 +8,13 @@ from gaia.domain.assets import AssetRef, ColumnProfile, TableProfile, ValueCount
 from gaia.domain.contracts import DraftedRule
 from gaia.domain.rule_words import after_edit, pattern_words, rule_words, said
 from gaia.services.quality.baseline import Draft
-from gaia.services.quality.drafting import Keys, _same_ground, points_elsewhere, todays_extremes
+from gaia.services.quality.drafting import (
+    Keys,
+    _same_ground,
+    part_of_the_key,
+    points_elsewhere,
+    todays_extremes,
+)
 
 NAMES = {"sts": "Status", "shp_dt": "Ship Date", "ord_dt": "Order Date", "qty": "Quantity"}
 
@@ -211,3 +217,10 @@ def test_the_other_table_points_here_not_the_other_way_round():
         _rule("referential", "driver_id", ref_asset="co.ops.trips", ref_column="driver_id"), keys
     )
     assert why and "own key" in why
+
+
+def test_a_part_of_a_key_may_repeat() -> None:
+    both = Keys(["customer", "company"], {}, {})
+    assert part_of_the_key(_rule("unique", "customer"), both)
+    assert part_of_the_key(_rule("unique", "email"), both) is None
+    assert part_of_the_key(_rule("unique", "customer"), Keys(["customer"], {}, {})) is None

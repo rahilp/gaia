@@ -199,8 +199,10 @@ def key_terms(g: Gaia, project: Project, driving: str) -> list[str | Term]:
 def _dependent(g: Gaia, asset_id: str, keys: Sequence[str | Term], col: str, alias: str = "t") -> bool:
     t = f"{g.engine.table_name(AssetRef.parse(asset_id))} AS {alias}"
     k = ", ".join(_term(c, alias) for c in keys)
+    # a blank next to a value counts too: grouped by such a column, one key would still give two rows
     row = g.engine.sql(
-        f"SELECT MAX(n) AS m FROM (SELECT COUNT(DISTINCT {_q(col)}) AS n FROM {t} GROUP BY {k}) x"
+        f"SELECT MAX(n) AS m FROM (SELECT COUNT(DISTINCT {_q(col)}) + "
+        f"MAX(CASE WHEN {_q(col)} IS NULL THEN 1 ELSE 0 END) AS n FROM {t} GROUP BY {k}) x"
     )[0]
     return int(row["m"] or 0) <= 1
 
@@ -382,6 +384,7 @@ def propose_grain(
     g: Gaia, gateway: Gateway, project: Project, driving: str, owner: str, stats: Any
 ) -> dict[str, Any] | None:
     """Write the branch's grain and, when the target is coarser than the driving source, an aggregation."""
+    from gaia.services.mapping import keygap
     from gaia.services.mapping.filters import current as current_filters
 
     nested = [
@@ -414,6 +417,11 @@ def propose_grain(
     rows, distinct = key_repeats(g, driving, terms, where, project.aliases()[driving]) if terms else (0, 0)
     worked_out = any(whole_group(m.get("transform_expr")) for m in _mappings(g, project).values())
     fits = not (keys and (coarser(rows, distinct) or worked_out))
+    # customers of two companies with the same number are not one customer: the key misses a part
+    gap = None if fits or worked_out or project.branch else keygap.find(g, driving, keys, where)
+    if gap:
+        drv_keys = [*keys, *gap.missing]
+        sources = [{**s, "unique_keys": drv_keys} if s["asset_id"] == driving else s for s in sources]
     ctx = {
         "target": {
             "name": project.entity,
@@ -481,7 +489,10 @@ def propose_grain(
         "rationale": (
             f"The target is {target_grain}; {table} is {drv_stmt}. "
             + (resp.explanation if not fits else "They fit.")
-        ),
+        )
+        if not gap
+        else f"{gap.words()} Grouping by {' and '.join(keys)} would mix rows that have nothing to do with each other, so "
+        f"Gaia recommends adding {' and '.join(gap.missing)} to what identifies a row.",
         "proposed_by": f"ai:{g.llm_backend.name}:{versioned(PURPOSE)}",
         "proposed_at": items.now(),
         "assigned_role": routing.assigned_role.value,
@@ -497,7 +508,10 @@ def propose_grain(
         cur is None
         or (
             cur["status"] not in APPROVED
-            and (cur["grain"], cur["grain_keys_json"]) != (row["grain"], row["grain_keys_json"])
+            and (
+                (cur["grain"], cur["grain_keys_json"]) != (row["grain"], row["grain_keys_json"])
+                or (keygap.SAYS in str(cur["rationale"])) != (gap is not None)
+            )
         )
         or (cur["status"] in APPROVED and cur["grain_keys_json"] != row["grain_keys_json"])
     ):
@@ -511,7 +525,8 @@ def propose_grain(
                 actor_type=ActorType.AI,
                 action="propose:grain",
             )
-    if fits:
+    if fits or gap:
+        keygap.drop_grouping(g, project, "rule:grain", "Gaia took this draft back: the rows aren't grouped.")
         return None
     agg = build_aggregation(g, project, driving, terms)
     left_out = _left_out(g, project, driving, keys)

@@ -372,9 +372,12 @@ def deploy_dev(
         "first_run": {"update_id": uid, "state": state},
     }
     report["reconciliation"] = out.messages
+    values = {"validation_report_json": items.dumps(report)}
+    if not items.loads(art.get("cost_estimate_json"), {}):  # the release window says what it will cost
+        values["cost_estimate_json"] = items.dumps(cost.estimate(g, spec, cap=_cap(g, pid)))
     g.store.update(
         "gaia_pipeline_artifacts",
-        {"validation_report_json": items.dumps(report)},
+        values,
         {"artifact_id": art["artifact_id"], "is_current": True},
     )
     _collect(g, pid)

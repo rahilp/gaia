@@ -233,13 +233,22 @@ def _settled(g: Gaia, project: Project, sql: str, group_by: list[str]) -> bool:
     """Whether the value is the same in every row of a group, so grouping by it too makes no more rows."""
     from gaia.services.mapping.joins import current_joins
     from gaia.services.mapping.reads import reads
-    from gaia.services.mapping.sqlbuild import ExprError, from_clause, join_path
+    from gaia.services.mapping.sqlbuild import (
+        ExprError,
+        asset_by_alias,
+        counted_assets,
+        from_clause,
+        join_path,
+        with_counts,
+    )
 
     driving = main_source(g, project)
-    asset = {v: k for k, v in project.aliases().items()}
-    needed = {asset[r.alias] for x in [sql, *group_by] for r in reads(x) if r.alias in asset} - {driving}
+    asset = asset_by_alias(project)
+    read = {r.alias for x in [sql, *group_by] for r in reads(x) if r.alias in asset}
+    needed = {asset[a] for a in read} - {driving}
     try:
-        frm = from_clause(g, project, driving, join_path(current_joins(g, project), driving, needed))
+        path = join_path(current_joins(g, project), driving, needed)
+        frm = from_clause(g, project, driving, with_counts(path, counted_assets(project, read)))
     except (ExprError, StopIteration):
         return False
     try:

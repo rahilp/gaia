@@ -284,6 +284,10 @@ def repair_code(
 
     before = failing(report)
     todo = _broken(g, _units(g, project, plan), problems(report, plan.business_keys))
+    from gaia.services.mapping import keygap
+
+    if any("key" in x.lower() for x in before) and keygap.waiting_gap(g, project):
+        return {}  # the key misses a column: that is offered as a button, and no expression can put it right
     if not todo:  # nothing a column expression can change (say, the target table is missing a column)
         return {}
     best: tuple[set[str], dict[str, dict[str, Any]], dict[str, MappingDecisionV2], Any] | None = None

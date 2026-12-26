@@ -669,7 +669,9 @@ def save(
     if cur is not None and cur["code_hash"] == h and cur["status"] not in (Status.REJECTED.value,):
         return False
     p = g.cfg.pipelines
-    ch = change.classify(baseline(g, pid), spec)
+    against = compared_with(g, pid)
+    base = _spec_of(g, pid, against[0]) if against else None
+    ch = change.classify(base, spec)
     review = _review_fields(Role.ENGINEER)
     art_review = (
         review
@@ -719,7 +721,7 @@ def save(
     )
     aid = f"{pid}:code"
     prev = items.get_current(g.store, "pipeline_artifact", aid)
-    old_files = items.loads(prev["files_json"], {}) if prev else {}
+    old_files = items.loads(against[0]["files_json"], {}) if against and base else {}
     items.add_version(
         g.store,
         "pipeline_artifact",
@@ -733,12 +735,17 @@ def save(
             "diff_text": diff(old_files, files),
             "validation_report_json": items.dumps({}),
             "cost_estimate_json": items.dumps({}),
-            "change_class": "new" if prev is None else ch.change_class,
+            "change_class": ch.change_class,
             "change_reasons_json": items.dumps(ch.breaking + ch.reasons),
             "approvals_needed_json": items.dumps(ch.approvals()),
             "confidence": 0.8,
             "evidence_json": items.dumps(
                 [
+                    *(
+                        [f"{COMPARED} {against[0]['pipeline_version']}, {against[1]}"]
+                        if against and base
+                        else []
+                    ),
                     f"{len(files)} file{'' if len(files) == 1 else 's'} of pipeline code",
                     *ch.breaking,
                     *ch.migration,
@@ -782,16 +789,37 @@ def save(
     return True
 
 
-def baseline(g: Gaia, pid: str) -> PipelineSpec | None:
-    """What a redraft is compared with: the spec of the newest approved code (else the newest draft)."""
-    arts = [
-        a
-        for a in items.history(g.store, "pipeline_artifact", f"{pid}:code")
-        if a["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)
-    ]
-    versions = {int(r["version"]): r for r in items.history(g.store, "pipeline", pid)}
-    row = versions.get(int(max(arts, key=lambda a: int(a["version"]))["pipeline_version"])) if arts else None
-    row = row or items.get_current(g.store, "pipeline", pid)
+COMPARED = "Compared with version"
+
+
+def compared_with(g: Gaia, pid: str) -> tuple[dict[str, Any], str] | None:
+    """The code a redraft is compared with, and where it stands: what runs in production, else the newest approved
+    code. Never a draft nobody approved: what it changed would go unseen when the next draft takes its place."""
+    arts = sorted(
+        items.history(g.store, "pipeline_artifact", f"{pid}:code"),
+        key=lambda a: int(a["version"]),
+        reverse=True,
+    )
+    cur = items.get_current(g.store, "pipeline", pid)
+    prod = (items.loads(cur["deployed_json"], {}) if cur else {}).get("prod") or {}
+    for a in arts:
+        if prod.get("code_hash") and a["code_hash"] == prod["code_hash"]:
+            return a, "which runs in production"
+    for a in arts:
+        if a["status"] in (Status.APPROVED.value, Status.PUBLISHED.value):
+            return a, "the last one that was approved"
+    return None
+
+
+def _spec_of(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec | None:
+    row = next(
+        (
+            r
+            for r in items.history(g.store, "pipeline", pid)
+            if int(r["version"]) == int(art["pipeline_version"])
+        ),
+        None,
+    )
     return PipelineSpec.model_validate_json(row["spec_json"]) if row and row.get("spec_json") else None
 
 
@@ -924,7 +952,7 @@ def save_expectations(g: Gaia, spec: PipelineSpec, *, actor: str) -> None:
                     "description": e.description,
                     "confidence": 0.9,
                     "evidence_json": items.dumps([e.description] if e.description else []),
-                    "rationale": _why(e.action),
+                    "rationale": WHY[e.action],
                     **_review_fields(Role.ENGINEER),
                 },
                 actor=actor,
@@ -950,13 +978,12 @@ def save_expectations(g: Gaia, spec: PipelineSpec, *, actor: str) -> None:
             )
 
 
-def _why(action: str) -> str:
-    return {
-        "quarantine": "Error-severity rule: failing rows are kept aside with the reason; good rows keep loading.",
-        "warn": "Warning rule: rows are kept and counted.",
-        "drop": "Failing rows are dropped and counted.",
-        "fail": "The update stops if any row fails.",
-    }[action]
+WHY = {
+    "quarantine": "Rows that fail are kept aside with the reason, in a table of their own. The other rows keep loading.",
+    "warn": "Rows that fail are loaded like the others, and counted.",
+    "drop": "Rows that fail are left out and counted.",
+    "fail": "The run stops if any row fails.",
+}  # what happens to a row that fails, by the action chosen for it
 
 
 def _review_fields(role: Role) -> dict[str, Any]:

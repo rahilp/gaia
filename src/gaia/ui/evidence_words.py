@@ -41,6 +41,8 @@ def _rank(m: re.Match[str]) -> str:
 def _sample(m: re.Match[str]) -> str:
     n, empty = int(m[1].replace(",", "")), float(m[2])
     cast = " Gaia converts it to the new column's type." if m[3] else ""
+    if n == 1:  # a count over all rows gives one
+        return "Gaia tried it on your data, and it works." + cast
     if not n:
         return "Gaia tried it, but there were no rows to try it on." + cast
     if n == 1:
@@ -221,9 +223,14 @@ _WORDS: list[tuple[re.Pattern[str], Any]] = [
 ]
 
 
+SCORE = re.compile(
+    r" ?\((?:\w+ )?score:? [\d.]+\)| with a score of [\d.]*\d"
+)  # the model quotes Gaia's own ranking, which says nothing to a person
+
+
 def said(line: Any) -> str:
     """One line of evidence in words. A line that already is stays as it is."""
-    text = " ".join(str(line or "").split())
+    text = SCORE.sub("", " ".join(str(line or "").split()))
     for pattern, words in _WORDS:
         if m := pattern.fullmatch(text):
             return str(words(m))
