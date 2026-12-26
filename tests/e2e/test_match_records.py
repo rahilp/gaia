@@ -857,14 +857,22 @@ def test_a_list_left_out_for_its_ids_is_combined_too(g):
         "updated_at": items.now(),
     }  # fmt: skip
     g.store.insert(sets.THINGS, [thing])
-    assert to_combine(g, {"thing_id": "t-places"}, plan) == [SITES, WERK, LAGER]
+    row = {
+        "set_id": "s-places", "thing_id": "t-places", "asset_id": SITES, "name": "places", "description": "",
+        "plan_json": plan.model_dump_json(), "target_object": "gaia_demo.curated.places", "status": "proposed",
+        "evidence_json": json.dumps(["w_wms.lager already uses the ids of w_erp.sites (100% of them), so it needs no matching"]),
+        "confidence": 0.5, "proposed_by": "ai:fake:match_plan", "proposed_at": items.now(),
+    }  # fmt: skip
+    row = items.add_version(g.store, sets.ITEM, None, row, actor="ai:x", actor_type="ai", action="propose:ai")
+    assert to_combine(g, row, plan) == [SITES, WERK, LAGER]
 
 
-def test_a_draft_with_tables_that_no_longer_list_them_goes_away(g):
+def test_a_draft_with_tables_that_no_longer_list_them_goes_away(g, monkeypatch):
     """Trucks, and the trips they made: the last look said trips lists no trucks, so the old draft kept waiting."""
     from gaia.domain.matching import MatchField, MatchPlan, MatchRule, MatchSource, RulePart
-    from gaia.services.matching import draft
+    from gaia.services.matching import draft, fromdata
 
+    monkeypatch.setattr(fromdata.Tables, "ratio", lambda self, aid, c: 0.2 if aid == TRIPS else 1.0)
     both = (TRAILERS, TRIPS)
     plan = MatchPlan(
         sources=[MatchSource(asset=a, key=["trailer_id"]) for a in both],

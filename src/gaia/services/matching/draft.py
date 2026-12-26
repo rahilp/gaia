@@ -67,6 +67,7 @@ COLUMNS_FULL = 60
 COMPARED = 30  # columns of a table whose values are compared with the other tables'
 MAX_TABLES = 12  # in one set of rules
 LINED_UP = 0.95
+USES_IDS = " already uses the ids of"
 MAY_LIST = " may list them too."
 LINED_UP_SAYS = "These tables already use the same IDs, so there is nothing to match."
 SETTLED = 1.5  # values a thing has in a field on average; with more, the field is about what happened to it
@@ -584,7 +585,7 @@ def drop_lined_up(
         if small not in gone and big not in gone:
             gone[small] = (big, part)
     notes = [
-        f"{short(plan.sources[i].asset)} already uses the ids of {short(plan.sources[j].asset)} ({part:.0%} of them), "
+        f"{short(plan.sources[i].asset)}{USES_IDS} {short(plan.sources[j].asset)} ({part:.0%} of them), "
         "so it needs no matching"
         for i, (j, part) in gone.items()
     ]
@@ -1168,10 +1169,18 @@ def to_combine(g: Gaia, row: Row, plan: MatchPlan) -> list[str]:
     lists = [x["table"] for x in tables if is_list(t, x)]
     only_refer = {x["table"] for x in tables} - set(lists)
     # another list of the same kind of thing whose records nobody matched has no place in it
+    hist = items.history(g.store, sets.ITEM, str(row["set_id"])) if row.get("set_id") else []
+    said = "\n".join(str(n) for h in hist for n in items.loads(h.get("evidence_json"), []) or [])
     with_ids = [
-        x["table"] for x in tables
-        if x["table"] in lists and x["table"] not in used and _uses_ids_of(g, plan, x["table"], x.get("by") or [])
-    ]  # fmt: skip
+        x["table"]
+        for x in tables
+        if x["table"] in lists
+        and x["table"] not in used
+        and (
+            f"{short(x['table'])}{USES_IDS} " in said  # what Gaia wrote down when it left the table out
+            or _uses_ids_of(g, plan, x["table"], x.get("by") or [])
+        )
+    ]
     out = [*(a for a in used if a not in only_refer), *with_ids]
     return out if len(out) > 1 else used
 
