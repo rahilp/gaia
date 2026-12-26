@@ -1354,7 +1354,7 @@ def _readers(impact: dict[str, Any]) -> list[str]:
     return [str(x) for x in readers] + ([f"{more:,} more"] if more > 0 else [])
 
 
-def _other_mask(m: AppModel, row: dict[str, Any], key: str) -> None:
+def _other_mask(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str) -> None:
     """Hide the column another way without turning the suggestion down first."""
     cid, col = str(row["control_id"]), str(row["column_name"])
     p = json.loads(str(row.get("params_json") or "{}"))
@@ -1365,7 +1365,7 @@ def _other_mask(m: AppModel, row: dict[str, Any], key: str) -> None:
             "What others see",
             ways,
             index=ways.index(now) if now in ways else None,
-            format_func=lambda x: ui.STRATEGY_LABEL[x] + (" (as suggested)" if x == now else ""),
+            format_func=lambda x: ui.STRATEGY_LABEL[x] + (" (now)" if x == now else ""),
             key=f"{key}_how_{cid}",
         )
         if st.button("Change it", key=f"{key}_how_ok", disabled=not pick or pick == now) and pick:
@@ -1375,7 +1375,7 @@ def _other_mask(m: AppModel, row: dict[str, Any], key: str) -> None:
             # Gaia's own reasons stay with it: the way it is hidden is all that changed
             said = [str(row.get("rationale") or "")]
             if not ui.access_from(row):
-                said += [str(x) for x in json.loads(str(row.get("evidence_json") or "[]"))]
+                said += c["evidence"]
             why = " ".join(f"{x.rstrip('.')}." for x in said if x) or "Hidden another way"
             if ui._guard(m.propose_control, "mask", str(row["asset_id"]), values, why) is not None:
                 ui._run().clear()
@@ -1416,7 +1416,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
         return
     with st.container(horizontal=True, vertical_alignment="center"):
         if row["kind"] == "mask" and row["operation"] == "apply" and not c["unchecked"]:
-            _other_mask(m, row, key)
+            _other_mask(m, row, c, key)
         note = st.text_input(
             "Note",
             key=f"{key}_note_{cid}",

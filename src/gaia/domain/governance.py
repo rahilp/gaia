@@ -442,7 +442,7 @@ _NAMED = (
 )
 _PLAIN = ("address", "street_address", "geo", "protected_trait")  # kinds whose name says more than the kind
 _DATE_NAME = r"(?:^|_)(?:dt|date|dob)(?:_|$)"
-_CODE_NAME = r"(?:^|_)(?:cd|code|typ|type|flg|flag|ind|sts|status)$"
+_CODE_NAME = r"(?:^|_)(?:cd\d*|code|typ|type|flg|flag|ind|sts|status)$"
 
 
 def sample_value(category: str | None, data_type: str, column: str | None = None) -> str:

@@ -647,7 +647,7 @@ def test_every_step_says_the_same_about_who_sees_real_values(g, monkeypatch) -> 
     assert truth in row["summary"] and "local-team see real values" not in row["summary"]
     assert "local-team" not in row["sees"][0]["who"] and truth in row["sees"][1]["text"]
     c = m.item("gov_control", row["id"])["control"]
-    assert c["summary"] == row["summary"] and c["sees"] == row["sees"]
+    assert c["summary"] == row["summary"] and c["sees"] == row["sees"] and c["evidence"]
     assert truth in m.who_really_sees(["local-team"])  # step 1 and the form
     form = _words(_page(g, m, 2))
     assert m.who_really_sees(["local-team"]) in form

@@ -6803,6 +6803,7 @@ class AppModel:
                 blind,
             ),
             "summary": self._summary(row, blind),
+            "evidence": [str(x) for x in _loads(row.get("evidence_json"), []) or []],
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": _loads(row.get("impact_json"), {}) or {},
             "unchecked": governance.unchecked(row),
