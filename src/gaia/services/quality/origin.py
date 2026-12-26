@@ -381,6 +381,7 @@ def answered(g: Gaia, row: Row, rest: list[dict[str, Any]]) -> None:
 
 
 # For the person who can fix it ------------------------------------------------------------------------------
+# whoever copies the message may not see the rows, the owner of the data may
 SEE_THEM = "The rows are in Gaia, under Data quality, Fix what fails."
 
 
@@ -395,8 +396,6 @@ def with_rows(
     """``note`` with some failing rows as this person sees them, so the owner finds them. ``hidden``: the columns
     that are left out of those rows; ``query``: what finds every row, for the owner to run with their own access."""
     out = [note]
-    if not rows and not hidden and failing and SEE_THEM not in note:
-        out += ["", SEE_THEM]  # whoever copies this may not see the rows, the owner of the data may
     if rows:
         head = "Some of the rows:" if len(rows) < failing else "The rows:" if failing > 1 else "The row:"
         lines = [

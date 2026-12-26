@@ -2801,6 +2801,8 @@ class AppModel:
         rows = [{head(k, names): v for k, v in r.items()} for r in rows]
         if (self.review.get("dq_rule", rule_id)).get("rule_type") in WHOLE:
             return str(c["note"])
+        if not rows and not gone:
+            return f"{c['note']}\n\n{origin.SEE_THEM}"
         return origin.with_rows(
             str(c["note"]),
             rows,
