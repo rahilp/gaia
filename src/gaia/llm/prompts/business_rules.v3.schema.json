@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "DraftedBusinessRule": {
+      "properties": {
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "expression_sql": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expression Sql"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/DraftedRuleInput"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "rule_type": {
+          "enum": [
+            "derivation",
+            "classification",
+            "filter",
+            "precedence",
+            "code_map",
+            "validation"
+          ],
+          "title": "Rule Type",
+          "type": "string"
+        },
+        "source_excerpt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Excerpt"
+        },
+        "statement": {
+          "title": "Statement",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "statement",
+        "rule_type",
+        "rationale",
+        "confidence"
+      ],
+      "title": "DraftedBusinessRule",
+      "type": "object"
+    },
+    "DraftedRuleInput": {
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "term": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Term"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "DraftedRuleInput",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``business_rules``.",
+  "properties": {
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/DraftedBusinessRule"
+      },
+      "title": "Rules",
+      "type": "array"
+    }
+  },
+  "required": [
+    "rules"
+  ],
+  "title": "BusinessRulesResponse",
+  "type": "object"
+}

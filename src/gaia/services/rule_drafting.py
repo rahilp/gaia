@@ -18,7 +18,7 @@ from sqlglot import exp
 
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
-from gaia.domain.business_rules import BusinessRule, tidy_inputs
+from gaia.domain.business_rules import BusinessRule, tidy_inputs, true_elsewhere
 from gaia.domain.contracts import BusinessRulesResponse
 from gaia.domain.enums import ActorType
 from gaia.llm.gateway import AIFailed, BudgetExceeded
@@ -120,6 +120,19 @@ def _never_true(g: Gaia, rule: BusinessRule) -> tuple[str, list[str]] | None:
     return blanks_as_zero(g, row)
 
 
+OTHER_ROWS = "The rule says nothing about the other rows, so they don't break it"
+
+
+def _for_its_rows(rule: BusinessRule) -> bool:
+    """A check that is about some rows only must hold for all others. True when the draft had to be corrected."""
+    if rule.rule_type != "validation" or not rule.expression_sql:
+        return False
+    fixed = true_elsewhere(rule.statement, rule.expression_sql)
+    if fixed:
+        rule.expression_sql = fixed
+    return bool(fixed)
+
+
 def sql_for(
     g: Gaia, row: dict[str, Any], statement: str, *, run_id: str | None = None
 ) -> dict[str, Any] | None:
@@ -165,6 +178,7 @@ def sql_for(
         )
         if rule.problems():
             continue
+        _for_its_rows(rule)
         if fixed := _never_true(g, rule):
             rule.expression_sql = fixed[0]
         return {
@@ -279,6 +293,8 @@ def draft_rules(
         from gaia.services.ownership import reviewer_for
 
         asset = rule_asset(rule)
+        if _for_its_rows(rule):
+            ev.append(OTHER_ROWS)
         if fixed := _never_true(g, rule):
             rule.expression_sql, why = fixed
             ev += why

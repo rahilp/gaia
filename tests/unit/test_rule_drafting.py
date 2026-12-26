@@ -163,3 +163,53 @@ def test_a_rule_for_a_table_the_code_never_reads_says_so() -> None:
     assert "doesn't mention cust." in _not_in_code("existing_code", code, rule)
     assert not _not_in_code("existing_code", code.replace("txn_hdr", "CUST"), rule)
     assert not _not_in_code("workshop_notes", code, rule)
+
+
+@pytest.mark.parametrize(
+    ("statement", "sql", "want"),
+    [
+        (
+            "Completed trips must have a driver and a truck.",
+            "{trip_status} = 'Completed' AND {driver} IS NOT NULL AND {truck} IS NOT NULL",
+            "CASE WHEN {trip_status} = 'Completed' THEN NOT {driver} IS NULL AND NOT {truck} IS NULL ELSE TRUE END",
+        ),
+        (
+            "An invoice needs a due date when its state is open or late.",
+            "({state} IN ('open', 'late')) AND {due} > '2020-01-01'",
+            "CASE WHEN ({state} IN ('open', 'late')) THEN {due} > '2020-01-01' ELSE TRUE END",
+        ),
+        (
+            "When an order is Shipped, it has a ship date.",
+            "{status} = 'Shipped' AND {ship_date} <> ''",
+            "CASE WHEN {status} = 'Shipped' THEN {ship_date} <> '' ELSE TRUE END",
+        ),
+        (
+            "Completed trips must have a driver or a carrier.",
+            "{status} = 'Completed' AND ({driver} > 0 OR {carrier} > 0)",
+            "CASE WHEN {status} = 'Completed' THEN ({driver} > 0 OR {carrier} > 0) ELSE TRUE END",
+        ),
+        # what every row must be isn't which rows the rule is about
+        ("Every order must be in EUR and have a customer.", "{cur} = 'EUR' AND {cust} IS NOT NULL", None),
+        ("Completed trips must have a driver.", "{status} <> 'Completed' OR {driver} IS NOT NULL", None),
+        ("Completed trips must have a driver.", "{status} = 'C' AND {driver} IS NOT NULL", None),
+        ("Completed trips must", "{status} = 'Completed' AND (", None),
+    ],
+)
+def test_a_rule_about_some_rows_holds_for_all_others(statement: str, sql: str, want: str | None) -> None:
+    from gaia.domain.business_rules import true_elsewhere
+
+    assert true_elsewhere(statement, sql) == want
+
+
+def test_only_a_check_is_corrected_and_not_what_says_which_rows_count() -> None:
+    from gaia.services.rule_drafting import _for_its_rows
+
+    kw: dict[str, Any] = {
+        "name": "x",
+        "statement": "Completed trips must have a driver.",
+        "expression_sql": "{status} = 'Completed' AND {driver} IS NOT NULL",
+        "inputs": [RuleInput(name="status"), RuleInput(name="driver")],
+    }
+    assert not _for_its_rows(BusinessRule(rule_type="filter", **kw))
+    check = BusinessRule(rule_type="validation", **kw)
+    assert _for_its_rows(check) and str(check.expression_sql).endswith("ELSE TRUE END")
