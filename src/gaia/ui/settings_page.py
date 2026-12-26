@@ -2567,7 +2567,7 @@ FIELDS = {
     ("llm", "models_approved"): "AI models approved",
     ("llm", "help_chat"): "Let the help chat use AI",
     ("privacy", "phi_store_acknowledged"): "Copies of sensitive data agreed",
-    ("privacy", "data_viewer_group"): "Group that sees real values",
+    ("privacy", "data_viewer_group"): "Group that sees real values when Governance names nobody",
     ("privacy", "masking"): "Masking of personal data",
     ("privacy", "honor_platform_pii_tags"): "Tags that mean personal",
     ("privacy", "send_samples"): "Send a few sample values",
