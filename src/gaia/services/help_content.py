@@ -159,7 +159,8 @@ PAGES: dict[str, Page] = {
         do=(
             "Read the box at the top. It says what Gaia asks and why it matters.",
             "Compare the draft with the evidence below it.",
-            "Then approve it, choose **Edit and approve** to correct it first, or reject it and say why.",
+            "Then approve it, or reject it and say why. To correct it first, change the words and press **Save and "
+            "approve**. For code and rules, use **Edit and approve**.",
         ),
         words=("Draft", "Approve", "95% confident"),
         asked=(
@@ -175,6 +176,7 @@ PAGES: dict[str, Page] = {
             (
                 "It says I can't approve it. Why?",
                 "Some decisions belong to the table's business owner, to security, or to a second person. The page says who. "
+                "An admin can make all of them, unless your company asks for two people. "
                 "Press **Ask someone else** to pass it on, if your role lets you.",
             ),
         ),
@@ -307,12 +309,13 @@ PAGES: dict[str, Page] = {
             ),
             (
                 "What does personal data mean here?",
-                "Anything about a person: a name, an address, a birth date, or a number that stands for them. Choose "
-                "**Personal** and its values stay hidden.",
+                "Anything about a person: a name, an address, a birth date, or a number that stands for them. When "
+                "Gaia isn't sure, it asks you. Say that a column is personal, and its values stay hidden.",
             ),
             (
                 "I have a list of what the columns mean. Can I use it?",
-                "Yes. Open **I have a list of what they mean** under the questions and paste it, one column on each line. "
+                "Yes. When Gaia asks about several columns together, open **I have a list of what they mean** under them "
+                "and paste it, one column on each line. "
                 "A comment on the column in Databricks works too: Gaia reads it the next time.",
             ),
             (
@@ -564,8 +567,8 @@ PAGES: dict[str, Page] = {
             ),
             (
                 "Why can't I release it?",
-                "Something is still waiting: a check, the schedule, a test in dev or a second person's approval. The "
-                "**Release** step lists what.",
+                "Something is still waiting: a check, the schedule, a test in dev or an approval. The **Release** "
+                "step lists what, and whether it takes a second person.",
             ),
             (
                 "Someone changed the code in Databricks. What happens?",
@@ -618,7 +621,7 @@ PAGES: dict[str, Page] = {
             (
                 "Why does my change wait for someone else?",
                 "A new formula changes a number that others rely on, so a second person checks it. Until then the old "
-                "formula stays in use.",
+                "formula stays in use. An admin can do both, unless your company asks for two people.",
             ),
             (
                 "Where can I use an official KPI?",
@@ -746,15 +749,16 @@ PAGES: dict[str, Page] = {
             "tables": Step(
                 "Tables",
                 (
-                    "Tick the tables or schemas Gaia should read. It never changes the data in them.",
+                    "Tick the tables or schemas Gaia should read. Reading them changes nothing.",
                     "Gaia shows what comes in and what drops out before you save.",
+                    "If Gaia can't read them yet, this page has a script for your Databricks admin.",
                 ),
             ),
             "modules": Step(
                 "Modules",
                 (
                     "Turn on only what you want help with. You can add the rest later.",
-                    "Some need a place to write to first. Gaia asks for it when you turn them on.",
+                    "Some need a place to write to first. Gaia suggests one when you turn them on.",
                 ),
             ),
             "schedules": Step(
@@ -785,6 +789,7 @@ PAGES: dict[str, Page] = {
                 (
                     "Make an area for each part of the business, with its tables.",
                     "Name who answers for it, and who decides in Gaia day to day. Gaia sends its questions there.",
+                    "A schema's name is enough to say which tables, such as crm.",
                 ),
             ),
             "ai": Step(
@@ -799,7 +804,7 @@ PAGES: dict[str, Page] = {
                 "Privacy",
                 (
                     "Choose whether the AI gets a few sample values. Personal data is hidden first.",
-                    "Personal data is always masked in Gaia. An admin can turn that off for a few hours, with a reason.",
+                    "Personal data is masked in Gaia, unless an admin turns that off for a few hours and says why.",
                 ),
             ),
             "review": Step(
@@ -882,8 +887,61 @@ GENERAL: Pairs = (
     ),
     (
         "What does the AI get to see?",
-        "Names of tables and columns, counts, and a few sample values if an admin allows it. Personal data is hidden "
-        "first. Gaia only uses the models an admin approved in Databricks.",
+        "Names and descriptions of tables and columns, counts, past queries, what people write in Gaia, and a few sample "
+        "values unless an admin turns that off. What Gaia takes for personal data is masked first, unless an admin has "
+        "turned masking off for a while. Gaia only uses the models an admin approved.",
+    ),
+    (
+        "Is my data sent outside our company?",
+        "Gaia runs inside your company's Databricks and keeps its work there. To write drafts, it sends the AI models "
+        "names, descriptions, past queries and a few sample values. What it takes for personal data is masked first, "
+        "unless an admin has turned masking off for a while. Which models those are is in **Settings**, under **Models "
+        "and budget**. Where they run depends on how your company set them up, so ask your Databricks admin. If an admin "
+        "adds a webhook, email addresses or a Git repository, Gaia sends messages or code there too.",
+    ),
+    (
+        "What does Gaia cost?",
+        "Gaia runs on your company's Databricks, so its jobs, its queries, the app and the AI models count toward your "
+        "Databricks bill. How much that is depends on your tables and your contract, and this chat doesn't know it. An "
+        "admin limits the AI in **Settings**, under **Models and budget**. For what Gaia itself costs, ask whoever "
+        "brought it in.",
+    ),
+    (
+        "How long does Gaia take?",
+        "The first time it reads your tables, about a minute for each table. You can leave the page: the work goes on, and "
+        "what needs you is on **Home** when it's done.",
+    ),
+    (
+        "How do I add a person to Gaia?",
+        "An admin opens **Settings**, then **Users and roles**, presses **Add someone**, picks them and chooses a role. "
+        "**Viewer** is enough to look around. If Gaia doesn't open for them at all, a Databricks admin has to let them "
+        "use the app first.",
+    ),
+    (
+        "How do I sign out?",
+        "Gaia has no sign-out of its own, because you come in with your Databricks account. Close the page when you are "
+        "done. On a shared computer, sign out of Databricks and close the browser too.",
+    ),
+    (
+        "Does Gaia work on a phone?",
+        "Yes, in the phone's browser, at the same address. The menu opens with the arrows at the top left. A computer is "
+        "easier for wide tables and code.",
+    ),
+    (
+        "I approved something by mistake. How do I undo it?",
+        "Press **Undo** in the line that appears after your decision. It works for an hour. After that, open the item "
+        "and choose **Change it** or **Retire it**. Code, KPIs, pipelines and access changes can only be changed or "
+        "retired from their own page.",
+    ),
+    (
+        "What happens after I approve something?",
+        "It depends on what it is. Approved descriptions and KPIs go to Databricks within minutes. Approved quality rules are "
+        "checked from then on. The page says what else happens before you approve, next to the button.",
+    ),
+    (
+        "How do I answer Gaia's questions?",
+        "Open **To review**. Press **Answer** under a question and say what the column holds. If you don't know, press "
+        "**Ask someone else**, or leave it open.",
     ),
     (
         "What can I do with my role?",

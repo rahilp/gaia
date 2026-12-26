@@ -49,7 +49,7 @@ class Draft:
         self.offered: dict[tuple[str, str], Any] = {}  # filled in by Gaia: leaving it unsaved loses nothing
 
     def put(self, section: str, **values: Any) -> None:
-        given = {k: v for (s, k), v in self.first.items() if s == section}
+        given = {k: v for (s, k), v in self.first.items() if s == section and v}
         self.values.setdefault(section, {}).update({**values, **given})
 
     def changes(self) -> dict[str, dict[str, Any]]:
@@ -114,10 +114,12 @@ def save_bar(
     prefixes: tuple[str, ...] = (),
     *,
     also: bool = False,
+    must: str = "",
     must_note: bool = False,
     then: Callable[[str], bool] | None = None,
 ) -> None:
-    """The page's one Save. ``also``: something besides settings changed, which ``then(note)`` carries out."""
+    """The page's one Save. ``also``: something besides settings changed, which ``then(note)`` carries out.
+    ``must``: what has to be filled in before anything is saved."""
     ss = st.session_state
     changes = d.changes()
     dirty = bool(changes or d.secrets or also)
@@ -143,8 +145,9 @@ def save_bar(
         st.toast("Nothing has changed.")
     elif go and wrong:
         st.toast("Nothing was saved yet. A number is out of range.")
-    elif go and need and not note:
-        ss[f"errs_{slug}"] = ["Say why you're making this change. It goes in the audit log."]
+    elif go and (must or (need and not note)):
+        why = "Say why you're making this change. It goes in the audit log." if need and not note else ""
+        ss[f"errs_{slug}"] = [f"{must} {why}".strip()]
         st.rerun()
     elif go:
         ss.pop(f"errs_{slug}", None)
@@ -884,7 +887,13 @@ def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     journey.not_here(m)
     if go and preview is None:
         wrong = ui._scope_changed(d.cfg, inc, exc)
-        st.toast("Nothing was saved. Correct the patterns first." if wrong else "Nothing has changed.")
+        st.toast(
+            "Nothing was saved. Correct the patterns first."
+            if wrong
+            else "Nothing has changed."
+            if inc
+            else "Tick a table or a schema first."
+        )
     elif go and preview is not None:
         ui._commit_scope(m, inc, exc, preview, note)
 
@@ -936,6 +945,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 line += f" · version {rows[mod].get('version')}"
                 if mod == "quality" and not d.cfg.quality.corrected_schema:
                     line += " · Say below where corrected copies go, and Gaia can fix bad values too"
+            elif mod not in on and run.get("state") == "started" and run.get("action") == "install":
+                line += f" · Asked to turn it on {ui._near(run['at'])}. Its job hasn't finished"
             elif run.get("state") in NOT_ON:
                 line += " · " + NOT_ON[run["state"]].format(MODULES[run["after"]][0])
 
@@ -953,6 +964,11 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 ok, purge, confirm, why = _turn_off(m, mod, label)
                 ready = ready and ok
                 todo.append((mod, "uninstall", purge, confirm, why))
+    if d.first:
+        meta(
+            "If one of these schemas isn't there yet, a Databricks admin makes it with the script in Settings, under "
+            "<b>Grants</b>."
+        )
     st.markdown('<div class="gaia-section">Settings for each module</div>', unsafe_allow_html=True)
     # open while Gaia waits for it: corrections can't be approved before corrected tables have a place
     with st.expander("Data quality", expanded="quality" in on and not d.cfg.quality.corrected_schema):
@@ -979,6 +995,8 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         order = sorted(todo, key=lambda t: first.get(t[0], 2) * (1 if t[1] == "install" else -1))
         fine, done = True, []
         for mod, action, purge, confirm, why in order:
+            if not fine and action == "install" and module_setup.NEEDS.get(mod) in {t[0] for t in todo}:
+                continue  # the module it builds on wasn't turned on, and that is the message
             said = partial(_module_said, mod, action)
             out = ui._guard(m.module_action, mod, action, purge, confirm, why or note, _said=said)
             if out is None:
@@ -995,6 +1013,7 @@ def _modules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         "modules",
         ("first_", "ql_", "qw_", "mp_", "map_", "mw_", "sem_", "pb_", "tb_", "pl_", "gs_"),
         also=bool(todo),
+        must=_no_place([t[0] for t in todo if t[1] == "install"], d),
         then=carry_out,
     )
 
@@ -1015,13 +1034,34 @@ def _where_first(d: Draft, mod: str) -> None:
     conf = getattr(d.cfg, mod)
     if getattr(conf, field) or (mod == "governance" and conf.protect_with == "policy_tags"):
         return
-    catalogs = sorted({a.split(".")[0] for a in d.m.assets()})
-    like = f"{catalogs[0]}.{name}" if catalogs else f"catalog.{name}"
+    like = _place_for(d, name)
     with st.container(key=f"g-inset-first-{mod}"):
-        got = ui._pick(label, "schemas", "", f"first_{mod}", blank="Pick a schema or type a new name")
-        meta(f"{e(MODULES[mod][0])} needs this first. For example {mono(like)}.")
-    if got:
-        d.first[mod, field] = got
+        got = ui._pick(label, "schemas", like, f"first_{mod}", blank="Pick a schema or type a new name")
+        if got == like:
+            meta("Gaia suggests this one. It is apart from the tables Gaia reads.")
+    d.first[mod, field] = got
+
+
+def _place_for(d: Draft, name: str) -> str:
+    """The schema Gaia suggests to write to: in the catalog most of the chosen tables are in, and never one it reads."""
+    chosen = [*d.m.assets(), *d.cfg.scope.include]
+    catalogs = Counter(c for x in chosen if (c := x.split(".")[0]) and "*" not in c)
+    catalog = catalogs.most_common(1)[0][0] if catalogs else d.cfg.state.catalog
+    read = {".".join(x.split(".")[:2]).lower() for x in chosen}
+    return next(
+        x for i in range(1, 100) if (x := f"{catalog}.{name}{'' if i == 1 else f'_{i}'}").lower() not in read
+    )
+
+
+def _no_place(mods: list[str], d: Draft) -> str:
+    """One message for every module that is being turned on without a place to write to."""
+    asked = [(m, FIRST[m][0]) for m in mods if m in FIRST and (m, FIRST[m][0]) in d.first]
+    without = [m for m, field in asked if not d.values.get(m, {}).get(field)]
+    if not without:
+        return ""
+    return (
+        f"Say where Gaia may write first: {', '.join(f'{FIRST[m][1]} ({MODULES[m][0]})' for m in without)}."
+    )
 
 
 def _module_said(mod: str, action: str, out: Any) -> str:
@@ -2093,7 +2133,14 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                         f'<div class="swname">{e(a["name"])}</div>',
                         f'<div class="swname">{e(who)}</div>{under}',
                         _chips(a["stewards"]),
-                        "<div>" + "<br>".join(mono(x) for x in a["tables"]) + "</div>",
+                        "<div>"
+                        + "<br>".join(mono(x) for x in a["tables"])
+                        + (
+                            '<div class="gaia-meta">Gaia reads no table here yet</div>'
+                            if all(x in o["empty"] for x in a["tables"])
+                            else ""
+                        )
+                        + "</div>",
                     ),
                     strict=True,
                 ):
@@ -2111,23 +2158,27 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         _area_form(m, areas, min(int(shown), n))
         if ss.pop("own_show", False):  # it opens under the list, often out of sight
             bring_into_view("panel_set_area")
-    if out := o["uncovered"]:
-        schemas = sorted({x.rsplit(".", 1)[0] for x in out})
-        short = Counter(x.split(".")[-1] for x in schemas)  # two catalogs can have a schema of the same name
-        where = ", ".join(
-            mono(x if short[x.split(".")[-1]] > 1 else x.split(".")[-1]) for x in schemas[:4]
-        ) + (" and more" if len(schemas) > 4 else "")
+    if schemas := o["places"]:
+        out = o["uncovered"]
+        last = {x: x.removesuffix(".*").rsplit(".", 1)[-1] for x in schemas}  # "main.*" is all of a catalog
+        short = Counter(last.values())  # two catalogs can have a schema of the same name
+        where = ", ".join(mono(x if short[last[x]] > 1 else last[x]) for x in schemas[:4]) + (
+            " and more" if len(schemas) > 4 else ""
+        )
         one = len(out) == 1
         strip(
             "no_owner",
-            f"{len(out)} table{'' if one else 's'} in {where} {'has' if one else 'have'} no business owner, so "
+            f"Nobody is named yet for the tables you chose in {where}. Until then, questions about them go to the "
+            "catalog owner or an admin."
+            if not out
+            else f"{len(out)} table{'' if one else 's'} in {where} {'has' if one else 'have'} no business owner, so "
             f"questions about {'it' if one else 'them'} go to the catalog owner or an admin.",
         )
         there = {str(a["name"]).lower(): j for j, a in enumerate(areas)}
         with st.container(horizontal=True, key="own_starts"):
             for x in schemas[:STARTS]:
-                name = x.rsplit(".", 1)[-1].replace("_", " ").capitalize()
-                if short[x.split(".")[-1]] > 1:
+                name = last[x].replace("_", " ").capitalize()
+                if short[last[x]] > 1:
                     name += f" in {x.split('.')[0]}"
                 if (j := there.get(name.lower())) is not None:  # that area is there, without these tables
                     if st.button(
@@ -2141,8 +2192,9 @@ def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                     ss["own_show"] = True
                     ss["own_start"] = {"name": name, "tables": [f"{x}.*"], "stewards": [m.actor.name]}
                     st.rerun()
-        with st.expander("Show them" if len(out) > 1 else "Show it"):
-            st.code("\n".join(out), language=None)
+        if out:
+            with st.expander("Show them" if len(out) > 1 else "Show it"):
+                st.code("\n".join(out), language=None)
 
 
 STARTS = 6  # schemas without an owner that get their own button
@@ -2166,7 +2218,7 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
             ", ".join(a.get("tables", [])),
             key=f"{k}_tables",
             placeholder="main.finance.*",
-            help="Patterns, separated by commas.",
+            help="Separate them with commas. A schema's name is enough, such as crm.",
         )
         guess = m.catalog_owner(ui._groups(tables)) if new else ""
         if new:
@@ -2903,7 +2955,7 @@ ALL_KEYS += ("mp_", "map_", "mw_", "sem_", "pb_", "tb_", "pl_", "gs_", "sch_", "
 
 Drawer = Callable[[AppModel, dict[str, Any], Draft], None]
 PAGES: dict[str, tuple[str, str, Drawer]] = {
-    "tables": ("Tables", "The tables Gaia reads. It never changes the data in them.", _tables),
+    "tables": ("Tables", "The tables Gaia reads. Reading them changes nothing.", _tables),
     "modules": ("Modules", "Turn on what you want help with. Meanings always stays on.", _modules),
     "schedules": ("Schedules", "When Gaia's jobs run.", _schedules),
     "alerts": ("Alerts", "Where Gaia sends a message when it needs someone.", _alerts),

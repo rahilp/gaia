@@ -237,6 +237,12 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
         # its name isn't approved yet: the technical one stands there, so say where to give it one
         if draft := None if name else m.name_draft(aid):
             _name_waits(m, aid, draft)
+        elif (
+            name
+            and m.can_describe(aid)
+            and st.button("Change the name", key=f"name_change_{aid}", type="tertiary")
+        ):
+            ui._open_item("table_meaning", aid)
         ui._description_panel(m, aid)
     rows = info.get("row_count_est")
     done = sum(1 for c in cols if c.get("status") in ("approved", "published"))

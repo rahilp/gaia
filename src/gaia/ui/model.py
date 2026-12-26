@@ -361,6 +361,15 @@ def _where(pattern: str) -> str:
     return parts[0] if any(ch in parts[1] for ch in "*?[") else ".".join(parts)
 
 
+def _whole(pattern: str) -> str:
+    """A scope pattern as catalog.schema.table: `cat.*` takes in every schema and table of the catalog."""
+    return pattern if pattern == "*" else ".".join([*pattern.split("."), "*", "*"][:3])
+
+
+def _fits(table: str, pattern: str) -> bool:
+    return fnmatch.fnmatch(table.lower(), pattern.strip().lower())
+
+
 def plain_scope(patterns: Iterable[str]) -> set[str]:
     """The patterns in one spelling, to compare two lists: `cat.*.*` and `cat.*` take in the same tables."""
     picks, other = scope_picks([str(p) for p in patterns])
@@ -1313,6 +1322,7 @@ READ_ACTIONS = frozenset(
         "options",
         "owner_of",
         "ownership",
+        "area_tables",
         "pipeline",
         "pipeline_code",
         "pipeline_files",
@@ -4455,17 +4465,13 @@ class AppModel:
     def can_describe(self, asset_id: str) -> bool:
         return bool(self.roles(asset_id) & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
 
-    def _approved_key(self, asset_id: str) -> str | None:
-        """The approved key of a table, to open it from the table's own page."""
+    def _own_key(self, asset_id: str, statuses: Iterable[str] = ("approved", "published")) -> str | None:
+        """The approved key of a table, or the one that waits, to open it from the table's own page."""
         if not self.g.store.table_exists("gaia_table_keys"):
             return None
         rows = self.g.store.select("gaia_table_keys", {"asset_id": asset_id, "is_current": True})
         return next(
-            (
-                str(k["key_id"])
-                for k in rows
-                if k.get("kind") != "foreign" and k["status"] in ("approved", "published")
-            ),
+            (str(k["key_id"]) for k in rows if k.get("kind") != "foreign" and k["status"] in statuses),
             None,
         )
 
@@ -4510,7 +4516,8 @@ class AppModel:
             "overwrite": cfg.overwrite_existing,
             "can_edit": self.can_describe(asset_id),
             "keys": self._table_keys(asset_id, row),
-            "key_id": self._approved_key(asset_id),
+            "key_id": self._own_key(asset_id),
+            "key_waits": self._own_key(asset_id, WAITING),
         }
         live = row is not None and row.get("description") and row["status"] not in ("rejected", "retired")
         if live and row is not None:
@@ -7918,8 +7925,13 @@ class AppModel:
                 Step(
                     "sync",
                     "Keep in sync",
-                    c["published"] > 0 and drift == 0 and ran("gaia-core-drift"),
-                    f"{drift} changed outside Gaia" if drift else "",
+                    # open only while somebody has to choose: a check that hasn't run yet asks nothing of anyone
+                    live > 0 and drift == 0,
+                    f"{drift} changed outside Gaia"
+                    if drift
+                    else ""
+                    if ran("gaia-core-drift")
+                    else "Gaia checks this by itself",
                 ),
             ]
         if module == "quality":
@@ -8873,7 +8885,9 @@ class AppModel:
             on = [m for m in items.installed_modules(self.g.store) if m != "core"]
         except Exception:
             on = []
-        areas = len(cfg.ownership.domains)
+        coming = [m for m in MODULES if m not in on and module_setup.being_set_up(self.g, m)]
+        own = self.ownership()
+        areas, nobody = len(own["domains"]), own["places"]
         locked: list[str] = settings_svc.waiting_for_grants(self.g.store) if must else []
         return [
             {
@@ -8907,8 +8921,10 @@ class AppModel:
                 "title": "Say who knows the data",
                 "button": "Add people",
                 "later": True,
-                "done": bool(areas),
+                "done": bool(areas and cfg.scope.include and not nobody),
                 "detail": f"{_n(areas, 'area')} with someone to ask."
+                if areas and not nobody
+                else f"Nobody yet for {_few(nobody)}. Gaia asks you about those tables."
                 if areas
                 else "Gaia asks them what it can't work out. Until you add someone, it asks you.",
             },
@@ -8920,6 +8936,8 @@ class AppModel:
                 "done": bool(on),
                 "detail": "Turned on: " + ", ".join(MODULE_NAMES.get(x, x) for x in on) + "."
                 if on
+                else "Being turned on: " + ", ".join(MODULE_NAMES.get(x, x) for x in coming) + "."
+                if coming
                 else "Data quality, combining tables, KPIs, pipelines or access. Gaia describes your data without any of them.",
             },
             {
@@ -8929,6 +8947,9 @@ class AppModel:
                 "locked": locked,
                 "detail": "This starts by itself once the first three steps are done, and takes about a minute for each table."
                 if not must
+                else f"Gaia is trying to read {_few(locked)} now. If it can't, someone who manages it in Databricks runs "
+                "a script first."
+                if locked and job_state.state(self.g, "gaia-core-discover").busy
                 else f"Gaia can't read {_few(locked)} yet. Someone who manages it in Databricks runs a script first."
                 if locked
                 else "This takes about a minute for each table. Your first questions show here when it's done.",
@@ -8940,7 +8961,9 @@ class AppModel:
         that isn't done, among those this company uses."""
         by = {x["key"]: x for x in command["modules"]}
         read = int(command["assets_in_scope"] or 0)
-        areas = len(self.g.cfg.ownership.domains)
+        own = self.ownership()
+        areas, known = len(own["domains"]), own["tables"] - len(own["uncovered"])
+        asked = bool(areas and not own["uncovered"])
         columns, approved = int(command["columns"] or 0), int(command["columns_approved"] or 0)
         out: list[dict[str, Any]] = [
             {
@@ -8954,11 +8977,13 @@ class AppModel:
                 "key": "people",
                 "title": "Say who knows it",
                 "line": f"{_n(areas, 'area')} with someone to ask"
+                if asked
+                else f"{known:,} of {_n(own['tables'], 'table')} with someone to ask"
                 if areas
                 else "Nobody yet, so Gaia asks you",
                 "screen": "Settings",
                 # once people are answering without anyone being named, this no longer holds the path up
-                "state": "done" if areas else "later" if approved else "todo",
+                "state": "done" if asked else "later" if approved else "todo",
             },
         ]
         for key, title in JOURNEY:
@@ -10426,10 +10451,55 @@ class AppModel:
 
     # -- business ownership (D-074) -----------------------------------------------------------------
     def ownership(self) -> dict[str, Any]:
-        """Domains, plus the in-scope tables no domain covers yet."""
-        domains = [d.model_dump() for d in self.g.cfg.ownership.domains]
-        uncovered = [a for a in self.assets() if domain_for(self.g, a) is None]
-        return {"domains": domains, "uncovered": uncovered, "tables": len(self.assets())}
+        """Domains, plus the in-scope tables no domain covers yet. ``places``: where those are, which before the
+        first read is what was chosen. ``empty``: the patterns no table is in."""
+        doms, tables = self.g.cfg.ownership.domains, self.assets()
+        uncovered = [a for a in tables if domain_for(self.g, a) is None]
+        chosen = [] if tables else list(self.g.cfg.scope.include)
+        places = {a.rsplit(".", 1)[0] for a in uncovered}
+        places |= {
+            x.rsplit(".", 1)[0] for x in map(_whole, chosen) if x != "*" and domain_for(self.g, x) is None
+        }
+        empty = {p for d in doms for p in d.tables if tables and not any(_fits(t, p) for t in tables)}
+        return {
+            "domains": [d.model_dump() for d in doms],
+            "uncovered": uncovered,
+            "tables": len(tables),
+            "places": sorted(places),
+            "empty": empty,
+        }
+
+    def area_tables(self, patterns: Iterable[str]) -> list[str]:
+        """An area's tables as full patterns. A short name, such as ``crm``, becomes the one place it fits among what
+        Gaia reads. One that fits none or several is refused, with what there is to choose from."""
+        read = [_whole(x) for x in (self.assets() or self.g.cfg.scope.include)]
+        spots: dict[str, set[str]] = {}
+        for x in read:
+            if x.count(".") != 2:
+                continue
+            cat, sch, table = x.split(".")
+            whole: dict[str, tuple[str, ...]] = {f"{cat}.*": (cat, f"{cat}.*")}
+            if sch != "*":
+                whole[f"{cat}.{sch}.*"] = (sch, f"{sch}.*", f"{cat}.{sch}")
+            if table != "*":
+                whole[x] = (table, f"{sch}.{table}")
+            for full, names in whole.items():
+                for name in names:
+                    spots.setdefault(name.lower(), set()).add(full)
+        out: list[str] = []
+        for p in patterns:
+            if any(_fits(x, p) for x in read) or p.count(".") >= 2 or not read:
+                out.append(p)  # a full name may be for tables Gaia reads later
+                continue
+            fits = sorted(spots.get(p.lower(), ()))
+            if len(fits) != 1:
+                have = fits or sorted({f"{x.rsplit('.', 1)[0]}.*" for x in read if x.count(".") == 2})
+                raise ValueError(
+                    (f"“{p}” fits more than one place" if fits else f"Gaia reads no table called “{p}”")
+                    + f". Write the full name, such as {_few([x.removesuffix('.*') for x in have])}."
+                )
+            out.append(fits[0])
+        return list(dict.fromkeys(out))
 
     def owner_of(self, asset: str) -> Ownership:
         return owner_for(self.g, asset)
@@ -10473,6 +10543,10 @@ class AppModel:
         names = [str(d["name"]).lower() for d in clean]
         if len(names) != len(set(names)):
             raise ValueError("Each area needs its own name.")
+        before = [list(d.tables) for d in self.g.cfg.ownership.domains]
+        for d in clean:
+            if d["tables"] not in before:  # an area saved earlier doesn't stop another one now
+                d["tables"] = self.area_tables(d["tables"] or [])
         tables = {str(r["asset"]) for r in self.review.queue()}
         was = {t: owner_for(self.g, t).reviewer for t in tables}
         self.save_settings("ownership", {"domains": clean}, note)

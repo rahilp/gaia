@@ -303,6 +303,8 @@ def test_newly_described_tables_get_rules_without_a_button(core) -> None:
         [{"rule_id": "r1", "asset_id": tables[0], "version": 1, "is_current": True, "status": "proposed"}],
     )
     core.runtime.triggered.clear()
+    assert m.start_due_drafts() == []  # the first run was asked for, and hasn't said yet that it ended
+    _run_row(core, "gaia-dq-draft", "succeeded")
     assert m.start_due_drafts() == ["gaia-dq-draft"]
     assert core.runtime.triggered == [("gaia-dq-draft", {"asset": ",".join(tables[1:])})]
     assert m.start_due_drafts() == []  # each table is asked for once, rules or not
