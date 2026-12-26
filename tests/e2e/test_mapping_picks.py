@@ -253,6 +253,48 @@ def test_a_line_stays_until_a_person_answers_it_whatever_the_model_says_next(pk)
     assert not conditions.same("receipts paid in EUR", "receipts paid in USD")
 
 
+def test_a_condition_on_a_list_is_drafted_and_one_that_fails_stops_no_other(pk, monkeypatch):
+    from gaia.services.mapping import filters
+
+    say = "purpose: Count addresses that are not on the closed list. Use only BIL addresses.\n"
+    p = create_project(pk, "listed", TARGET + say, [ADDR], "eng")
+    c = {"confidence": 0.8, "reason": "x", "asset_id": ADDR}
+    both = [
+        {**c, "words": "Count addresses that are not on the closed list", "filter_sql": "STATE <> 'NY'"},
+        {**c, "words": "Use only BIL addresses", "filter_sql": "ADDR_TYPE = 'BIL'"},
+    ]
+    g = _with(pk, lambda _c: {"conditions": both})
+    add = filters.add_filter
+
+    def fails(g_, p_, aid, sql, *a, **kw):
+        if "NY" in sql:
+            raise ValueError("That filter doesn't work: read failed.")
+        return add(g_, p_, aid, sql, *a, **kw)
+
+    def drafted() -> list[str]:
+        rows = pk.store.select("gaia_map_filters", {"project_id": p.project_id, "is_current": True})
+        return [k for k in ("NY", "BIL") if any(k in r["filter_sql"] for r in rows)]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(filters, "add_filter", fails)
+        assert not propose(g, ["listed"]).errors
+    assert drafted() == ["BIL"]
+    left = AppModel(g, ADMIN).open_conditions(p.project_id)
+    assert [x["words"] for x in left] == [both[0]["words"]] and "couldn't measure" in left[0]["why"]
+    propose(g, ["listed"])
+    assert drafted() == ["NY", "BIL"] and AppModel(g, ADMIN).open_conditions(p.project_id) == []
+
+
+def test_words_that_can_keep_rows_or_choose_them_stay_open(pk):
+    say = "purpose: Count orders whose address is not in the address list.\n"
+    p = create_project(pk, "either", TARGET + say, [ADDR], "eng")
+    c = {"words": "Count orders whose address is not in the address list", "confidence": 0.8, "reason": "x"}
+    g = _with(pk, lambda _c: {"conditions": [{**c, "asset_id": ADDR, "filter_sql": "CITY IS NULL"}]})
+    for answers in (g, _with(pk, lambda _c: {"conditions": []})):  # until a person answers it
+        propose(answers, ["either"])
+        assert [x["why"] for x in AppModel(g, ADMIN).open_conditions(p.project_id)] == [conditions.EITHER]
+
+
 def test_a_condition_that_other_filters_cover_is_not_asked_again(pk):
     from gaia.services.mapping.filters import add_filter
 
@@ -467,3 +509,206 @@ def test_a_filter_for_half_a_sentence_leaves_the_other_half_open(pk):
     assert [x["words"] for x in m.open_conditions(p.project_id)] == ["with their sales since 2025"]
     m.settle_condition(p.project_id, "Use only BIL addresses", "filter")
     assert [x["words"] for x in m.open_conditions(p.project_id)] == ["with their sales since 2025"]
+
+
+def test_a_key_from_a_joined_table_is_read_where_it_is_grouped_by(pk, monkeypatch):
+    """The key came from the customers and the rows from their addresses. Grouping by a table that wasn't read stopped
+    the whole proposal, and no column was mapped."""
+    of_hdr = {"company_code": (HDR, "COMPANY_CODE"), "customer_number": (ADDR, "CUST_NO")}
+    places = {**of_hdr, "billing_city": (ADDR, "CITY"), "billing_state": (ADDR, "STATE")}
+    text = "".join(x for x in TARGET.splitlines(True) if "address_count" not in x)
+    g = _from(pk, monkeypatch, ADDR, places)
+    p = create_project(g, "key elsewhere", text, [ADDR, HDR], "eng")
+    stats = propose(g, ["key elsewhere"])
+    assert not stats.errors, stats.errors
+    maps = _maps(g, p.project_id)
+    assert maps["company_code"]["transform_expr"].startswith("cust_hdr.")
+    assert "'BIL'" in maps["billing_city"]["transform_expr"]
+    assert "several different values" in maps["billing_city"]["question_for_owner"]
+
+
+@pytest.mark.parametrize("fails", ["_of_table", "_other_kind", "_settle"])
+def test_a_failed_look_at_the_data_is_a_question_on_its_columns(pk, monkeypatch, fails):
+    from gaia.services.mapping import picks
+
+    def down(*_a, **_k):
+        raise RuntimeError("[UNRESOLVED_COLUMN] no such column 'secret value'")
+
+    monkeypatch.setattr(picks, fails, down)
+    p = create_project(pk, f"half {fails}", TARGET, [ADDR], "eng")
+    stats = propose(pk, [f"half {fails}"])
+    maps = _maps(pk, p.project_id)
+    assert set(maps) == {c.name for c in load_project(pk, f"half {fails}").model.columns}, stats.errors
+    assert "secret value" not in str(maps)
+    if fails != "_other_kind":  # that one only looks at approved rows of another kind
+        r = maps["billing_state"]
+        assert r["status"] in items.WAITING and r["transform_expr"] and r["confidence"] <= 0.4
+        assert "reading the data failed" in r["question_for_owner"]
+    assert not maps["customer_number"]["question_for_owner"]
+
+
+def test_one_part_that_fails_stops_no_other_part(pk, monkeypatch):
+    def down(*_a, **_k):
+        raise RuntimeError("the warehouse is gone")
+
+    monkeypatch.setattr("gaia.services.mapping.filters.propose_filters", down)
+    monkeypatch.setattr(conditions, "follow_up", down)
+    monkeypatch.setattr(proposing, "counted_beside", down)
+    p = create_project(pk, "parts", TARGET, [ADDR], "eng")
+    stats = propose(pk, ["parts"])
+    maps = _maps(pk, p.project_id)
+    assert len(maps) == 5 and "reading the data failed" in maps["address_count"]["question_for_owner"]
+    assert any("filters were not proposed: the warehouse is gone" in e for e in stats.errors)
+    assert any("conditions in the purpose were not checked" in e for e in stats.errors)
+    assert pk.store.select("gaia_map_aggregations", {"project_id": p.project_id, "is_current": True})
+
+
+def _ran(g, pid: str, errors: list[str]) -> None:
+    """A propose run somebody asked for in the app, as its job records it."""
+    from gaia.domain.enums import ActorType
+
+    asked = {"actor": "eng", "actor_type": ActorType.USER, "entity_type": "map_project", "entity_id": pid}
+    items.audit(g.store, **asked, action="propose_requested", after={"run_id": "77"})
+    row = {"run_id": f"run-{pid}", "job": "gaia-map-propose", "module": "mapping", "status": "succeeded"}
+    row |= {
+        "started_at": items.now(),
+        "ended_at": items.now(),
+        "stats_json": items.dumps({"errors": errors}),
+    }
+    g.store.insert("gaia_runs", [row])
+
+
+def test_a_run_that_matched_nothing_says_why(pk):
+    p = create_project(pk, "no luck", TARGET, [ADDR], "eng")
+    _ran(pk, p.project_id, ["another table: it is somewhere else", "no luck: the warehouse is gone"])
+    m = AppModel(pk, ADMIN)
+    assert m.propose_status(p.project_id)["problems"] == ["the warehouse is gone"]
+    step = next(s for s in m.steps("mapping", p.project_id) if s.key == "propose")
+    assert not step.done and step.status == "Couldn't finish"
+
+
+def test_a_key_that_is_not_one_is_said_before_it_is_saved(pk):
+    m = AppModel(pk, ADMIN)
+    # several addresses of one customer: no other column of the key makes them one row
+    p = create_project(pk, "wrong key", TARGET + MORE, [HDR, ADDR], "eng")
+    propose(pk, ["wrong key"])
+    said = m.key_shares(p.project_id, ("customer_number",))
+    assert said.startswith("1,268 rows of cust_addr share 500 values of customer_number.")
+    # the same number for customers of two companies: Gaia names the missing part
+    keys = TARGET.split("  - {name: billing_city")[0]
+    p = create_project(pk, "wrong key of customers", keys + MORE, [HDR], "eng")
+    propose(pk, ["wrong key of customers"])
+    assert m.key_shares(p.project_id, ("company_code", "customer_number")) == ""
+    said = m.key_shares(p.project_id, ("customer_number",))
+    assert "doesn't tell the rows apart" in said and "company_code identifies a row too" in said
+
+
+LINE_TARGET = """target: order_units
+description: One row for each order.
+columns:
+  - {name: order_id, type: string, required: true, business_key: true}
+  - {name: total_units, type: bigint}
+"""
+
+
+def _order_units(pk, monkeypatch, name: str):
+    """A table with one row for each order, made from its lines, whose model found nothing for the units."""
+    g = _from(pk, monkeypatch, LINES, {"order_id": (LINES, "TXN_ID"), "total_units": (LINES, "QTY")})
+    base = g.llm_backend.responders["mappings"]
+
+    def answer(ctx):
+        out = base(ctx)
+        for x in out["mappings"]:
+            if x["target_column"] == "total_units":
+                x |= {"source_refs": [], "transform_type": "unmapped", "transform_expr": None}
+        return out
+
+    g = dataclasses.replace(
+        g, llm_backend=FakeBackend(responders={**g.llm_backend.responders, "mappings": answer})
+    )
+    p = create_project(g, name, LINE_TARGET, [LINES], "eng")
+    stats = propose(g, [name])
+    assert not stats.errors, stats.errors
+    return g, p
+
+
+def test_a_quantity_mapped_by_hand_is_added_up_for_a_group(pk, monkeypatch):
+    from gaia.services.mapping.regroup import NotGrouped
+
+    g, p = _order_units(pk, monkeypatch, "units by hand")
+    m = AppModel(g, ADMIN)
+    mid = _maps(g, p.project_id)["total_units"]["mapping_id"]
+    with pytest.raises(NotGrouped) as x:
+        m.approve("mapping", mid, edits={"transform_expr": "txn_dtl.QTY"})
+    assert [c.sql for c in x.value.fix.changes] == ["SUM(txn_dtl.QTY)"]
+
+
+def test_approving_the_grouping_asks_about_a_mapping_it_has_no_place_for(pk, monkeypatch):
+    from gaia.services.mapping.regroup import NotGrouped
+
+    g, p = _order_units(pk, monkeypatch, "units before")
+    mid = _maps(g, p.project_id)["total_units"]["mapping_id"]
+    ReviewService(g.store).approve(
+        "mapping", mid, ADMIN, edits={"transform_expr": "txn_dtl.QTY", "transform_type": "derive"}
+    )
+    m = AppModel(g, ADMIN)
+    agg = g.store.select("gaia_map_aggregations", {"project_id": p.project_id, "is_current": True})[0]
+    with pytest.raises(NotGrouped) as x:
+        m.approve("map_aggregation", agg["aggregation_id"])
+    with x.value.agreed():
+        out = m.approve("map_aggregation", agg["aggregation_id"])
+    assert out["status"] == "approved" and "SUM(txn_dtl.QTY)" in out["aggregates_json"]
+
+
+def test_the_text_of_a_column_follows_its_new_source_or_goes_to_review(pk):
+    from gaia.domain.assets import AssetRef
+    from gaia.services.mapping import texts
+    from gaia.services.mapping.writer import flow_back_meanings
+
+    text = """target: customer_regions
+description: One row for each customer and company code.
+columns:
+  - {name: company_code, type: string, required: true, business_key: true}
+  - {name: customer_number, type: string, required: true, business_key: true}
+  - {name: region, type: string, description: Sales region of the customer}
+"""
+    p = create_project(pk, "texts", text, [HDR], "eng")
+    assert not propose(pk, ["texts"]).errors
+    _approve_all(pk, p.project_id)
+    m = AppModel(pk, ADMIN)
+    mid = _maps(pk, p.project_id)["region"]["mapping_id"]
+    m.change_item("mapping", mid, {"transform_expr": "cust_hdr.STATUS_CD"}, "The status is meant")
+    assert "written for its old source" in m.after_note
+    project, target = load_project(pk, "texts"), AssetRef.parse("gaia_demo.erp2.customer_regions")
+    assert texts.moved(pk, project)["region"].now is None
+
+    def comment() -> str | None:
+        plan = build_plan(pk, project)
+        assert not isinstance(plan, list), plan
+        return next(d for n, _, d in plan.columns if n == "region")
+
+    assert not comment()
+    rows = {r["column_name"]: r for r in flow_back_meanings(pk, p.project_id, target, "eng")}
+    assert rows["region"]["status"] == "proposed" and rows["region"]["reviewer"] is None
+    assert "Does it still fit?" in rows["region"]["question_for_owner"]
+    assert rows["company_code"]["status"] == "approved"
+    assert not flow_back_meanings(pk, p.project_id, target, "eng")  # asked once
+    status = pk.store.select(
+        "gaia_column_meanings", {"asset_id": HDR, "column_name": "STATUS_CD", "is_current": True}
+    )[0]
+    was = {k: status[k] for k in ("status", "description")}
+    key = {"asset_id": HDR, "column_name": "STATUS_CD", "version": status["version"]}
+    pk.store.update(
+        "gaia_column_meanings", {"status": "approved", "description": "Whether the customer is active"}, key
+    )
+    try:
+        assert comment() == "Whether the customer is active"
+        (row,) = flow_back_meanings(pk, p.project_id, target, "eng")
+        assert row["description"] == "Whether the customer is active" and row["status"] == "approved"
+        assert m.texts_to_check(p.project_id)
+        new = text.replace("Sales region of the customer", "The status of the customer")
+        create_project(pk, "texts", new, [HDR], "eng")
+        project = load_project(pk, "texts")
+        assert not texts.moved(pk, project) and comment() == "The status of the customer"
+    finally:
+        pk.store.update("gaia_column_meanings", was, key)

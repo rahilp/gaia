@@ -224,7 +224,7 @@ def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
     if _over_many_rows(sql) and not items.get_current(g.store, "map_aggregation", aggregation_id(project)):
         raise ValueError(
             f"The SQL turns many rows into one, but each row of {project.entity} comes from one source row. "
-            "Take that part out, or ask an engineer to change what one row means first."
+            "Take that part out, or change what one row means first."
         )
     out: dict[str, Any] = {
         "source_refs_json": items.dumps(_refs_after(row, sql, project)),

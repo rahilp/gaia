@@ -35,7 +35,7 @@ from gaia.services.masking import Sensitivity, column_value
 from gaia.services.platform_writes import platform_write
 from gaia.services.profiling import _lit, _q
 from gaia.services.quality import origin
-from gaia.services.quality.advice import MAX_RATE
+from gaia.services.quality.advice import too_many
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.quality.correct_sql import (
     GUARDS,
@@ -71,7 +71,7 @@ PUBLISHER = "gaia:publisher"
 MAX_VALUES = 200  # more different bad values than this and they can't be looked at one by one
 MAX_ASKED = 60
 MAX_FILL_COLUMNS = 8
-MAX_FILL_OFFERED = 40  # columns tried when a person fills blanks by hand, one count each
+MAX_FILL_OFFERED = 40  # columns counted in one read when a person fills blanks by hand
 PREVIEW = 8
 SURE_CHANCE = 10.0  # how many agreements beyond chance prove that one column decides another
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
@@ -111,7 +111,10 @@ def installed(g: Gaia) -> bool:
 
 
 def fix_hash(rule_id: str, c: Correction) -> str:
-    text = items.dumps([rule_id, c.kind, (c.column or "").lower(), c.params])
+    """What the correction does. The usual range a swap goes by comes from today's rows and moves with each load, so
+    it isn't a part of it: a person who turned the swap down turned it down for good."""
+    params = {k: v for k, v in c.params.items() if (c.kind, k) != ("swap", "near")}
+    text = items.dumps([rule_id, c.kind, (c.column or "").lower(), params])
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
@@ -553,9 +556,9 @@ def _unique(case: _Case) -> Found:
     ), why
 
 
-MANY_WRONG = (
-    MAX_RATE  # as before the rule was approved: with more rows than this it is the rule that is wrong
-)
+TYPICAL = (
+    1 / 3
+)  # of the failing rows, turned round, this many must be in the middle half: a real swap brings half there
 OPPOSITE = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
 
 
@@ -576,6 +579,7 @@ def _comparison(case: _Case) -> Found:
     if left is None or right is None or not n:
         return None, Unsure(_CANT["column_comparison"])
     share = n / max(case.res.rows_checked, 1)
+    wrong = too_many(n, case.res.rows_checked, case.g.cfg.quality.max_dryrun_fail_rate)
     good = part(case.res.rows_checked - n, case.res.rows_checked)
     holds = f"The rule holds in {good} of the rows, so it looks right and the rows look wrong."
     many = (
@@ -584,7 +588,7 @@ def _comparison(case: _Case) -> Found:
     )
     a, b = _as_number(left), _as_number(right)
     if a is None or b is None:
-        return None, Unsure(many if share >= MANY_WRONG else _CANT["column_comparison"])
+        return None, Unsure(many if wrong else _CANT["column_comparison"])
     q = lambda x: f"percentile_approx(CASE WHEN ok THEN {x} END, array(0.01, 0.99))"  # noqa: E731
     out = lambda x: f"SUM(CASE WHEN NOT ok AND ({x} < u.q{x}[0] OR {x} > u.q{x}[1]) THEN 1 ELSE 0 END)"  # noqa: E731
     rows = (
@@ -593,10 +597,12 @@ def _comparison(case: _Case) -> Found:
         "WHERE a IS NOT NULL AND b IS NOT NULL"
     )
     r = case.g.engine.sql(
-        f"WITH t AS ({rows}), u AS (SELECT {q('a')} AS qa, {q('b')} AS qb, {q('d')} AS qd FROM t) "
+        f"WITH t AS ({rows}), u AS (SELECT {q('a')} AS qa, {q('b')} AS qb, {q('d')} AS qd, "
+        "percentile_approx(CASE WHEN ok THEN d END, array(0.25, 0.75)) AS mid FROM t) "
         f"SELECT SUM(CASE WHEN NOT ok THEN 1 ELSE 0 END) AS f, {out('a')} AS a, {out('b')} AS b, "
         "SUM(CASE WHEN NOT ok AND same THEN 1 ELSE 0 END) AS same, "
         "SUM(CASE WHEN NOT ok AND -d BETWEEN u.qd[0] AND u.qd[1] THEN 1 ELSE 0 END) AS swapped, "
+        "SUM(CASE WHEN NOT ok AND -d BETWEEN u.mid[0] AND u.mid[1] THEN 1 ELSE 0 END) AS typical, "
         "MIN(u.qd[0]) AS lo, MIN(u.qd[1]) AS hi FROM t CROSS JOIN u"
     )[0]
     f, off_a, off_b = (int(r[k] or 0) for k in ("f", "a", "b"))
@@ -607,7 +613,7 @@ def _comparison(case: _Case) -> Found:
             f"{left.name} and {right.name} are equal in {_all(int(r['same']), f)}, so the rule is probably too "
             "strict: it should allow equal values."
         )
-    if share >= MANY_WRONG:
+    if wrong:
         return None, Unsure(many)
     if times := _times(case, left, right, op, f):
         return None, Unsure(f"{times} {holds}")
@@ -617,7 +623,9 @@ def _comparison(case: _Case) -> Found:
                 f"{col.name} is more likely wrong than {other.name}: it is outside its usual range in "
                 f"{_all(mine, f)}. {holds} Correct {col.name} where it is loaded."
             )
-    if op in OPPOSITE and int(r["swapped"] or 0) >= 0.8 * f:
+    # Where the difference is usually anything from an hour to two days, almost any two values look usual the other way
+    # round. Swapped ones also lie where most differences are, not only somewhere in that range.
+    if op in OPPOSITE and int(r["swapped"] or 0) >= 0.8 * f and int(r["typical"] or 0) >= max(1, TYPICAL * f):
         s = int(r["swapped"])
         seen = (
             f"The other way round, the difference between {left.name} and {right.name} is a usual one in {_all(s, f)}. "
@@ -642,6 +650,16 @@ def _comparison(case: _Case) -> Found:
         return None, Unsure(
             f"{left.name} and {right.name} are probably swapped in these rows. {seen} {cant} Correct them where they "
             "are loaded."
+        )
+    if op in OPPOSITE and (s := int(r["swapped"] or 0)) >= 0.5 * f:
+        holds += (
+            f" In {_all(s, f)} the two could be entered the wrong way round, "
+            + (
+                "and that is too few"
+                if s < 0.8 * f
+                else "but the differences that gives aren't typical enough"
+            )
+            + " to say that this is what happened, so Gaia doesn't swap them."
         )
     first, second = (right, left) if off_b > off_a else (left, right)
     return None, Unsure(
@@ -761,14 +779,14 @@ def copies_dropped(g: Gaia, row: Row) -> str:
     )
 
 
-def rows_of(g: Gaia, row: Row) -> list[dict[str, Any]]:
-    """Some of the rows a waiting correction changes, as the table's other corrections leave them. Empty for one that
+def rows_of(g: Gaia, row: Row) -> tuple[list[dict[str, Any]], int]:
+    """Some of the rows a waiting correction changes, and how many it changes, as the table's other corrections leave them. Empty for one that
     takes whole rows out."""
     from gaia.services.quality.executor import rows_changed
 
     fix = from_row(row)
     if not fix.column:
-        return []
+        return [], 0
     asset = AssetRef.parse(str(row["asset_id"]))
     schema = g.collector.describe(asset)
     good, _ = usable(schema, active(g, asset.asset_id))
@@ -892,17 +910,20 @@ def _propose(g: Gaia, row: Row, *, actor: str, actor_type: ActorType) -> bool:
     waiting = _for_rule(g, row["rule_id"], items.WAITING)
     if any(_by_person(r) for r in waiting) and not _by_person(row):
         return False
-    if same := next((r for r in waiting if r["fix_hash"] == row["fix_hash"]), None):
-        keep = ("before_failed", "after_failed", "rows_checked", "summary", "preview_json", "evidence_json")
+
+    def alike(r: Row) -> bool:  # worked out again: an earlier version made the stored hash in another way
+        return bool(fix_hash(str(r["rule_id"]), from_row(r)) == row["fix_hash"])
+
+    if same := next((r for r in waiting if alike(r)), None):
+        keep = ["before_failed", "after_failed", "rows_checked", "summary", "preview_json", "evidence_json"]
+        keep += ["params_json", "fix_hash"]  # the usual range these numbers were counted with
         g.store.update(  # today's numbers for the same draft: no decision changes
             TABLE,
             {k: row[k] for k in keep},
-            {"correction_id": same["correction_id"], "version": same["version"]},
+            {"correction_id": same["correction_id"], "version": same["version"], "status": same["status"]},
         )
         return False
-    if not _by_person(row) and any(
-        r["fix_hash"] == row["fix_hash"] for r in _for_rule(g, row["rule_id"], OFF)
-    ):
+    if not _by_person(row) and any(alike(r) for r in _for_rule(g, row["rule_id"], OFF)):
         return False
     prev = waiting[0] if waiting else None
     try:
@@ -1175,17 +1196,18 @@ def _fills(g: Gaia, schema: TableSchema, source: str, col: ColumnSchema, blank_t
     never share the value of a table's own number."""
     v = f"(CASE WHEN trim(CAST({_q(col.name)} AS STRING)) = '' THEN NULL ELSE {_q(col.name)} END)"
     v = v if blank_text else _q(col.name)
-    others = [c for c in schema.columns if c.name != col.name and is_scalar(c.data_type)][:MAX_FILL_OFFERED]
-    if not others:
-        return {}
-    # one read of the table for all columns: one read each kept a person waiting for a minute on a wide table
-    pairs = ", ".join(f"{i}, CAST({_q(c.name)} AS STRING)" for i, c in enumerate(others))
-    rows = g.engine.sql(
-        f"SELECT c, SUM(b) AS n FROM (SELECT c, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS b FROM "
-        f"(SELECT {v} AS v, stack({len(others)}, {pairs}) AS (c, k) FROM {source}) WHERE k IS NOT NULL "
-        f"GROUP BY c, k HAVING COUNT(v) >= 2 AND MIN(v) = MAX(v)) GROUP BY c"
-    )
-    out = {others[int(r["c"])].name: int(r["n"] or 0) for r in rows}
+    others = [c for c in schema.columns if c.name != col.name and is_scalar(c.data_type)]
+    out: dict[str, int] = {}
+    # one read of the table for many columns: one read each kept a person waiting for a minute on a wide table
+    for at in range(0, len(others), MAX_FILL_OFFERED):
+        some = others[at : at + MAX_FILL_OFFERED]
+        pairs = ", ".join(f"{i}, CAST({_q(c.name)} AS STRING)" for i, c in enumerate(some))
+        rows = g.engine.sql(
+            f"SELECT c, SUM(b) AS n FROM (SELECT c, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS b FROM "
+            f"(SELECT {v} AS v, stack({len(some)}, {pairs}) AS (c, k) FROM {source}) WHERE k IS NOT NULL "
+            f"GROUP BY c, k HAVING COUNT(v) >= 2 AND MIN(v) = MAX(v)) GROUP BY c"
+        )
+        out |= {some[int(r["c"])].name: int(r["n"] or 0) for r in rows}
     return dict(sorted(((k, n) for k, n in out.items() if n), key=lambda x: -x[1]))
 
 
@@ -1514,7 +1536,26 @@ def sync(g: Gaia, asset_id: str) -> bool:
             )
         elif r.get("publish_error"):
             _set_error(g, [r], "")
+    if wrote and _ids(active(g, asset_id)) != _ids(
+        rows
+    ):  # decided meanwhile, and another run may have written it
+        return sync(g, asset_id) or wrote
     return wrote
+
+
+def _ids(rows: Sequence[Row]) -> list[str]:
+    return [f"{r['correction_id']}:{r['version']}" for r in rows]
+
+
+def still_in(g: Gaia, home: Row) -> list[Row]:
+    """The corrections that a corrected copy (``home``: its row) still holds though someone took them back."""
+    now = {f"{r['correction_id']}:{r['version']}" for r in active(g, str(home["asset_id"]))}
+    gone = [x for x in items.loads(home["corrections_json"], []) if x not in now]
+    out: list[Row] = []
+    for x in gone:
+        cid, _, version = str(x).rpartition(":")
+        out += g.store.select(TABLE, {"correction_id": cid, "version": int(version)})
+    return out
 
 
 def publish_correction(g: Gaia, row: Row, stats: Any = None) -> Row:
@@ -1532,8 +1573,10 @@ def publish_correction(g: Gaia, row: Row, stats: Any = None) -> Row:
     if stats is not None:
         done = now["status"] == Status.PUBLISHED.value
         stats.published += done
-        # undone or replaced while the view was written is no failure: the sweep takes it out again (D-283)
-        stats.failed += not done and int(now["version"]) == int(row["version"])
+        # undone or replaced while the view was written is no failure: ``sync`` has taken it out again (D-283)
+        same = int(now["version"]) == int(row["version"])
+        stats.failed += not done and same
+        stats.withdrawn += not done and not same
     return now
 
 

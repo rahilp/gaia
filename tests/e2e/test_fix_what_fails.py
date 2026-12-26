@@ -147,7 +147,7 @@ def test_tables_without_new_data_are_one_problem(world, monkeypatch) -> None:  #
     assert not at.exception and m.problems() == {"open": 0, "taken": 2}
     at.button(key="late_open").click().run()
     assert m.problems() == {"open": 2, "taken": 0}
-    at.text_input(key="late_why").set_value("The job ran again").run()
+    next(x for x in at.text_input if x.label == "What fixed it").set_value("The job ran again").run()
     at.button(key="late_resolved").click().run()
     assert not at.exception and m.problems() == {"open": 0, "taken": 0}
     note = m.owner_note(rids[0])
@@ -198,3 +198,13 @@ def test_where_it_started_is_never_not_there_unless_every_column_was_looked_at(w
     assert (got["verdict"], got["column"]) == (UPSTREAM, "STATUS_CD")
     g.collector.lineage = lambda a: edges(other)  # one was never looked at
     assert trace(g, asset, schema, spec)["verdict"] != HERE  # type: ignore[arg-type]
+
+
+def test_filling_blanks_looks_at_every_column_of_a_wide_table(world) -> None:  # noqa: F811
+    wide = ", ".join(f"id * 100 + {n} AS n{n}" for n in range(correct.MAX_FILL_OFFERED + 5))
+    sql = f"SELECT id AS incident_id, {wide}, IF(id = 7, NULL, concat('D', id % 5)) AS depot, id % 5 AS truck"
+    t = world.table("t_w.incidents", f"{sql} FROM range(40)")
+    m = world.start()
+    rid = rule(m, t, "not_null", "depot", {})
+    job_run(m.g)
+    assert correct.options_for(m.g, rid)["fills"] == {"truck": 1}

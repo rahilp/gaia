@@ -6,13 +6,16 @@ needs (platform tags, the column's current meaning, the flag stored with its pro
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from gaia.domain.assets import AssetRef, ColumnProfile, ColumnSchema, TableProfile, TableSchema, ValueCount
 from gaia.domain.config import PrivacyConfig
+from gaia.domain.enums import Status
 from gaia.domain.nested import is_position, parts_of, table_and_column
 from gaia.domain.sensitivity import (
     NOT_SENSITIVE,
@@ -156,6 +159,24 @@ class Sensitivity:
             return unchecked_name(column, data_type)
         return self._unchecked[asset_id.lower()].get(column.lower())
 
+    def ahead(self, asset_ids: Iterable[str]) -> None:
+        """Describe these tables side by side, where the state store reads that way too: each one is a question to
+        the platform, and ``tags`` would ask them one after another."""
+        todo = {a.lower(): a for a in asset_ids if a.lower() not in self._schemas}
+        workers = min(int(getattr(self.g.store, "workers", 1) or 1), len(todo))
+        if workers < 2 or not self.describe or self.g.collector is None:
+            return
+
+        def one(asset_id: str) -> TableSchema | None:
+            try:
+                return self.g.collector.describe(AssetRef.parse(asset_id))
+            except Exception:
+                return None
+
+        with ThreadPoolExecutor(workers, thread_name_prefix="gaia-describe") as pool:
+            going = {k: pool.submit(contextvars.copy_context().run, one, a) for k, a in todo.items()}
+        self._schemas |= {k: f.result() for k, f in going.items()}
+
     def tags(self, asset_id: str, column: str) -> dict[str, str] | None:
         if not self.describe or self.g.collector is None:
             return None
@@ -256,16 +277,22 @@ class Sensitivity:
         own = () if v.unchecked else v.reasons
         return Verdict(bool(own) or whole.sensitive, tuple(dict.fromkeys((*whole.reasons, *own))))
 
-    def target(self, project: Any, column: str) -> Verdict:
+    def target(self, project: Any, column: str, *, ever: bool = False) -> Verdict:
         """A target column: its own name, plus every source column its current mappings read, by what they say and
-        by their SQL."""
+        by their SQL. ``ever``: also those that an earlier decided mapping or roll-up read, for rows that can be from
+        before the newest one."""
         from gaia.services.mapping.grain import rolled_up_refs
         from gaia.services.mapping.reads import shown_refs
 
         reasons = list(classify(column, privacy=self.privacy).reasons)
         mine = {"project_id": project.project_id, "is_current": True}
-        rows = self._rows("gaia_mappings", {**mine, "target_column": column})
-        if not rows:  # stores without case-insensitive matching
+        if ever:
+            rows = [
+                r for r in self._decided("gaia_mappings", project) if _same(r.get("target_column"), column)
+            ]
+        else:
+            rows = self._rows("gaia_mappings", {**mine, "target_column": column})
+        if not rows and not ever:  # stores without case-insensitive matching
             rows = [
                 r
                 for r in self._rows("gaia_mappings", mine)
@@ -275,10 +302,28 @@ class Sensitivity:
         refs = rolled_up_refs(self.g, project, column) if rolled else []
         for r in rows:
             refs += shown_refs(r, project)
+        for r in self._decided("gaia_map_aggregations", project) if ever else []:
+            for a in json.loads(r.get("aggregates_json") or "[]"):
+                if _same(a.get("target_column"), column):
+                    refs += shown_refs({"transform_expr": a.get("expr")}, project)
         for ref in dict.fromkeys(refs):
             v = self.for_ref(ref)
             reasons.extend(f"source:{x}" for x in v.reasons)
         return Verdict(bool(reasons), tuple(dict.fromkeys(reasons)))
+
+    def _decided(self, table: str, project: Any) -> list[dict[str, Any]]:
+        """The current versions of a project's items, and the earlier ones that were approved once."""
+        return [
+            r
+            for r in self._rows(table, {"project_id": project.project_id})
+            if r.get("is_current") or (r.get("reviewed_at") and r.get("status") != Status.REJECTED.value)
+        ]
+
+    def ever_filled(self, project: Any, column: str) -> bool:
+        """Whether the project says what is in this target column: one it has now, or one it once filled."""
+        return any(_same(c.name, column) for c in project.model.columns) or any(
+            _same(r.get("target_column"), column) for r in self._decided("gaia_mappings", project)
+        )
 
     def sql_predicate(self, asset_ids: Iterable[str]) -> Callable[[str], bool]:
         """Column name -> sensitive, over the given assets (names, tags, meanings, stored flags)."""
@@ -291,6 +336,10 @@ class Sensitivity:
             return any(self.verdict(a, n).sensitive for a in ids)
 
         return check
+
+
+def _same(a: Any, b: str) -> bool:
+    return str(a or "").lower() == b.lower()
 
 
 def judge_profile(

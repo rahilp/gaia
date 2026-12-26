@@ -101,6 +101,24 @@ def _count(v: Any) -> str:
     return "" if v is None else f"{round(float(v)):,}"
 
 
+def _counted(found: Mapping[str, Any] | None) -> tuple[int, int]:
+    """The rows that break a rule and the rows that were read, or 0 and 0 when the check has no count: it couldn't
+    run, or this person isn't shown it. That is never "no row breaks it"."""
+    r = found or {}
+    samples = items.loads(r.get("samples_json"), None)
+    if r.get("rows_failed") is None or (isinstance(samples, dict) and samples.get("error")):
+        return 0, 0
+    return int(r["rows_failed"]), int(r.get("rows_checked") or 0)
+
+
+def _old_numbers(text: str, inc: Mapping[str, Any], found: Mapping[str, Any], bad: int, seen: int) -> bool:
+    """Whether the words a problem was opened with give numbers that a newer check has replaced."""
+    if inc.get("run_id") and inc["run_id"] == found.get("run_id"):
+        return False
+    numbers = set(re.findall(r"\d+(?:[.,]\d+)*", text))
+    return bool(numbers) and not {f"{bad:,}", f"{seen:,}"} <= numbers
+
+
 def say(
     g: Gaia,
     inc: Mapping[str, Any],
@@ -146,12 +164,16 @@ def say(
             over,
         )
     if rule:
-        bad, seen = int((found or {}).get("rows_failed") or 0), int((found or {}).get("rows_checked") or 0)
-        title = f"{said(rule).rstrip('.')}: rows in {table} break this rule"
+        bad, seen = _counted(found)
+        title = (
+            f"{said(rule).rstrip('.')}: rows in {table} {'broke' if over and not bad else 'break'} this rule"
+        )
         if bad and seen:
             title = f"{bad:,} of {seen:,} rows in {table} break a rule: {said(rule).rstrip('.')}"
+        if summary and not (seen and _old_numbers(summary, inc, found or {}, bad, seen)):
+            title = summary
         return Said(
-            summary or title,
+            title,
             cause or "Something changed in how the rows are entered or loaded, or the rule no longer fits.",
             todo
             or f"Look at the rows below, under See rows. {ask}. If the rows are fine, open the rule and change it.",

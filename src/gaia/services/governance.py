@@ -398,6 +398,30 @@ def warnings_of(row: Row) -> list[str]:
     return [_OLD_WARNINGS.get(str(w), str(w)) for w in said]
 
 
+def before_approving(row: Row, under: Row | None, blind: Iterable[str] = ()) -> list[str]:
+    """``warnings_of`` a waiting change, after what it shows that the version on the table (``under``) hides."""
+    more = ""
+    if under is not None and row["status"] in _PENDING:
+        more = gov.shows_more(control_of(under), control_of(row), list(blind))
+    return [*([more] if more else []), *warnings_of(row)]
+
+
+def before_unmasking(g: Gaia, row: Row) -> list[str]:
+    """What Gaia knows about a column whose mask would come off, with what it recommends. The person who asks
+    gives a reason, and the one who decides needs the other side too."""
+    if row["kind"] != "mask" or row["operation"] != "remove" or row["status"] not in _PENDING:
+        return []
+    col = str(row["column_name"])
+    v = Sensitivity(g, describe=False).verdict(row["asset_id"], col)
+    if not v.sensitive or v.unchecked:
+        return ["Gaia knows nothing that makes this column personal, so it has no reason to keep the mask."]
+    kind = gov.category_of(v.reasons, name_category(col))
+    return [
+        f"This column holds {said_kind(kind)}. Gaia recommends keeping the mask, unless the reason above still "
+        "holds when everyone can read them."
+    ]
+
+
 def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
     """{readers, readers_total, days, warnings}: who queried the table lately and what may stop working."""
     out: dict[str, Any] = {"warnings": _warnings(g, c, st)}
@@ -444,7 +468,14 @@ def _warnings(g: Gaia, c: Control, st: TableState) -> list[str]:
             + (": until then an update can take the mask off." if applying else " to finish this.")
         )
     if c.kind == "mask" and applying:
-        if str(c.column_name).lower() in _join_columns(g, c.asset_id):
+        col = str(c.column_name).lower()
+        if col not in _join_columns(g, c.asset_id, sure=True) and col in _join_columns(g, c.asset_id):
+            # an identifier no key says it joins on, such as a license number
+            if c.params["strategy"] != "hash":
+                warn.append(
+                    "This column tells records apart. People who see it masked can't look one up by it."
+                )
+        elif col in _join_columns(g, c.asset_id):
             warn.append(
                 "This column joins tables. People who see it masked can only join it to columns masked the same way."
                 if c.params["strategy"] == "hash"
@@ -470,14 +501,15 @@ def _says_birth(g: Gaia, c: Control) -> bool:
     return gov.category_of(reasons, name_category(col)) == "birth_date"
 
 
-def _join_columns(g: Gaia, asset_id: str) -> set[str]:
+def _join_columns(g: Gaia, asset_id: str, sure: bool = False) -> set[str]:
+    """Columns other tables join on. ``sure``: only keys, not every column that identifies something."""
     out: set[str] = set()
     try:
         out |= {c.lower() for c in g.collector.primary_key(AssetRef.parse(asset_id))}
     except Exception as e:
         log.debug("no primary key for %s: %s", asset_id, e)
     for r in g.store.select("gaia_column_meanings", {"asset_id": asset_id, "is_current": True}):
-        if r.get("semantic_type") in ("identifier", "foreign_key"):
+        if r.get("semantic_type") in (("foreign_key",) if sure else ("identifier", "foreign_key")):
             out.add(str(r["column_name"]).lower())
     return out
 
@@ -717,13 +749,74 @@ def follow_choices(g: Gaia, actor: str, control_ids: Iterable[str] | None = None
     changes: list[tuple[Row | None, Row]] = []
     for row in rows:
         try:
-            if new := _as_chosen(g, row, str(row["control_id"]) in placed_ones, sens):
+            if new := _as_chosen(g, row, placed_ones.get(str(row["control_id"])), sens):
                 changes.append((row, new))
         except Exception as e:  # approval holds this one back, see ``behind``
             log.warning("couldn't bring %s up to date: %s", row["title"], scrub_error(e))
     kind = ActorType.SERVICE if actor == SCANNER else ActorType.USER
     saved = items.add_versions(g.store, ITEM, changes, actor=actor, actor_type=kind, action="follow_settings")
     return sum(saved)
+
+
+FOLLOWS = "Your settings changed who sees real values."
+_UNTIL, _AFTER = "real values here until then", "them after it"
+
+
+def _who_changes(old: Control, now: list[str]) -> list[str]:
+    """What the approver reads when ``now`` are to see the real values, and the mask in place names others."""
+    was = list(old.params.get("clear_groups") or [])
+    gone, new = [x for x in was if x not in now], [x for x in now if x not in was]
+    return [
+        f"Now: {gov.summary(old)}",
+        *([f"{' and '.join(gone)} still {_sees(gone)} {_UNTIL}"] if gone else []),
+        *([f"{' and '.join(new)} {_sees(new)} {_AFTER}"] if new else []),
+    ]
+
+
+def follow_in_place(g: Gaia, actor: str) -> list[Row]:
+    """Who sees real values was changed: propose it at once for every mask on a table that follows that choice. Until
+    each is approved, the table still shows real values to the people it did before. Returns the proposals."""
+    now = [check_viewer(x) for x in clear_groups(g)]
+    out: list[Row] = []
+    if not now:
+        return out
+    rows = g.store.select(TABLE, {"is_current": True, "status": Status.PUBLISHED.value, "kind": "mask"})
+    for row in rows:
+        old = control_of(row)
+        was = list(old.params.get("clear_groups") or [])
+        if not in_place(row) or old.params.get("groups_from") != "settings" or set(was) == set(now):
+            continue
+        c = old.model_copy(update={"params": {**old.params, "clear_groups": now}})
+        st: TableState | None = None
+        others: list[tuple[Control, TableState]] = []
+        try:
+            if not deferred(g):  # else the apply job reads the table and adds the statements
+                c, st, others = placed(g, c)
+                if _problem_anywhere(g, c, st, others):
+                    continue  # the next check of the tables says what is wrong
+            out.append(
+                _write(
+                    g,
+                    c,
+                    st,
+                    actor=actor,
+                    actor_type=ActorType.USER,
+                    proposed_by=SCANNER,
+                    rationale=FOLLOWS,
+                    evidence=_who_changes(old, now),
+                    confidence=0.9,
+                    action="follow_settings",
+                    previous=row,
+                    others=others,
+                )
+            )
+        except Exception as e:  # the daily check proposes it again
+            log.warning("couldn't propose the new people for %s: %s", row["title"], scrub_error(e))
+    return out
+
+
+def _sees(who: list[str]) -> str:
+    return "sees" if len(who) == 1 else "see"
 
 
 def behind(g: Gaia, row: Row) -> bool:
@@ -746,7 +839,9 @@ def _chosen_params(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> dict[str
     if g.cfg.governance.policy_schema and not live and not drifted:
         col = c.column_name if c.kind == "mask" else None
         new["function"] = _function(g, c.kind, c.asset_id, col, c.params.get("pipeline"))
-    if c.kind == "mask" and row["proposed_by"] == SCANNER and (how := _chosen_way(g, c, row, sens)):
+    # a mask on the table keeps how it hides: an admin's general choice never loosens what was approved for a column
+    draft = c.kind == "mask" and row["proposed_by"] == SCANNER and not live
+    if draft and (how := _chosen_way(g, c, row, sens)):
         new["strategy"] = how
     return new if new != c.params else None
 
@@ -763,13 +858,22 @@ def _chosen_way(g: Gaia, c: Control, row: Row, sens: Sensitivity) -> str | None:
     return gov.default_strategy(kind, dtype, g.cfg.governance.mask_styles)
 
 
-def _as_chosen(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> Row | None:
-    params = _chosen_params(g, row, live, sens)
+def _as_chosen(g: Gaia, row: Row, live: Row | None, sens: Sensitivity) -> Row | None:
+    """The waiting change with the choices of step 1, None when it has them. ``live``: the version on the table. A
+    change that only followed those choices ends when they are again what is on the table."""
+    params = _chosen_params(g, row, live is not None, sens)
     if params is None:
         return None
+    follows = live is not None and row.get("rationale") == FOLLOWS and row["status"] in items.WAITING
+    if live is not None and follows and _same_mask(params, control_of(live).params):
+        return {**live, "review_note": "Still in place. Your settings name the same people again."}
     was = control_of(row)
     c = was.model_copy(update={"params": params})
     out = {**row, "params_json": items.dumps(params), "summary": gov.summary(c), "publish_error": None}
+    if live is not None and follows:
+        said = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
+        rest = [x for x in said if not x.startswith("Now: ") and not x.endswith((_UNTIL, _AFTER))]
+        out["evidence_json"] = items.dumps([*rest, *_who_changes(control_of(live), params["clear_groups"])])
     if unchecked(row):  # the job still has to read the table, and adds the statements then
         return out
     seen = items.loads(row.get("before_json"), {}) or {}
@@ -783,6 +887,11 @@ def _as_chosen(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> Row | None:
         old = items.loads(row.get("impact_json"), {}) or {}
         out["impact_json"] = items.dumps({**old, "warnings": _warnings(g, c, st)})
     return out
+
+
+def _same_mask(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    who = "clear_groups"
+    return {**a, who: set(a.get(who) or [])} == {**b, who: set(b.get(who) or [])}
 
 
 def _state_seen(c: Control, asset_id: str, seen: dict[str, Any]) -> TableState:
@@ -1352,13 +1461,37 @@ def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> lis
                 if c.params.get("pipeline")
                 else "Someone changed this outside Gaia. Approve to put it back, reject to accept the change."
             ),
-            evidence=[f"Approved: {gov.summary(c)}", f"The table now: {items.dumps(live)}"],
+            evidence=[f"Approved: {gov.summary(c)}", f"Now: {_now_words(c, live)}"],
             confidence=1.0,
             action="drift_proposal",
             previous=row,
             others=others,
         )
     return out
+
+
+def _now_words(c: Control, live: dict[str, Any]) -> str:
+    """What someone outside Gaia left on the table, in a sentence."""
+    if c.kind == "mask":
+        if not (now := live.get("mask")):
+            return f"{c.column_name} has no mask, so everyone who can read the table sees its values."
+        name = str((now or {}).get("function") or "") if isinstance(now, dict) else ""
+        return f"{c.column_name} has another mask{f', {name}' if name else ''}."
+    if c.kind == "row_filter":
+        return (
+            "The table has another row filter."
+            if live.get("filter")
+            else "The table has no row filter, so everyone who can read it sees every row."
+        )
+    if c.kind == "owner":
+        return f"{live.get('owner') or 'Nobody'} owns the table."
+    if c.kind == "grant":
+        return (
+            f"{c.params.get('principal')} has this access."
+            if c.operation == "remove"
+            else f"{c.params.get('principal')} doesn't have this access any more."
+        )
+    return f"{c.column_name} doesn't have the tag any more."
 
 
 def _keep(g: Gaia, row: Row) -> None:

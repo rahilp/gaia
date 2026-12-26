@@ -161,6 +161,10 @@ class LocalPublisher:
         for k, v in tags.items():
             self.platform.set_tag(f"{asset.asset_id}.{column}", k, v, actor=self.principal)
 
+    def unset_column_tags(self, asset: AssetRef, column: str, tags: list[str]) -> None:
+        for k in tags:
+            self.platform.unset_tag(f"{asset.asset_id}.{column}", k, actor=self.principal)
+
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]:
         return self.platform.get_tags(f"{asset.asset_id}.{column}")
 

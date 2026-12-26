@@ -150,6 +150,7 @@ def chat(where: str) -> None:
         if asked and asked.strip():
             with st.spinner("Looking in Gaia's help…"):
                 _ask(m, asked.strip())
+        st.html('<div class="help-note">Please don\'t type personal data here.</div>')
         log = _log()
         if not log:
             st.html(

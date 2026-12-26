@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import difflib
 import fnmatch
 import functools
@@ -16,6 +17,7 @@ import inspect
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -36,6 +38,7 @@ from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import broken_key, missing_part
+from gaia.domain.mapping import AUDIT_COLUMNS
 from gaia.domain.nested import ref_of
 from gaia.domain.pipelines import area_name
 from gaia.domain.review import Actor
@@ -48,13 +51,22 @@ from gaia.domain.scrub import (
     scrub_error,
 )
 from gaia.domain.sensitivity import NOT_SENSITIVE, Verdict
-from gaia.services import access, access_log, items, job_state, leftout, module_setup, snapshot
+from gaia.services import (
+    access,
+    access_log,
+    business_rules,
+    items,
+    job_state,
+    leftout,
+    module_setup,
+    snapshot,
+)
 from gaia.services import settings as settings_svc
 from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
-from gaia.services.job_state import JobState
-from gaia.services.mapping import regroup
+from gaia.services.job_state import JobState, unfinished
+from gaia.services.mapping import regroup, texts
 from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.filters import leaves_rows
 from gaia.services.masking import (
@@ -66,7 +78,7 @@ from gaia.services.masking import (
 )
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.profiling import profile_from_rows
-from gaia.services.publish import auto_publish_hook
+from gaia.services.publish import CORRECT_JOB, auto_publish_hook
 from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService, approvable_together, formula_author
 from gaia.services.roles import everywhere
 from gaia.services.rule_inputs import Worked
@@ -152,6 +164,15 @@ ASKS = (
     "kpi_candidate",
 )
 REVIEW_STEP = {"semantics": "choose"}
+NOT_CARRIED_OUT = {
+    "promote": "{} wasn't released to production",
+    "full_refresh": "The rebuild for {} didn't work",
+    "restore": "The approved code of {} wasn't put back",
+    "keep": "The edit of {} wasn't kept",
+    "unpause": "{} wasn't started again",
+    "run": "The run of {} didn't work",
+    "connect": "Gaia couldn't create the load for {}",
+}
 FAILED_SAYS = "Jobs says why, and you can run it again there."
 # Core's jobs that look after the audit log: a page about what columns mean has nothing to do with them
 AUDIT_JOBS = ("gaia-core-audit-verify", "gaia-core-audit-archive")
@@ -361,6 +382,15 @@ def _where(pattern: str) -> str:
     return parts[0] if any(ch in parts[1] for ch in "*?[") else ".".join(parts)
 
 
+def _whole(pattern: str) -> str:
+    """A scope pattern as catalog.schema.table: `cat.*` takes in every schema and table of the catalog."""
+    return pattern if pattern == "*" else ".".join([*pattern.split("."), "*", "*"][:3])
+
+
+def _fits(table: str, pattern: str) -> bool:
+    return fnmatch.fnmatch(table.lower(), pattern.strip().lower())
+
+
 def plain_scope(patterns: Iterable[str]) -> set[str]:
     """The patterns in one spelling, to compare two lists: `cat.*.*` and `cat.*` take in the same tables."""
     picks, other = scope_picks([str(p) for p in patterns])
@@ -548,7 +578,7 @@ RUNNABLE_JOBS = [
         PUBLISH_JOB,
         "core",
         "Publish approved items",
-        "Writes approved meanings, rules and KPIs to the catalog now.",
+        "Writes approved meanings, rules and KPIs to the catalog now, and builds the new tables whose code is approved.",
     ),
     RunnableJob(
         "gaia-core-drift",
@@ -581,6 +611,12 @@ RUNNABLE_JOBS = [
         "quality",
         "Run approved rules",
         "Runs approved rules (no AI), scores tables and looks for anomalies.",
+    ),
+    RunnableJob(
+        CORRECT_JOB,
+        "quality",
+        "Update corrected tables",
+        "Puts approved corrections in the corrected tables, and takes out the ones someone took back.",
     ),
     RunnableJob(
         "gaia-map-propose",
@@ -745,6 +781,8 @@ class PublishTrigger:
 
     def _publish(self, item_type: str, rows: list[Row]) -> None:
         remask_on_approvals(self.g, item_type, rows)
+        if item_type == "dq_correction" and self._correct(rows[-1]):
+            return
         with self._lock:
             wait = self.min_interval_s - (time.monotonic() - self._last) if self._last else 0.0
             if wait > 0:
@@ -758,7 +796,20 @@ class PublishTrigger:
             self._last = time.monotonic()
         self._start_unless_waiting(item_type, rows[-1])
 
+    def _correct(self, row: Row) -> bool:
+        """A correction that is approved or taken back has a short run of its own: ``gaia-core-publish`` can be busy
+        for a quarter of an hour, and a corrected copy is read meanwhile. False when that job isn't installed yet."""
+        find = getattr(self.g.runtime, "job_id", None)
+        if callable(find) and find(CORRECT_JOB, strict=False) is None:
+            return False
+        with self._starting:
+            if not self._waiting(CORRECT_JOB):
+                self._start(CORRECT_JOB, "dq_correction", row)
+        return True
+
     def _start_unless_waiting(self, item_type: str, row: Row) -> None:
+        if item_type == "dq_correction" and self._correct(row):
+            return
         with self._starting:
             if not self._waiting():
                 self._start(PUBLISH_JOB, item_type, row)
@@ -785,7 +836,7 @@ class PublishTrigger:
         else:
             go()
 
-    def _waiting(self) -> bool:
+    def _waiting(self, job: str = PUBLISH_JOB) -> bool:
         """A publish run is already waiting to start (D-197). Sixty approvals in a few minutes used to start
         some twenty runs, each on its own compute, one after another; the one that is waiting publishes them
         all. A run that has started doesn't count: it may have read before this approval."""
@@ -793,7 +844,7 @@ class PublishTrigger:
         if not callable(check):
             return False
         try:
-            return bool(check(PUBLISH_JOB))
+            return bool(check(job))
         except Exception as e:  # can't tell: start one, as before
             log.warning("couldn't see whether a publish run is waiting: %s", scrub_error(e, 200))
             return False
@@ -840,7 +891,10 @@ def _apply_controls_here(g: Gaia) -> None:
     job_apply(g)
 
 
-VALUES_WITHHELD = f"Sample values are hidden. Only {access.WHO_SEES} can see them."
+VALUES_WITHHELD = (
+    f"Sample values are hidden. Only {access.WHO_SEES} can see them. Gaia's reasons can still name a code, such as a "
+    "status, when it isn't personal."
+)
 WHOLE_FORMULA = "(formula)"  # stands for columns Gaia can't name
 VALUES_UNLOGGED = "Couldn't record this view, so its values are hidden. An admin may need to finish setup."
 
@@ -952,6 +1006,7 @@ WRITE_ACTIONS = frozenset(
         "approve",
         "reject",
         "undo_decisions",
+        "undo_kpi_change",
         "change_item",
         "fix_grouping",
         "retire_item",
@@ -977,6 +1032,7 @@ WRITE_ACTIONS = frozenset(
         "assign_incident",
         "import_rules",
         "write_rule",
+        "try_rule_again",
         "draft_rule",
         "run_for_table",
         "run_for_tables",
@@ -986,7 +1042,10 @@ WRITE_ACTIONS = frozenset(
         "revise_join",
         "fix_join",
         "add_row_filter",
+        "add_join",
+        "add_up_first",
         "draft_row_filter",
+        "set_no_match",
         "settle_condition",
         "save_ref_values",
         "import_target_yaml",
@@ -1023,6 +1082,7 @@ WRITE_ACTIONS = frozenset(
         "remove_role",
         "set_roles",
         "propose_business_rule",
+        "answer_rule_question",
         "draft_business_rules",
         "regenerate_description",
         "write_description",
@@ -1042,6 +1102,7 @@ WRITE_ACTIONS = frozenset(
         "genie_again",
         "genie_share",
         "apply_dq_fix",
+        "apply_dq_fixes",
         "dismiss_dq_fix",
         "propose_correction",
         "use_corrected",
@@ -1058,7 +1119,12 @@ READ_ACTIONS = frozenset(
         "failing_query",
         "pipeline_narrows",
         "rows_by_code",
+        "rows_gone",
+        "tables_without_join",
+        "join_columns",
         "rows_back",
+        "tables_going",
+        "values_changing",
         "open_copies",
         "running_tables",
         "leaves_production",
@@ -1071,9 +1137,12 @@ READ_ACTIONS = frozenset(
         "columns_like",
         "decided_rules",
         "rows_left_out",
-        "history_lost",
+        "rebuild_loses",
         "after_note",
         "rule_matches",
+        "rule_rows",
+        "rule_question",
+        "rule_doubts",
         "rule_sql",
         "key_rows",
         "tables_called",
@@ -1112,6 +1181,8 @@ READ_ACTIONS = frozenset(
         "dq_fixes",
         "dq_corrections",
         "correction_effect",
+        "mapping_on_corrected",
+        "corrections_waiting",
         "corrected_tables",
         "correction_options",
         "audit_item_names",
@@ -1121,6 +1192,9 @@ READ_ACTIONS = frozenset(
         "job_notes",
         "needs_you",
         "waiting_counts",
+        "waiting_in",
+        "pipelines_ahead",
+        "modules_ahead",
         "journey",
         "corrected_readers",
         "kpis_on_corrected",
@@ -1165,6 +1239,7 @@ READ_ACTIONS = frozenset(
         "match_pairs",
         "match_pair_values",
         "match_pair_labels",
+        "match_groups",
         "may_decide_match",
         "approval_exceptions",
         "approved_names",
@@ -1190,6 +1265,7 @@ READ_ACTIONS = frozenset(
         "audit_status",
         "audit_view",
         "business_rules",
+        "rules_written_out",
         "can_approve_history_loss",
         "can_audit",
         "can_bulk",
@@ -1242,6 +1318,7 @@ READ_ACTIONS = frozenset(
         "column_names",
         "kpi_fit",
         "kpi_value",
+        "kpi_change",
         "kpis_today",
         "kpis_about",
         "kpi_unit",
@@ -1252,10 +1329,13 @@ READ_ACTIONS = frozenset(
         "kpi_copies",
         "kpi_uses",
         "kpi_like",
+        "kpi_counts",
+        "kpi_beside",
         "kpi_words",
         "rule_table_for",
         "failing_rows",
         "rule_advice",
+        "tight_ranges",
         "owner_note",
         "problem_words",
         "problems",
@@ -1270,6 +1350,7 @@ READ_ACTIONS = frozenset(
         "last_stats",
         "release_ask",
         "pipeline_of",
+        "runs_in_production",
         "outside_pipelines",
         "in_catalog",
         "to_catalog",
@@ -1278,8 +1359,11 @@ READ_ACTIONS = frozenset(
         "mapping_projects",
         "key_card",
         "mapping_columns",
+        "mapping_column_names",
         "source_choices",
         "key_gap",
+        "key_shares",
+        "texts_to_check",
         "mapping_waiting",
         "name_from_sources",
         "existing_tables",
@@ -1287,6 +1371,7 @@ READ_ACTIONS = frozenset(
         "built_by_gaia",
         "find_table",
         "about_existing",
+        "fills_table",
         "name_taken",
         "blank_required",
         "mapping_source_options",
@@ -1307,12 +1392,18 @@ READ_ACTIONS = frozenset(
         "job_signature",
         "active_jobs",
         "may_start",
+        "role_tables",
+        "still_sees",
+        "named_in_masks",
+        "can_answer",
+        "answerers",
         "waiting_by_type",
         "masking_state",
         "masking_windows",
         "options",
         "owner_of",
         "ownership",
+        "area_tables",
         "pipeline",
         "pipeline_code",
         "pipeline_files",
@@ -1329,7 +1420,6 @@ READ_ACTIONS = frozenset(
         "recent_runs",
         "name_draft",
         "reviewers",
-        "role_holders",
         "roles",
         "rule_approvals",
         "rule_tables",
@@ -1378,6 +1468,7 @@ DECISIONS = frozenset(
         "retire_item",
         "reopen_item",
         "undo_decisions",
+        "undo_kpi_change",
         "take_back",
         "certify",
         "fix_kpi",
@@ -1399,6 +1490,28 @@ DECISIONS = frozenset(
         "save_settings_all",
     }
 )
+
+
+# Work on a mapping, pipeline or system: which argument says what it is about (``services.area``)
+IN_AREA: dict[str, tuple[str, int, str]] = {
+    "request_pipeline_action": ("pipeline", 0, "pid"),
+    "ask_to_release": ("pipeline", 0, "pid"),
+    "delete_set_aside": ("pipeline", 0, "pid"),
+    "draft_system": ("system", 0, "raw"),
+    "set_project_archived": ("project", 0, "project_id"),
+    "settle_condition": ("project", 0, "project_id"),
+    "add_row_filter": ("project", 0, "project_id"),
+    "add_join": ("project", 0, "project_id"),
+    "set_no_match": ("filter", 0, "filter_id"),
+    "draft_row_filter": ("project", 0, "project_id"),
+    "use_corrected": ("project", 0, "project_id"),
+    "fix_target": ("project", 0, "project_id"),
+    "fix_grouping": ("project", 0, "project_id"),
+    "fix_join": ("join", 0, "join_id"),
+    "revise_join": ("join", 0, "join_id"),
+    "create_mapping_project": ("tables", 2, "sources"),
+    "draft_target": ("tables", 0, "sources"),
+}
 
 
 def _reading(m: AppModel, action: str, args: tuple[Any, ...]) -> contextlib.AbstractContextManager[None]:
@@ -1429,6 +1542,9 @@ def _audited_actions(cls: C) -> C:
                     raise self._deny(fn.__name__, "a role other than auditor", READ_ONLY_MESSAGE)
                 # An action checks what is stored now, not what the page read when it was drawn (D-204)
                 with _reading(self, fn.__name__, args):
+                    if about := IN_AREA.get(fn.__name__):
+                        kind, at, name = about
+                        self._area_guard(fn.__name__, kind, args[at] if len(args) > at else kwargs.get(name))
                     if audit_context.current().channel == "system":
                         with audit_context.bind(self.audit_context(audit_context.new_id())):
                             return fn(self, *args, **kwargs)
@@ -1524,8 +1640,12 @@ class AppModel:
             two_people=lambda: self.g.cfg.review.two_people,
         )
         self.review.mapping_edit = self._mapping_edit
+        self.review.mapping_retry = functools.partial(regroup.try_again, self.g)
+        self.review.filter_edit = functools.partial(leftout.counted_again, self.g)
         self.review.rule_check = self._rule_check
         self.review.formula_check = self._formula_check
+        self.review.formula_runs = self._formula_runs
+        self.review.unit_after = self._unit_after
         self._tried: tuple[str, Any] | None = (
             None  # the rule the last approval ran on the data, and its result
         )
@@ -1551,6 +1671,17 @@ class AppModel:
 
         return checked_formula(self.g, str(row["source_asset"]), sql)
 
+    def _formula_runs(self, row: Row) -> None:
+        from gaia.services import rule_counts
+
+        if self._rule_tried(row).error:  # tried a moment ago and failed: a link may have been approved since
+            rule_counts.check(self.g, row)
+
+    def _unit_after(self, row: Row, sql: str) -> Row:
+        from gaia.services.semantics.decide import unit_after
+
+        return unit_after(self.g, row, sql)
+
     def _mapping_edit(self, row: Row, sql: str) -> Row:
         from gaia.services.mapping.reads import after_edit
 
@@ -1561,16 +1692,24 @@ class AppModel:
                 "sample_null_rate": tried.get("null_rate"),
                 "sample_type_ok": tried.get("type_ok"),
             }
+        if kept := texts.keep(regroup.project_of(self.g, row), row, out):
+            out["validation_json"] = items.dumps({**(_loads(out.get("validation_json"), {}) or {}), **kept})
         return out
 
     def _fits_the_grouping(self, item_type: str, item_id: str, edits: Row | None) -> regroup.Regroup | None:
         """Raise ``NotGrouped`` when this mapping, once approved, would have no place in a table whose rows are
-        grouped. Returns the grouping to save with it when the person has just agreed to that."""
-        if item_type != "mapping":
+        grouped, or when an approved mapping has none in this grouping. Returns the grouping to save with it when the
+        person has just agreed to that."""
+        if item_type not in ("mapping", "map_aggregation") or (item_type == "map_aggregation" and edits):
             return None
         row = self.review.get(item_type, item_id)
         if not self.review.may(self.actor, row, item_type, "approve"):
             return None
+        if item_type == "map_aggregation":
+            whole = regroup.fix_for(self.g, regroup.project_of(self.g, row))
+            if whole is not None and not regroup.is_agreed():
+                raise regroup.NotGrouped(whole)
+            return whole
         project = regroup.project_of(self.g, row)
         if self._regrouped_after(project, row, edits):
             return None
@@ -1755,7 +1894,10 @@ class AppModel:
     def home(self) -> dict[str, Any]:
         s = self.g.store
         assets = s.select("gaia_assets", {"in_scope": True})
-        meanings = s.select("gaia_column_meanings", {"is_current": True})
+        read = {str(a["asset_id"]) for a in assets}  # not of tables Gaia doesn't read any more
+        meanings = [
+            r for r in s.select("gaia_column_meanings", {"is_current": True}) if str(r["asset_id"]) in read
+        ]
         approved = sum(1 for m in meanings if m["status"] in ("approved", "published"))
         queue = s.select(items.QUEUE_VIEW) if s.table_exists(items.QUEUE_VIEW) else []
         out: dict[str, Any] = {
@@ -1869,6 +2011,11 @@ class AppModel:
                 if str(r.get("module") or "") == key and r["job"] not in AUDIT_JOBS:
                     latest_runs.setdefault(str(r["job"]), str(r["status"]))
             failed_jobs = [j for j, status in latest_runs.items() if status == "failed"]
+            newest = {str(r["job"]): r for r in reversed(runs) if str(r.get("module") or "") == key}
+            # the actions of the pipelines have a line of their own, one by one
+            undone = {
+                j: got[1] for j, r in newest.items() if j != "gaia-pipe-act" and (got := unfinished(r))[0]
+            }
             if failed_jobs:  # a job Gaia is running again isn't put in front of anyone yet (D-182)
                 notes = self.job_notes() if notes is None else notes
                 failed_jobs = [j for j in failed_jobs if getattr(notes.get(j), "state", "") != "retrying"]
@@ -1888,7 +2035,8 @@ class AppModel:
             )
             modules.append(
                 {"key": key, "name": name, "screen": screen, "state": state, "line": line, "step": todo,
-                 "steps": [s.done for s in steps], "failed_job": broken, "failed_jobs": failed_jobs}
+                 "steps": [s.done for s in steps], "failed_job": broken, "failed_jobs": failed_jobs,
+                 "undone": undone}
             )  # fmt: skip
         order = {"alert": 0, "attention": 1, "idle": 2}
         nxt = min((x for x in modules if x["state"] in order), key=lambda x: order[x["state"]], default=None)
@@ -1906,6 +2054,31 @@ class AppModel:
             "next": nxt,
             "audit_failed": self._audit_failed(runs),
         }
+
+    def _actions_not_done(self, add: Callable[..., None]) -> None:
+        """Home's lines for what somebody approved and Gaia couldn't carry out: which one, why, and the next step."""
+        from gaia.services.pipelines.connect import systems
+        from gaia.services.pipelines.requests import not_done
+
+        rows = not_done(self.g)
+        if not rows:
+            return
+        pipes = {str(p["pipeline_id"]): area_name(p) for p in self.pipelines()}
+        loads = {
+            str(r["system_id"]): str(r["name"])
+            for r in systems(self.g)
+            if r["status"] not in ("rejected", "retired")
+        }
+        for r in rows[:3]:
+            pid = str(r["pipeline_id"])
+            name = pipes.get(pid) or loads.get(pid)
+            if name is None:
+                continue
+            what = NOT_CARRIED_OUT.get(str(r["kind"]), "What was approved for {} wasn't done").format(name)
+            why = str(r.get("result") or "").strip().rstrip(".")[:300]
+            ctx = {"item": ("source_system", pid)} if pid in loads else {"step": "release", "pipeline": pid}
+            add(0, what, f"{why}. Put that right, then ask for it again." if why else FAILED_SAYS, "Pipelines", "Look",
+                module="pipelines", **ctx)  # fmt: skip
 
     def _audit_failed(self, runs: list[Row]) -> list[str]:
         """The jobs on the audit log whose newest run failed and that still need someone: not once a later check
@@ -1999,7 +2172,19 @@ class AppModel:
             self._arrived_to_do(add)
         if states.get("governance", "off") != "off" and self.can_approve_access():  # security only (D-171)
             n = self.item_counts("gov_control")["waiting"]
-            if n:
+            undone = [
+                r
+                for r in self._controls()
+                if r["status"] in WAITING and str(r["proposed_by"]).startswith("drift:")
+            ]
+            if undone:  # somebody may see real values now, so it isn't one of many
+                k, one = len(undone), len(undone) == 1
+                add(0, f"{_n(k, 'access change')} {'was' if one else 'were'} undone outside Gaia",
+                    f"Somebody changed {'it' if one else 'them'} in Databricks, so people may see real values. "
+                    f"Put {'it' if one else 'them'} back, or accept the change.",
+                    "Governance", "Look at it" if one else "Look at them", module="governance", step="watch")  # fmt: skip
+                n -= k
+            if n > 0:
                 add(2, "Review " + _n(n, "access change"), "These change who can see your data. Each one says what other people will see.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
         own = mine["by_type"].get("business_rule", 0)
@@ -2049,6 +2234,13 @@ class AppModel:
                 note = self.job_notes().get(job)
                 says = note.says if note is not None else FAILED_SAYS
                 add(0, _failed_title(job), says, "Run", "See why", job=job)
+            for job, reasons in list((mod.get("undone") or {}).items())[:1]:
+                label = next((j.label for j in RUNNABLE_JOBS if j.job == job), "One of Gaia's jobs")
+                why = f"{reasons[0].rstrip('.')[:200]}. " if reasons else ""
+                add(1, f"{label}: not all of it was done", f"{why}Put that right, then run the job again.",
+                    "Run", "See why", job=job)  # fmt: skip
+            if key == "pipelines":
+                self._actions_not_done(add)
             if key == "semantics":
                 failed = self.kpi_publishing()["failed"]
                 if failed:
@@ -2167,6 +2359,10 @@ class AppModel:
         maps = sum(1 for t in got for p in t["projects"] if not p["reads"] and not p["why_not"])
         maps = maps if self.can_run_jobs() else 0
         kpis = sum(len(t["kpis"]) for t in got if t["kpis_may"] and not t["kpis_read"])
+        if n := len(self.corrections_waiting(mine=True)):
+            add(1, f"Decide {_n(n, 'correction')} Gaia drafted",
+                "Gaia worked out what wrong values should be. They go into a corrected copy, never into your own table.",
+                "Quality", "Look", module="quality", step="fix")  # fmt: skip
         if what := " and ".join(
             x for x in (_n(maps, "mapping") if maps else "", _n(kpis, "KPI") if kpis else "") if x
         ):
@@ -2388,6 +2584,28 @@ class AppModel:
             for p in pairs
         }
 
+    def match_groups(self, set_id: str, most: int, skip: int = 0) -> dict[str, Any]:
+        """Every group of records that becomes one, a page at a time, so a person sees them before anything is
+        written: the ID of each record, where this person may see it, and which details agree."""
+        from gaia.services.matching import show
+
+        total, found = show.groups(self.g, self.review.get("match_set", set_id), most, skip)
+        # a record beside itself: its ID is masked and logged as those in the list of pairs are
+        alone = [
+            {
+                "pair_id": r["rid"],
+                **{f"{s}_asset": r["asset"] for s in show.SIDES},
+                **{f"{s}_rid": r["rid"] for s in show.SIDES},
+            }
+            for x in found
+            for r in x["records"]
+        ]
+        keys = self.match_pair_labels(set_id, alone)
+        for x in found:
+            for r in x["records"]:
+                r["key"] = keys.get(r["rid"], ("", ""))[0]
+        return {"total": total, "skip": skip, "groups": found}
+
     def decide_match(self, pair_id: str, answer: str, note: str | None = None) -> Row:
         from gaia.services.matching import sets
 
@@ -2416,7 +2634,7 @@ class AppModel:
         started. The same pass runs every 15 minutes as the job principal (D-181, D-182)."""
         from gaia.services import autopilot
 
-        if not self.can_run_jobs():
+        if not self.can_run_jobs() or self.role_tables():  # these jobs look at every table
             return []
         # One pass over what is stored now, on its own snapshot: what it writes empties that (D-204)
         store = self.g.store
@@ -2521,8 +2739,6 @@ class AppModel:
         if self.alone():
             return False
         if item_type == "business_rule":
-            from gaia.services import business_rules
-
             if "statement_approved_by" not in row:
                 row = items.get_current(self.g.store, "business_rule", str(row.get("item_id") or "")) or {}
             first = str(row.get("statement_approved_by") or "").lower()
@@ -2563,7 +2779,8 @@ class AppModel:
             "type": item_type,
             "row": row,
             "asset": row.get(t.asset_sql) if t.asset_sql in row else None,
-            "editable": list(t.editable),
+            # a unit can't be saved before the update that adds it has run
+            "editable": [f for f in t.editable if (item_type, f) != ("kpi", "unit") or self.keeps_units()],
             "evidence": _loads(row.get("evidence_json"), []) or [],
             "history": hist,
             "bulk_allowed": item_type not in NO_BULK,
@@ -2578,13 +2795,15 @@ class AppModel:
         elif item_type == "dq_correction":
             detail["preview"] = _loads(row.get("preview_json"), []) or []
             if row["status"] in items.WAITING and row.get("column_name") and not self.read_only():
-                detail["rows"] = self._rows_it_changes(row)
+                detail["rows"], detail["rows_total"] = self._rows_it_changes(row)
         elif item_type == "dq_rule":
             detail["dry_run"] = {
                 "rows_checked": row.get("dryrun_rows_checked"),
                 "rows_failed": row.get("dryrun_rows_failed"),
                 "fail_rate": row.get("dryrun_fail_rate"),
                 "samples": _loads(row.get("dryrun_samples_json"), []) or [],
+                "when": row.get("dryrun_at"),
+                "stale": row["status"] in items.WAITING and self._loaded_since_tried(row),
                 "error": next(  # nothing was counted, so its zeros say nothing
                     (
                         str(x).partition("(")[2].rstrip(")") or "Gaia couldn't try it"
@@ -2819,19 +3038,51 @@ class AppModel:
             return {}
         return cast(Row, self._kept_a_while(("rows", row["rule_id"], row["version"]), again))
 
-    def _rows_it_changes(self, row: Row) -> list[Row]:
+    def _rows_it_changes(self, row: Row) -> tuple[list[Row], int]:
+        """Some of the rows a correction changes, and how many it changes in all."""
         from gaia.services.quality import correct
 
-        def read() -> list[Row]:
+        def read() -> tuple[list[Row], int]:
             try:
                 return correct.rows_of(self.g, row)
             except Exception as e:  # the values and their counts are shown either way
                 log.info("no rows for %s: %s", row["correction_id"], scrub_error(e, 200))
-                return []
+                return [], 0
 
         if not self.can_view_values(str(row["asset_id"])):
-            return []
-        return cast(list[Row], self._kept_a_while(("fix", row["correction_id"], row["version"]), read))
+            return [], 0
+        rows, total = self._kept_a_while(("fix", row["correction_id"], row["version"]), read)
+        return cast(list[Row], rows), int(total)
+
+    def _loaded_since_tried(self, row: Row) -> bool:
+        """The rule's table was loaded again after Gaia tried the rule, so its numbers are about older rows."""
+        from gaia.services.quality import tried
+
+        aid = str(row["asset_id"])
+        if not row.get("dryrun_table") or self.read_only():
+            return False
+        now = self._kept_a_while(("loaded", aid), lambda: tried.version_of(self.g, aid), seconds=60)
+        return tried.loaded_since(row, now)
+
+    def try_rule_again(self, rule_id: str) -> bool:
+        """Try a waiting rule on what its table holds now. Nothing is decided."""
+        from gaia.services.quality import tried
+
+        row = self.review.get("dq_rule", rule_id)
+        if self.read_only() or not self.can_view_values(str(row["asset_id"])):
+            raise self._deny(
+                "try_rule_again",
+                "a role on this table",
+                "trying a rule reads its table, so it takes a role on it",
+                "dq_rule",
+                rule_id,
+            )
+        if row["status"] not in items.WAITING:
+            raise ValueError("This rule is decided already.")
+        aid = str(row["asset_id"])
+        tried.again(self.g, aid, [row], tried.version_of(self.g, aid))
+        self.g.extras.pop("rule_rows", None)
+        return True
 
     def failing_rows(self, rule_id: str) -> dict[str, Any]:
         """The rows that broke a waiting rule when it was tried: ``samples`` as this person may see them, ``hidden``
@@ -2958,7 +3209,7 @@ class AppModel:
             seen = {k: v for k, v in r.items() if str(k).lower() not in hidden}
             if seen and seen not in rows:
                 rows.append(seen)
-        find = self.failing_query(rule_id) if gone else ""
+        find = self.failing_query(rule_id, full=True) if gone else ""
         names = last.get("names")
         rows = [{head(k, names): v for k, v in r.items()} for r in rows]
         if (self.review.get("dq_rule", rule_id)).get("rule_type") in WHOLE:
@@ -3566,6 +3817,8 @@ class AppModel:
         approved already, so only a change of what is left out counts."""
         found: list[leftout.Seen] = []
         new: list[str] = []
+        fails: list[leftout.Seen] = []
+        still: list[str] = []
         self.tried_clean = 0
         for item_type, item_id, edits in asked:
             row = items.get_current(self.g.store, item_type, item_id)
@@ -3573,11 +3826,23 @@ class AppModel:
                 continue
             then = {**row, **(edits or {})}
             what = leftout.signature(item_type, item_id, then)
+            if leftout.counts_only(item_type, then):
+                if (
+                    not leftout.is_agreed(what)
+                    and not (changing and what == leftout.signature(item_type, item_id, row))
+                    and self.review.may(self.actor, row, item_type, "approve")
+                    and (x := self._most_fail(item_id, then))
+                ):
+                    fails.append(x)
+                    still.append(what)
+                continue
             if (
-                not leftout.takes_out(item_type, then)
+                not (item_type == "map_artifact" or leftout.takes_out(item_type, then))
                 or leftout.is_agreed(what)
                 or (changing and what == leftout.signature(item_type, item_id, row))
                 or not self.review.may(self.actor, row, item_type, "approve")
+                # a business rule leaves rows out once its SQL is approved, after its words
+                or (item_type == "business_rule" and (changing or business_rules.pending_half(row) != "sql"))
             ):
                 continue
             new.append(what)
@@ -3585,13 +3850,31 @@ class AppModel:
                 parts = leftout.parts(self.g, item_type, then)
                 found += [x for p in parts if (x := self._left_out(p, item_type, item_id)).total]
             except leftout.CantShow as e:
-                if then.get("action") != "quarantine":
+                if then.get("action") != "quarantine" and not isinstance(e, leftout.CantTell):
                     raise
                 # those rows are kept aside, so they can still be looked at
                 found.append(leftout.Seen(str(e), 0, None))
-        if found:
-            raise leftout.LookFirst(found, new)
+        if found or fails:
+            raise leftout.LookFirst(found, new + still, fails=fails)
         self.tried_clean = len(new)  # tried on today's rows, and none is left out
+
+    def _most_fail(self, check: str, row: Row) -> leftout.Seen | None:
+        """The rows of a check that only counts, when half of today's rows or more fail it."""
+        try:
+            got = leftout.most_fail(self.g, row)
+        except Exception as e:  # nothing is lost by approving it, so what can't be counted doesn't stop it
+            log.info("couldn't try the check %s: %s", check, scrub_error(e, 200))
+            return None
+        if got is None:
+            return None
+        part, failed, n = got
+        name = part.why.removeprefix("Rows that fail today: ")
+        why = f"{name}: {'every row fails' if failed == n else 'most rows fail'} this today, {failed:,} of {n:,}"
+        try:
+            seen = self._left_out(dataclasses.replace(part, why=why), "pipeline_expectation", check)
+        except leftout.CantShow:
+            return leftout.Seen(f"{why}. You may not see these rows.", failed, None)
+        return seen if seen.total else None
 
     def pipeline_narrows(self, pid: str) -> list[Row]:
         """The approved filters and joins that can leave rows out, of the mappings whose tables this pipeline
@@ -3611,7 +3894,11 @@ class AppModel:
                 "item_type": t,
                 "item_id": str(r[ITEM_TYPES[t].id_col]),
                 "fills": projects[str(r["project_id"])],
-                **({"only_blanks": self._only_blanks(r)} if t == "map_filter" else {}),
+                **(
+                    {"only_blanks": self._only_blanks(r), "takes_from": self._takes_from(r)}
+                    if t == "map_filter"
+                    else {}
+                ),
             }
             for t in ("map_filter", "map_join")
             if projects and s.table_exists(ITEM_TYPES[t].table)
@@ -3631,6 +3918,20 @@ class AppModel:
             return None
         return AssetRef.parse(main).table if main else None
 
+    def _takes_from(self, row: Row) -> str | None:
+        """The main table's name, when this filter reads a joined table and leaves rows of the main one out."""
+        from gaia.services.mapping.filters import home, leaves_rows
+        from gaia.services.mapping.project import load_project
+
+        if not leaves_rows(row):
+            return None
+        try:
+            main = home(self.g, load_project(self.g, str(row["project_id"])), str(row["asset_id"]))[1]
+        except (KeyError, ValueError) as e:  # its condition still says what it keeps
+            log.info("can't tell what filter %s takes out: %s", row.get("filter_id"), scrub_error(e))
+            return None
+        return None if main.lower() == str(row["asset_id"]).lower() else AssetRef.parse(main).table
+
     def rows_by_code(self, pid: str) -> list[tuple[str, str, list[leftout.Seen]]]:
         """What the code itself leaves out of each table of this pipeline, today: rows that repeat a key. For each:
         the table, the version of the mapping's code, and the rows."""
@@ -3647,7 +3948,12 @@ class AppModel:
             if art is None:
                 continue
             seen = []
-            for part in leftout.by_code(self.g, art, keys_too=d.kind == "merge_task"):
+            try:
+                parts = leftout.by_code(self.g, art, keys_too=d.kind == "merge_task")
+            except leftout.CantShow as e:
+                out.append((str(d.target), str(art["version"]), [leftout.Seen(str(e), 0, None)]))
+                continue
+            for part in parts:
                 if d.kind == "streaming_table" and "rows not used" in part.why.lower():
                     continue  # it adds each row it reads, repeats too
                 try:
@@ -3681,10 +3987,51 @@ class AppModel:
         except leftout.CantShow as e:
             return [leftout.Seen(str(e), 0, None)]
 
-    def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
-        from gaia.services import masking_window
+    def _sees_rows(self, part: leftout.Part, made_by: list[str]) -> bool:
+        """Rows of a table: the role on it, and on the joined tables shown beside it. Rows of a new table: on
+        everything that each mapping filling it reads, or on what it fills. What Gaia can't tell isn't a yes, except
+        for a role on every table."""
+        from gaia.services import area
 
-        if not self.can_view_values(part.asset):
+        if access.can_view_values(self.review.global_roles(self.actor)):
+            return True
+        if part.asset:
+            return all(self.can_view_values(a) for a in (part.asset, *(a for _, a, _ in part.beside)))
+        about = [area.of_project(self.g, x) for x in made_by]
+        return bool(about) and all(area.missing(self.can_view_values, [x]) == [] for x in about)
+
+    def _made_verdict(self, sens: Sensitivity, projects: list[Any], column: str) -> Verdict:
+        """A column of a new table, whose rows can be from any version of the mappings that fill it."""
+        said = [sens.target(p, column, ever=True) for p in projects]
+        if hit := next((v for v in said if v.sensitive), None):
+            return hit
+        gaias = column.startswith(("_gaia_", "__")) or column.lower() in AUDIT_COLUMNS
+        if gaias or any(sens.ever_filled(p, column) for p in projects):
+            return sens.verdict(None, column)
+        return Verdict(True, ("unknown",))
+
+    def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
+        from gaia.services import area, masking_window
+        from gaia.services.mapping.project import load_project
+
+        try:
+            total, rows = leftout.look(self.g, part)
+        except Exception as e:
+            why = no_access(e) or f"Gaia couldn't read them: {scrub_error(e, 200)}"
+            raise leftout.CantShow(f"This leaves rows out, and nobody can look at them yet. {why}") from e
+        if not total:
+            return leftout.Seen(part.why, 0, [], blanks=part.blanks)
+        # rows of a new table: the mappings that fill it, by which it says whose rows and which columns they are
+        made_by = (
+            []
+            if part.asset
+            else [part.project_id]
+            if part.project_id
+            else area.projects_of(self.g, entity_id, ever=True)
+            if entity_type == "pipeline"
+            else []
+        )
+        if not self._sees_rows(part, made_by):
             access_log.record_denial(
                 self.g.store,
                 self.actor,
@@ -3695,30 +4042,23 @@ class AppModel:
             raise leftout.CantShow(
                 "This leaves rows out, and you may not see them. Someone who may see values has to approve it."
             )
-        try:
-            total, rows = leftout.look(self.g, part)
-        except Exception as e:
-            why = no_access(e) or f"Gaia couldn't read them: {scrub_error(e, 200)}"
-            raise leftout.CantShow(f"This leaves rows out, and nobody can look at them yet. {why}") from e
-        if not total:
-            return leftout.Seen(part.why, 0, [], blanks=part.blanks)
         mask = masking_window.refresh(self.g)
         sens = Sensitivity(self.g, describe=False)
-        project = None
-        if part.project_id:
-            from gaia.services.mapping.project import load_project
-
-            project = load_project(self.g, part.project_id)
+        projects = []
+        for x in made_by:
+            with contextlib.suppress(KeyError):  # deleted since: its columns are ones Gaia can't judge
+                projects.append(load_project(self.g, x))
         verdicts: dict[str, Verdict] = {}
+        joined = {x.lower(): (a, c) for x, a, c in part.beside}
         for c in rows[0]:
             if c.lower() in part.personal:
                 v = Verdict(True, ("personal",))
+            elif c.lower() in joined:
+                v = self._display_verdict(sens, *joined[c.lower()])
             elif part.asset:
                 v = self._display_verdict(sens, part.asset, c)
-            elif project is not None:
-                v = sens.target(project, c)
             else:
-                v = sens.verdict(None, c)
+                v = self._made_verdict(sens, projects, c)
             verdicts[c.lower()] = v
         try:
             access_log.record_view(
@@ -3740,7 +4080,9 @@ class AppModel:
         except AccessLogUnavailable as e:
             raise leftout.CantShow(VALUES_UNLOGGED) from e
         # the columns that decide it come first: with personal data masked, the rest of the rows can look alike
-        named = {w.lower() for w in re.findall(r"\w+", re.split(r"\bWHERE\b|\bON\b", part.sql)[-1])}
+        named = {w.lower() for w in re.findall(r"\w+", re.split(r"\bWHERE\b|\bON\b", part.sql)[-1])} | set(
+            joined
+        )
         order = sorted(rows[0], key=lambda c: c.lower() not in named)
         rows = [{c: r.get(c) for c in order} for r in rows]
         plain = [c for c in order if c.lower() in named and not verdicts[c.lower()].sensitive]
@@ -3789,7 +4131,7 @@ class AppModel:
         out = [
             t
             for env in deployed(self.g, pid)
-            for t in pg.quarantine_tables(self.g, running_spec(self.g, pid, env), env)
+            for t in pg.quarantine_tables(self.g, running_spec(self.g, pid, env), env, ever=True)
         ]
         return list(dict.fromkeys(t.fq_name for t in out if t.streaming))
 
@@ -3801,20 +4143,46 @@ class AppModel:
         from gaia.services.pipelines.draft import running_spec
 
         spec = running_spec(self.g, pid, env)
-        tables = pg.quarantine_tables(self.g, spec, env)
+        tables = pg.quarantine_tables(self.g, spec, env, ever=True)
         return self._aside_seen(pid, spec, [(t, pg.rows_aside(self.g, t)) for t in tables])
 
     def rows_back(self, pid: str) -> list[dict[str, Any]]:
-        """The rows production keeps aside now that the newest version would load, because a check changed or is
-        gone. Like ``rows_aside``."""
+        """The rows production keeps aside now that pass the checks of the newest version, because a check changed or
+        is gone. Like ``rows_aside``, with ``stays``: they only load when the table is rebuilt."""
         from gaia.services.pipelines import governance as pg
-        from gaia.services.pipelines.draft import load_spec, running_spec
-        from gaia.services.pipelines.release import deployed
+        from gaia.services.pipelines.draft import running_spec
+        from gaia.services.pipelines.release import deployed, next_spec
 
         if "prod" not in deployed(self.g, pid):
             return []
         now = running_spec(self.g, pid, "prod")
-        return self._aside_seen(pid, now, pg.rows_back(self.g, now, load_spec(self.g, pid)))
+        return self._aside_seen(pid, now, pg.rows_back(self.g, now, next_spec(self.g, pid)))
+
+    def rows_gone(self, pid: str) -> list[leftout.Seen]:
+        """The rows in production's tables now that the newest version wouldn't make again, table by table."""
+        from gaia.services.pipelines.draft import running_spec
+        from gaia.services.pipelines.release import deployed, for_env, next_spec
+
+        if "prod" not in deployed(self.g, pid):
+            return []
+        now = running_spec(self.g, pid, "prod")
+        try:
+            parts = leftout.rows_gone(self.g, now, next_spec(self.g, pid), for_env(self.g, now, "prod"))
+            return [p if isinstance(p, leftout.Seen) else self._left_out(p, "pipeline", pid) for p in parts]
+        except leftout.CantShow as e:
+            return [leftout.Seen(f"Gaia can't say which rows leave production's tables. {e}", 0, None)]
+
+    def tables_going(self, pid: str) -> list[Any]:
+        """The tables in production that the newest version doesn't build any more (``before.Going``)."""
+        from gaia.services.pipelines import before
+
+        return before.going(self.g, pid)
+
+    def values_changing(self, pid: str) -> list[Any]:
+        """The columns that get another value in rows that are in production now (``before.Changing``)."""
+        from gaia.services.pipelines import before
+
+        return before.changing(self.g, pid)
 
     def _aside_seen(self, pid: str, spec: Any, tables: list[tuple[Any, leftout.Part]]) -> list[Row]:
         from gaia.services.pipelines import governance as pg
@@ -3841,6 +4209,7 @@ class AppModel:
                 {
                     "table": t.fq_name,
                     "of": t.of,
+                    "stays": t.streaming,
                     "seen": seen,
                     "checks": {words.get(k, k.replace("_", " ")): n for k, n in failed.items()},
                 }
@@ -3859,7 +4228,7 @@ class AppModel:
         tables = [t for t in self.set_aside(pid) if self._there(t)]
         what = leftout.signature("quarantine", pid, {"before": before}) + before
         if not leftout.is_agreed(what):
-            seen = [self._left_out(pg.old_rows(self.g, t, before), "pipeline", pid) for t in tables]
+            seen = [self._left_out(pg.old_rows(self.g, pid, t, before), "pipeline", pid) for t in tables]
             if not (seen := [x for x in seen if x.total]):
                 return 0
             raise leftout.LookFirst(seen, [what], deletes=True)
@@ -3908,10 +4277,17 @@ class AppModel:
         if item_type == "gov_control":
             self._can_apply(item_id)
         edits = self._unlocked(item_type, item_id, edits)
+        if item_type == "kpi" and edits and "name" in edits:
+            from gaia.services.semantics.decide import name_is_free
+
+            row = self.review.get("kpi", item_id)
+            name_is_free(self.g.store, str(row["source_asset"]), item_id, str(edits["name"] or ""))
         if item_type == "business_rule" and edits:
             edits = self._sql_for_the_words(item_id, edits)
         self._look_first([(item_type, item_id, edits)])
         fix = self._fits_the_grouping(item_type, item_id, edits)
+        if fix is not None and item_type == "map_aggregation":  # it is the grouping itself that changes
+            edits, fix = fix.edits(), None
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
         widen = item_type == "map_branch" and self._adds_to_key(item_id)
         out = self.review.approve(
@@ -4030,12 +4406,36 @@ class AppModel:
             again, self._sql_again = self._sql_again, ""
             if again == item_id:
                 return "Gaia wrote the SQL again for the new words. Check it before you approve it."
+        if item_type == "mapping" and edits and "transform_expr" in edits:
+            text = texts.moved(self.g, regroup.project_of(self.g, saved)).get(
+                str(saved["target_column"]).lower()
+            )
+            if text is not None:
+                return self._text_follows(text)
         # where a job publishes it later, there is nothing newer than what was saved
         later = getattr(self.review.on_approved, "aside", False)
         now = saved if later else items.get_current(self.g.store, item_type, item_id) or {}
         if now.get("status") == "approved" and now.get("publish_error"):
             return f"Approved, but it isn't in Databricks yet: {plain_error(str(now['publish_error']))}"
         return ""
+
+    @staticmethod
+    def _text_follows(x: texts.Moved) -> str:
+        return (
+            f"The text of {x.column}, “{x.was}”, was written for its old source. "
+            + (
+                f"The table gets the text of the new one: “{x.now}”. "
+                if x.now
+                else "It isn't written on the table, and Gaia asks for a new one under Meanings after the build. "
+            )
+            + "To write your own, change it in step 1 of this project."
+        )
+
+    def texts_to_check(self, project_id: str) -> list[str]:
+        """The descriptions of a project's columns that were written for a source the column no longer reads."""
+        from gaia.services.mapping.project import load_project
+
+        return [self._text_follows(x) for x in texts.moved(self.g, load_project(self.g, project_id)).values()]
 
     def try_change(self, rule_id: str, edits: Row) -> dict[str, Any]:
         """What a rule would find with a person's change, before they approve it. Nothing is stored (D-263)."""
@@ -4059,6 +4459,7 @@ class AppModel:
     def _new_numbers(self, rule_id: str, res: Any) -> str:
         """Keep what the approval's own run found: the numbers beside a changed rule were about the rule before
         (D-260), and one that couldn't run before can now."""
+        from gaia.services.quality import tried
         from gaia.services.quality.drafting import dryrun_evidence
 
         row = items.get_current(self.g.store, "dq_rule", rule_id) or {}
@@ -4075,6 +4476,7 @@ class AppModel:
                 "evidence_json": items.dumps(
                     [*old, *dryrun_evidence(res, self.g.cfg.quality.max_dryrun_fail_rate)]
                 ),
+                **tried.stamp(self.g, tried.version_of(self.g, str(row["asset_id"]))),
             },
             actor=self.actor.name,
             action="test_run",
@@ -4086,8 +4488,10 @@ class AppModel:
             )
         return f"The rule is approved. Gaia tried it: {res.rows_failed:,} of {res.rows_checked:,} rows fail it today."
 
-    def failing_query(self, rule_id: str) -> str:
-        """The query for every row that fails a rule, for someone to run with their own access."""
+    def failing_query(self, rule_id: str, *, full: bool = False) -> str:
+        """The query for every row that fails a rule, for someone to run with their own access. ``full``: to copy
+        from the page, with each table's catalog, which a local copy of the data has no use for."""
+        from gaia.adapters.databricks.sql import quote_name
         from gaia.services.quality.compiler import compile_rule
         from gaia.services.quality.rules import spec_from_row
 
@@ -4098,8 +4502,12 @@ class AppModel:
         try:
             spec, schema = spec_from_row(row), self.g.collector.describe(asset)
             ref = spec.params.get("ref_asset") if spec.type == "referential" else None
-            there = self.g.engine.table_name(AssetRef.parse(str(ref))) if ref else None
-            table = self.g.engine.table_name(asset)
+
+            def name(a: AssetRef) -> str:
+                return quote_name(a.catalog, a.schema_, a.table) if full else self.g.engine.table_name(a)
+
+            there = name(AssetRef.parse(str(ref))) if ref else None
+            table = name(asset)
             c = compile_rule(spec, schema, table, ref_table=there)
         except Exception:
             return ""
@@ -4217,6 +4625,7 @@ class AppModel:
                 str(edits.get("business_definition", k.get("business_definition") or "")),
                 note or "",
                 edits.get("unit"),
+                edits.get("name"),
             )
         if item_type == "business_rule":
             edits = self._sql_for_the_words(item_id, edits)
@@ -4261,6 +4670,9 @@ class AppModel:
         """Undo this person's own decisions: (item type, id, the version they decided on). Each is checked on
         its own; the ones that changed since are left alone and said (D-177)."""
         undone, kept = 0, []
+        yours: dict[
+            tuple[str, str, int], Row
+        ] = {}  # what they had written over the draft, by its new version
         last: tuple[str, Row] | None = None
         for item_type, item_id, version in decided:
             try:
@@ -4284,6 +4696,15 @@ class AppModel:
                 kept.append(str(e.args[0] if e.args else e))
                 continue
             undone += 1
+            fields = ITEM_TYPES[item_type].editable if item_type in ITEM_TYPES else ()
+            if int(was["version"]) != version and (
+                own := {
+                    f: was.get(f)
+                    for f in fields
+                    if f not in ("pii", "semantic_type") and was.get(f) != row.get(f)
+                }
+            ):
+                yours[item_type, item_id, int(row["version"])] = own
             if row.get("review_note") == items.UNDONE and item_type in (
                 "column_meaning",
                 "table_description",
@@ -4293,7 +4714,7 @@ class AppModel:
                 last = (item_type, row)
         if last is not None:
             self._withdraw(*last)
-        return {"undone": undone, "kept": kept}
+        return {"undone": undone, "kept": kept, **({"yours": yours} if yours else {})}
 
     def take_back(self, decided: list[tuple[str, str, int]]) -> list[Row]:
         """Retire what this person approved a moment ago and that can't wait again as a draft (D-265)."""
@@ -4337,14 +4758,14 @@ class AppModel:
 
     def genie_again(self) -> bool:
         """Ask for the space again after it was deleted in Databricks or a write was refused. The next
-        publish run writes it. Engineers and admins."""
+        publish run writes it. Engineers and admins for every table."""
         from gaia.services import genie
 
-        if not self.can_run_jobs():
+        if not self.can_share_genie():
             raise self._deny(
                 "genie_again",
-                "engineer or admin",
-                "engineers and admins can ask for the Genie space again",
+                "engineer or admin for every table",
+                "engineers and admins for every table can ask for the Genie space again",
                 "genie_space",
                 genie.KEY,
             )
@@ -4435,7 +4856,25 @@ class AppModel:
         return out
 
     def asset_lineage(self, asset_id: str) -> dict[str, Any]:
-        """The tables one step before and after this one. Databricks' lineage log is slow to read and changes when
+        """The tables one step before and after this one, as Databricks says it and as Gaia knows from the tables it
+        wrote itself, and the official KPIs calculated from this one."""
+        from gaia.services.made_tables import made_from
+
+        out, aid = self._databricks_lineage(asset_id), asset_id.lower()
+        edges = made_from(self.g)
+        for key, more in (
+            ("upstream", [s for s, t in edges if t.lower() == aid]),
+            ("downstream", [t for s, t in edges if s.lower() == aid]),
+        ):
+            had = [x if isinstance(x, str) else str(x.get("asset_id") or x) for x in out.get(key) or []]
+            known = {x.lower() for x in had}
+            out[key] = had + sorted(x for x in more if x.lower() not in known)
+        kpis = [*self._official_kpis(), *self._certified_under_a_change()]
+        out["kpis"] = sorted({str(k["name"]) for k in kpis if str(k["source_asset"]).lower() == aid})
+        return out
+
+    def _databricks_lineage(self, asset_id: str) -> dict[str, Any]:
+        """Databricks' lineage log is slow to read and changes when
         jobs run, so an answer is kept for ten minutes; one that couldn't be read isn't."""
         kept: Any = self.g.extras.setdefault("asset_lineage", {})
         at, was = kept.get(asset_id.lower(), (None, None))
@@ -4455,17 +4894,13 @@ class AppModel:
     def can_describe(self, asset_id: str) -> bool:
         return bool(self.roles(asset_id) & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
 
-    def _approved_key(self, asset_id: str) -> str | None:
-        """The approved key of a table, to open it from the table's own page."""
+    def _own_key(self, asset_id: str, statuses: Iterable[str] = ("approved", "published")) -> str | None:
+        """The approved key of a table, or the one that waits, to open it from the table's own page."""
         if not self.g.store.table_exists("gaia_table_keys"):
             return None
         rows = self.g.store.select("gaia_table_keys", {"asset_id": asset_id, "is_current": True})
         return next(
-            (
-                str(k["key_id"])
-                for k in rows
-                if k.get("kind") != "foreign" and k["status"] in ("approved", "published")
-            ),
+            (str(k["key_id"]) for k in rows if k.get("kind") != "foreign" and k["status"] in statuses),
             None,
         )
 
@@ -4510,7 +4945,8 @@ class AppModel:
             "overwrite": cfg.overwrite_existing,
             "can_edit": self.can_describe(asset_id),
             "keys": self._table_keys(asset_id, row),
-            "key_id": self._approved_key(asset_id),
+            "key_id": self._own_key(asset_id),
+            "key_waits": self._own_key(asset_id, WAITING),
         }
         live = row is not None and row.get("description") and row["status"] not in ("rejected", "retired")
         if live and row is not None:
@@ -4581,6 +5017,94 @@ class AppModel:
     def can_run_jobs(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER})
 
+    def role_tables(self) -> list[str]:
+        """For an engineer or admin of some tables only: the patterns their role is for. Empty for everyone else."""
+        want = {Role.ADMIN, Role.ENGINEER}
+        if not self.roles() & want or self.review.global_roles(self.actor) & want:
+            return []
+        me = {p.lower() for p in self.actor.principals}
+        return sorted(
+            {
+                str(r["scope_pattern"])
+                for r in self.g.store.select("gaia_roles")
+                if str(r["principal"]).lower() in me and Role(r["role"]) in want
+            }
+        )
+
+    def _covers(self, asset: str) -> bool:
+        return bool(self.roles(asset) & {Role.ADMIN, Role.ENGINEER})
+
+    def _area_guard(self, action: str, kind: str, what: Any) -> None:
+        """Refuse work on a mapping, pipeline, system or list of tables that a role for some tables only doesn't
+        cover. Whoever has no such role at all is refused by the action itself, in its own words."""
+        if not (mine := self.role_tables()):
+            return
+        from gaia.services import area
+
+        g, noun = self.g, {"pipeline": "pipeline", "system": "system", "tables": "work"}.get(kind, "mapping")
+        if kind in ("join", "filter"):
+            what = (items.get_current(g.store, f"map_{kind}", str(what)) or {}).get("project_id") or ""
+        parts = (
+            area.of_pipeline(g, str(what))
+            if kind == "pipeline"
+            else [(area.lands_in(str((what or {}).get("lands_in") or "")), [])]
+            if kind == "system"
+            else [([str(x) for x in what or []], [])]
+            if kind == "tables"
+            else [(area.of_matching(g, str(what)), [])]
+            if kind == "matching"
+            else [area.of_project(g, str(what))]
+        )
+        out = area.missing(self._covers, parts)
+        if out == []:
+            return
+        if kind == "system" and out is None:  # its own form says that the schema is missing
+            return
+        uses = f"This {noun} also uses {out[0]}" if out else f"Gaia can't tell which tables this {noun} uses"
+        if out and len(out) > 1:
+            uses += f" and {len(out) - 1} more"
+        if kind == "system" and out:
+            uses = f"This system lands in {out[0].rpartition('.')[0]}"
+        raise self._deny(
+            action,
+            "engineer or admin for these tables",
+            f"Your role is for {' and '.join(mine)} only. {uses}. Ask an engineer or admin of every table.",
+            kind,
+            str(what) if isinstance(what, str) else "",
+        )
+
+    def _job_for_me(self, job: str, params: dict[str, str] | None, again: bool) -> dict[str, str] | None:
+        """The parameters of a job for whoever has the role on some tables only: a job that can work on some tables
+        gets theirs, and one that looks at every table is refused. What only carries out decisions people made
+        (publishing, applying, writing code again after an approval) goes on as it is."""
+        if (
+            not (mine := self.role_tables())
+            or job in (PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB)
+            or self._secures_all(job)
+        ):
+            return params
+        from gaia.services import area
+
+        p = params or {}
+        if named := [x.strip() for x in str(p.get("asset") or "").split(",") if x.strip()]:
+            self._area_guard("start_job", "tables", named)
+        elif p.get("pipeline"):
+            self._area_guard("start_job", "pipeline", p["pipeline"])
+        elif p.get("project"):
+            self._area_guard("start_job", "matching" if job == MATCH_JOB else "project", p["project"])
+        elif job in area.PER_TABLE and (ours := [a for a in self.assets() if self._covers(a)]):
+            return {**p, "asset": ",".join(ours)}
+        elif not (again and job == "gaia-pipe-draft"):
+            raise self._deny(
+                "start_job",
+                "engineer or admin for every table",
+                f"This job looks at every table, and your role is for {' and '.join(mine)} only. Ask an engineer or "
+                "admin of every table to start it.",
+                "job",
+                job,
+            )
+        return params
+
     def publish_wait(self) -> str:
         """How soon the publish job next runs unasked, in words: "within 15 minutes". The Core bundle's
         ``sweep_minutes`` sets the job's trigger and tells the app the same number (D-197)."""
@@ -4608,7 +5132,20 @@ class AppModel:
         return [j for j in RUNNABLE_JOBS if j.module in mods and (admin or not j.admin_only)]
 
     def may_start(self, job: str) -> bool:
-        """Whether this person may start the job: engineers and admins, and the security role for Governance."""
+        """Whether this person may start the job as it is: engineers and admins, and the security role for
+        Governance."""
+        from gaia.services import area
+
+        whole = job in (*area.PER_TABLE, PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB) or self._secures_all(job)
+        if self.role_tables() and not whole:
+            return False  # it looks at every table, and their role is for some
+        return self._may_run(job)
+
+    def _secures_all(self, job: str) -> bool:
+        """A Governance job and the security role on every table: another role on some tables doesn't limit it."""
+        return self._is_governance_job(job) and Role.SECURITY in self.review.global_roles(self.actor)
+
+    def _may_run(self, job: str) -> bool:
         return self.can_run_jobs() or (self._is_governance_job(job) and self.can_approve_access())
 
     def job_state(self, job: str, params: dict[str, str] | None = None) -> JobState:
@@ -4639,7 +5176,7 @@ class AppModel:
         its turn.
 
         Returns the platform's run id, or None when the job isn't deployed or the app may not run it."""
-        if not self.may_start(job):
+        if not self._may_run(job):
             raise self._deny(
                 "start_job", "engineer or admin", "engineers and admins can start Gaia jobs", "job", job
             )
@@ -4647,6 +5184,7 @@ class AppModel:
             raise self._deny("start_job", "admin", "only admins can start this job", "job", job)
         if job not in {j.job for j in self.runnable_jobs()}:
             raise ValueError(f"{job} isn't a Gaia job for an installed module")
+        params = self._job_for_me(job, params, again)
         with job_state.board(self.g).starting:
             if again:
                 for r in job_state.active(self.g, fresh=True) or []:
@@ -4709,6 +5247,7 @@ class AppModel:
         else:
             running = [r for r in self.running_runs() if str(r["job"]) == job]
         chosen = running[0] if running else None
+        self._own_run("cancel_job", job, str((chosen or {}).get("requested_by") or ""))
         platform_id = str(chosen.get("platform_run_id") or "") if chosen else ""
         n, stopped = 0, None
         marks: list[Row] = []
@@ -4765,16 +5304,26 @@ class AppModel:
         )
         return n
 
+    def _own_run(self, action: str, job: str, by: str) -> None:
+        if (mine := self.role_tables()) and not (by and self.is_me(by)):
+            raise self._deny(
+                action,
+                "engineer or admin for every table",
+                f"Your role is for {' and '.join(mine)} only, so you can stop the runs you started yourself.",
+                "job",
+                job,
+            )
+
     def cancel_queued(self, job: str, platform_run_id: str) -> bool:
         """Take a run that hasn't started out of the queue. False when it has started or is gone by now."""
         if not self.can_run_jobs():
             raise self._deny(
                 "cancel_queued", "engineer or admin", "engineers and admins can cancel Gaia jobs", "job", job
             )
-        waits = any(
-            (r["job"], r["run_id"], r["state"]) == (job, str(platform_run_id), "queued")
-            for r in job_state.active(self.g, fresh=True) or []
-        )
+        runs = job_state.active(self.g, fresh=True) or []
+        run = next((r for r in runs if (r["job"], r["run_id"]) == (job, str(platform_run_id))), {})
+        self._own_run("cancel_queued", job, str((run.get("params") or {}).get("requested_by") or ""))
+        waits = run.get("state") == "queued"
         done = bool(waits and self.g.runtime.cancel_run(str(platform_run_id)))  # type: ignore[attr-defined]
         job_state.forget(self.g)
         items.audit(
@@ -4798,12 +5347,77 @@ class AppModel:
             return []
         return s.select("gaia_pipelines", {"is_current": True}, order_by="subject_area")
 
+    def pipelines_ahead(self, pls: list[Row]) -> None:
+        """Fetch together what ``pipeline`` reads for each of these: it used to ask sixteen things one by one, for
+        one pipeline after another (D-204)."""
+        now = {"is_current": True}
+        rows = [snapshot.read(f"gaia_pipeline_{t}", now) for t in ("artifacts", "expectations", "sources")]
+        rows += [snapshot.read("gaia_map_artifacts", now), snapshot.read("gaia_gov_controls", now)]
+        snapshot.together(self.g.store, rows)
+        code = {str(a["pipeline_id"]): a for a in self.g.store.select("gaia_pipeline_artifacts", now) if a}
+        reads = [
+            snapshot.read("gaia_dq_incidents", order_by="opened_at DESC"),
+            snapshot.read("gaia_drift_events", {"entity_type": "pipeline_code", "status": "open"}),
+            snapshot.read("gaia_map_projects"),
+            *self._pipeline_histories(pls),
+            *(
+                snapshot.read(t, now)
+                for t in (
+                    "gaia_mappings",
+                    "gaia_map_joins",
+                    "gaia_map_branches",
+                    "gaia_map_filters",
+                    "gaia_map_aggregations",
+                    "gaia_map_precedence",
+                )
+            ),
+        ]
+        for p in pls:
+            of = {"pipeline_id": str(p["pipeline_id"])}
+            version = (code.get(of["pipeline_id"]) or {}).get("pipeline_version") or p.get("version") or 0
+            reads += [
+                snapshot.read(
+                    "gaia_pipeline_datasets", {**of, "pipeline_version": int(version)}, order_by="dataset"
+                ),
+                snapshot.read("gaia_pipeline_deployments", of, order_by="deployed_at DESC"),
+                snapshot.read("gaia_pipeline_runs", of, order_by="started_at DESC", limit=30),
+                snapshot.read("gaia_pipeline_requests", of, order_by="requested_at DESC", limit=20),
+            ]
+        snapshot.together(self.g.store, reads)
+
+    def _pipeline_histories(self, pls: list[Row]) -> list[snapshot.Read]:
+        """Every version of the code and of the masks these pipelines carry, which say whether they are out of step."""
+        now = {"is_current": True}
+        projects = {str(x) for p in pls for x in items.loads(p.get("project_ids_json"), []) or []}
+        ids = [
+            ("map_artifact", str(a["artifact_id"]))
+            for a in self.g.store.select("gaia_map_artifacts", now)
+            if str(a["project_id"]) in projects
+        ]
+        if "governance" in self.installed():
+            ids += [
+                ("gov_control", str(c["control_id"]))
+                for c in self.g.store.select("gaia_gov_controls", now)
+                if c["kind"] == "mask" and (items.loads(c.get("params_json"), {}) or {}).get("pipeline")
+            ]
+        types = items.ITEM_TYPES
+        return [snapshot.read(types[t].table, {types[t].id_col: i}, order_by="version") for t, i in ids]
+
     def pipeline_of(self, project_id: str) -> Row | None:
         """The pipeline that loads this mapping's table, also one that was retired. None when there is none."""
         return next(
             (p for p in self.pipelines() if project_id in (items.loads(p.get("project_ids_json"), []) or [])),
             None,
         )
+
+    def runs_in_production(self, pipeline_id: str, project_id: str) -> bool:
+        """Whether the version that runs in production loads this project's table. A newer version that waits can have
+        added it, and code Gaia has no record of says nothing about it."""
+        from gaia.services.pipelines.draft import running_art, spec_of
+
+        art = running_art(self.g, pipeline_id, "prod")
+        spec = spec_of(self.g, pipeline_id, art) if art else None
+        return spec is not None and project_id in spec.project_ids
 
     def leaves_production(self) -> dict[str, list[tuple[str, str, str]]]:
         """Pipeline id -> the tables that run in production and that its newest version, not released yet, doesn't
@@ -4936,9 +5550,7 @@ class AppModel:
             "schedule_waits": bool(row) and release.schedule_waits(self.g, pid),
             "out_of_step": bool(row) and out_of_step(self.g, pid),
             "mapping_moved": bool(row) and mapping_moved(self.g, pid),
-            "deployments": s.select(
-                "gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC"
-            ),
+            "deployments": self._deployments(pid),
             "runs": s.select(
                 "gaia_pipeline_runs", {"pipeline_id": pid}, order_by="started_at DESC", limit=30
             ),
@@ -4950,6 +5562,14 @@ class AppModel:
             "requests": requests.recent(self.g, pid) if s.table_exists(requests.TABLE) else [],
             "mode": self.g.cfg.pipelines.deploy_mode(),
         }
+
+    def _deployments(self, pid: str) -> list[Row]:
+        """Newest first, each with ``code_version``: the version of the code people see on the page."""
+        s = self.g.store
+        rows = s.select("gaia_pipeline_deployments", {"pipeline_id": pid}, order_by="deployed_at DESC")
+        arts = items.history(s, "pipeline_artifact", f"{pid}:code") if rows else []
+        code = {int(a["version"]): a.get("pipeline_version") for a in arts}
+        return [{**r, "code_version": code.get(int(r.get("artifact_version") or 0))} for r in rows]
 
     # -- systems to connect (D-208) ----------------------------------------------------------------
     def can_connect(self) -> bool:
@@ -5155,39 +5775,67 @@ class AppModel:
         ]
 
     def approve_refresh_history(self, pid: str, datasets: list[str], note: str = "") -> None:
-        """The business owner's half of a full refresh that loses history."""
+        """The business owner's half of a full refresh that loses history: an owner of one of its tables."""
+        from gaia.services import area
         from gaia.services.pipelines.release import approve_full_refresh
+
+        want = {Role.OWNER, Role.ADMIN}
+        if self.roles() & want and not self.review.global_roles(self.actor) & want:
+            its = [t for reads, fills in area.of_pipeline(self.g, pid) for t in (*reads, *fills)]
+            if not any(self.roles(t) & want for t in its):
+                raise self._deny(
+                    "approve_full_refresh",
+                    "owner of one of its tables, or admin",
+                    "You own none of the tables of this pipeline. Ask their business owner or an admin.",
+                    "pipeline",
+                    pid,
+                )
 
         approve_full_refresh(self.g, pid, datasets, self.actor, note=note)
 
-    def history_lost(self, pid: str, datasets: list[str], env: str) -> list[leftout.Seen]:
-        """The rows a rebuild of these tables can't bring back, to look at before anyone accepts losing them
-        (D-274). ``rows`` None: Gaia can't tell which ones, and ``why`` says why. Raises when they can't be read."""
-        from gaia.services.pipelines import release
+    def rebuild_loses(self, pid: str, datasets: list[str], env: str) -> list[Row]:
+        """For each of these tables, the rows a rebuild can't bring back, to look at before anyone asks for it or
+        accepts losing them (D-274): ``seen``, or ``said`` when nothing would be lost. ``unread``: there are such
+        rows, or can be, and this person couldn't look at them."""
+        from gaia.services.pipelines import rebuild, release
         from gaia.services.pipelines.draft import running_spec
 
         spec = release.for_env(self.g, running_spec(self.g, pid, env), env)
         out = []
-        for name in datasets:
-            d = spec.dataset(name)
-            if d.scd_type != 2:
+        for x in rebuild.losses(self.g, spec, datasets, env):
+            seen, unread = [], bool(x.why_not)
+            if x.why_not:
                 why = (
-                    f"{name} keeps rows after its source has let them go. A rebuild only has what the source still "
-                    "holds, and Gaia can't tell beforehand which rows are missing there."
+                    f"Gaia can't compare {x.dataset} with its source, so it can't tell which rows a rebuild would lose: "
+                    f"{x.why_not.rstrip('. ')}. {rebuild.NOT_WITHOUT_A_COPY}"
                 )
-                out.append(leftout.Seen(why, 0, None))
-                continue
-            here = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=name)
-            part = leftout.Part(
-                f"Earlier versions of rows in {name}, and rows that ended because their source no longer has them",
-                f"SELECT * FROM {self.g.engine.table_name(here)} WHERE __END_AT IS NOT NULL",
-                asset=d.target or here.asset_id,
-            )
-            try:
-                out.append(self._left_out(part, "pipeline", pid))
-            except leftout.CantShow as e:  # nobody accepts losing what nobody could look at
-                said = str(e).replace("This leaves rows out", f"A rebuild loses rows of {name}", 1)
-                raise leftout.CantShow(said) from e
+                seen.append(leftout.Seen(why, 0, None))
+            for part in x.parts:
+                try:
+                    got = self._left_out(part, "pipeline", pid)
+                except leftout.CantShow as e:
+                    unread = True
+                    said = str(e).replace(
+                        "This leaves rows out", f"A rebuild can lose rows of {x.dataset}", 1
+                    )
+                    got = leftout.Seen(
+                        said.replace("has to approve it", "has to look first")
+                        + f" {rebuild.NOT_WITHOUT_A_COPY}",
+                        0,
+                        None,
+                    )
+                if got.rows is None or got.total:
+                    seen.append(got)
+            said = ""
+            if x.again:
+                said = (
+                    f"{x.dataset}: every load makes the whole table again, so a rebuild loses nothing more."
+                )
+            elif not seen:
+                said = f"{x.dataset}: a rebuild loses no rows." + (
+                    f" Gaia compared it with its source by {x.compared}." if x.parts and x.compared else ""
+                )
+            out.append({"dataset": x.dataset, "seen": seen, "said": said, "unread": unread})
         return out
 
     def can_approve_history_loss(self) -> bool:
@@ -5423,7 +6071,45 @@ class AppModel:
 
         return fix.open_for(self.g, rule_ids)
 
-    def apply_dq_fix(self, fix_id: str) -> dict[str, Any]:
+    def tight_ranges(self, rules: Mapping[str, Row], fixes: Mapping[str, list[Row]]) -> list[Row]:
+        """Of the suggestions ``dq_fixes`` gave, the wider ranges Gaia recommends itself, because a few real values
+        only just miss the range, and that this person may approve."""
+        from gaia.services.quality import fix
+
+        return [
+            f
+            for rid, some in fixes.items()
+            for f in some[:1]
+            if rid in rules
+            and fix.too_tight(rules[rid], f)
+            and self.review.may(self.actor, rules[rid], "dq_rule", "change")
+        ]
+
+    def apply_dq_fixes(self, fix_ids: list[str]) -> dict[str, Any]:
+        """Apply several suggestions a person looked at together. Each table is checked again once. ``failed``: why
+        one couldn't be applied, by suggestion."""
+        from gaia.services.quality import fix
+
+        done: list[str] = []
+        failed: dict[str, str] = {}
+        tables: dict[str, None] = {}
+        for i in fix_ids:
+            try:
+                self.apply_dq_fix(i, check=False)
+            except (ValueError, KeyError, items.ChangedMeanwhile) as e:
+                failed[i] = scrub_error(e, 200)
+                continue
+            done.append(i)
+            tables[str(fix.get(self.g, i)["asset_id"])] = None
+        started = 0
+        for asset in tables if self.can_run_jobs() else ():
+            try:
+                started += bool(self.start_job("gaia-dq-run", {"asset": asset, "force": "false"}, again=True))
+            except Exception as e:  # applied either way; the next scheduled check uses it
+                log.warning("couldn't start the check after a fix: %s", scrub_error(e, 200))
+        return {"applied": done, "failed": failed, "checking": started}
+
+    def apply_dq_fix(self, fix_id: str, *, check: bool = True) -> dict[str, Any]:
         """Apply a suggested correction to a rule: a new approved version, by whoever may approve the rule.
         The table is checked again straight away when this person may start jobs."""
         from gaia.services.quality import fix
@@ -5446,7 +6132,7 @@ class AppModel:
         )
         fix.decided(self.g, fix_id, fix.APPLIED, self.actor.name)
         run_id = None
-        if self.can_run_jobs():
+        if check and self.can_run_jobs():
             try:
                 run_id = self.start_job(
                     "gaia-dq-run", {"asset": str(f["asset_id"]), "force": "false"}, again=True
@@ -5483,6 +6169,11 @@ class AppModel:
         if not rule_ids or not correct.installed(self.g):
             return out
         found = origin.latest(self.g, rule_ids)
+        off = self.g.store.select(
+            correct.TABLE,
+            {"rule_id": rule_ids, "is_current": True, "status": list(correct.OFF)},
+            order_by="reviewed_at DESC",
+        )
         rows = self.g.store.select(
             correct.TABLE,
             {"rule_id": rule_ids, "is_current": True, "status": [*items.WAITING, *correct.APPROVED]},
@@ -5513,18 +6204,25 @@ class AppModel:
                         **shown,
                         "preview": d["preview"],
                         "swap": correct.swapped(r),
+                        "params": items.loads(r["params_json"], {}),
                         "withheld": d.get("values_withheld"),
                         "may": self._may_correct(r),
                     }
                 )
             o = found.get(rid)
-            if o is None and not mine:
+            there = {str(r["fix_hash"]) for r in rows if str(r["rule_id"]) == rid}
+            gone = self._taken_back(rid, off, there)
+            if o is None and not mine and gone is None:
                 continue
+            aid = str((o or gone or mine[0])["asset_id"])
             detail = items.loads(o["detail_json"], {}) if o else {}
-            hide = any(c["withheld"] for c in mine) or not self.can_view_values(
-                str((o or mine[0])["asset_id"])
-            )
+            hide = any(c["withheld"] for c in mine) or not self.can_view_values(aid)
             why_not = (o or {}).get("no_draft_reason") or ""
+            swap = next((c for c in mine if c["swap"]), None)
+            if (
+                gone and gone["swap"] and not swap
+            ):  # it was about the rows that swap left, and there is no swap now
+                why_not = ""
             guess = (rules.get(rid) or {}).get("rule_type") == "column_comparison"
             failed, left = failed_now.get(rid), None
             used = [c for c in mine if c["status"] in correct.APPROVED and not c.get("publish_error")]
@@ -5557,7 +6255,6 @@ class AppModel:
                 o = {**o, "detail_json": items.dumps(detail)} if o else None
             values = [] if hide else [v for c in mine if not c["swap"] for v in c["preview"]]
             rule = rules.get(rid) or {}
-            aid = str((o or mine[0])["asset_id"])
             if aid not in columns:
                 columns[aid] = self.column_names(aid)
             # what Gaia wrote about the data names the columns as people do
@@ -5570,14 +6267,22 @@ class AppModel:
             for c in mine:
                 c.update({k: called(str(c.get(k) or "")) for k in ("title", "summary", "rationale")})
                 c["names"] = columns[aid]
+            if gone:
+                gone["title"] = called(gone["title"])
+            advice = why_not if guess and why_not != correct._CANT["column_comparison"] else ""
+            if swap:  # who can fix it there should know what Gaia found
+                a, b = (columns[aid].get(x.lower()) or x for x in swap["swap"])
+                advice = f"{a} and {b} look entered the wrong way round. {swap['rationale']} {advice}".strip()
             said = rule_words.said(rule) if rule else rid
-            home = correct.corrected_row(self.g, str((o or mine[0])["asset_id"]))
+            home = correct.corrected_row(self.g, aid)
             out[rid] = {
                 "waiting": [c for c in mine if c["status"] in items.WAITING],
                 "in_use": [c for c in mine if c["status"] in correct.APPROVED],
                 "origin": o["summary"] if o else "",
                 "facts": detail.get("facts") or [],
-                "owner": detail.get("owner") or "",
+                # as the table's own page names them; where the problem started, or else where it was found
+                "owner": self.owner_name(str((o or {}).get("started_at_asset") or aid))
+                or self.owner_name(aid),
                 "why_not": why_not,
                 "guess": rule.get("rule_type") == "column_comparison"
                 and why_not != correct._CANT["column_comparison"],
@@ -5593,18 +6298,50 @@ class AppModel:
                     if rule.get("rule_type") == "freshness"
                     else "",
                     expected=problem_words.expected(rule) if rule.get("rule_type") == "freshness" else "",
-                    advice=why_not if guess and why_not != correct._CANT["column_comparison"] else "",
+                    advice=advice,
                 )
                 if o
                 else "",
+                "taken_back": gone,
                 "corrected": home["target_object"] if home else None,
                 "may_write": not self.read_only()
                 and correct.by_hand(rule)
-                and bool(
-                    self.roles(str((o or mine[0])["asset_id"])) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}
-                ),
+                and bool(self.roles(aid) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}),
             }
         return out
+
+    def _taken_back(self, rule_id: str, off: list[Row], there: set[str]) -> dict[str, Any] | None:
+        """The last correction of a rule that someone took back or turned down, unless the same one waits or is in
+        use again. Gaia doesn't draft it a second time, so the page says it is there and how to get it back."""
+        from gaia.services.quality import correct
+
+        for r in off:
+            if str(r["rule_id"]) != rule_id:
+                continue
+            if str(r["fix_hash"]) in there:
+                return None
+            return {
+                "correction_id": str(r["correction_id"]),
+                "asset_id": str(r["asset_id"]),
+                "title": str(r["title"]),
+                "rejected": r["status"] == "rejected",
+                "by": str(r.get("reviewer") or ""),
+                "when": r.get("reviewed_at"),
+                "why": str(r.get("review_note") or ""),
+                "swap": correct.swapped(r),
+                "may": self._may_correct(r),
+            }
+        return None
+
+    def corrections_waiting(self, *, mine: bool = False) -> dict[str, str]:
+        """The corrections that wait for a decision: correction id -> its rule. ``mine``: only those this person may decide."""
+        from gaia.services.quality import correct
+
+        if not correct.installed(self.g):
+            return {}
+        where = {"is_current": True, "status": list(items.WAITING)}
+        rows = self.g.store.select(correct.TABLE, where)
+        return {str(r["correction_id"]): str(r["rule_id"]) for r in rows if not mine or self._may_correct(r)}
 
     def _may_correct(self, row: Row) -> bool:
         return not self.read_only() and self.review.may(self.actor, row, "dq_correction", "approve")
@@ -5623,8 +6360,11 @@ class AppModel:
         out = []
         for h in self.g.store.select(correct.CORRECTED, order_by="asset_id"):
             rows = correct.active(self.g, str(h["asset_id"]))
+            leaving = [str(r["title"]) for r in correct.still_in(self.g, h)]
             out.append(
                 {
+                    "leaving": leaving,  # taken back, and still in the copy until it is written again
+                    "read_by": self._reads_corrected(str(h["asset_id"])) if leaving else [],
                     "asset": h["asset_id"],
                     "target": h["target_object"],
                     "corrections": [
@@ -5656,7 +6396,53 @@ class AppModel:
                 and all(self.review.may(self.actor, k, "kpi", "approve") for k in t["kpis"])
             )
             t["kpis_wait"] = [str(k["name"]) for k in waiting]
+            for p in t["projects"]:
+                p["code"] = self._code_reads(p, str(t["target"]))
         return out
+
+    def _code_reads(self, project: dict[str, Any], target: str) -> str:
+        """Whether a mapping's code does what was chosen for it: "" (nothing is written yet), "done" (its approved
+        code reads that table), "waits" (code that does is there to approve) or "writing"."""
+        rows = self.g.store.select("gaia_map_artifacts", {"project_id": project["id"], "is_current": True})
+        if not rows:
+            return ""
+        copy = self.g.engine.table_name(AssetRef.parse(target)).lower()
+        if (copy in str(rows[0]["code"]).lower()) != (project["reads"] == "corrected"):
+            return "writing"
+        return "done" if rows[0]["status"] in DONE else "waits" if rows[0]["status"] in WAITING else "writing"
+
+    def mapping_on_corrected(self, project_id: str, asset: str) -> dict[str, Any]:
+        """What a mapping gets when it reads the corrected copy, for the window that asks: each correction in use, how
+        many rows it changes and some of them, hidden and logged as on its own page. ``has_code``: there is code, so
+        nothing changes before someone approves new code."""
+        from gaia.services.quality import correct
+
+        out = []
+        for r in correct.active(self.g, asset):
+            if r["status"] != "published":
+                continue
+            d: dict[str, Any] = {"row": r, "asset": asset, "preview": items.loads(r["preview_json"], [])}
+            total = 0
+            if r.get("column_name") and not self.read_only():
+                d["rows"], total = self._rows_it_changes(r)
+            self._guard_values(correct.ITEM, str(r["correction_id"]), d)
+            called = d.get("names") or {}
+            out.append(
+                {
+                    "title": rule_words.with_names(str(r["title"]), called),
+                    "changed": max(  # the preview holds the values with the most rows, not all of them
+                        sum(int(p["rows"]) for p in d["preview"]),
+                        int(r.get("before_failed") or 0) - int(r.get("after_failed") or 0),
+                        total,
+                    ),
+                    "rows": d.get("rows") or [],
+                    "rows_hidden": d.get("rows_hidden") or {},
+                    "names": called,
+                    "withheld": d.get("values_withheld") or "",
+                }
+            )
+        has_code = self.g.store.select("gaia_map_artifacts", {"project_id": project_id}, limit=1)
+        return {"corrections": out, "has_code": bool(has_code)}
 
     def use_corrected(self, project_id: str, asset: str, on: bool = True) -> str | None:
         """What a mapping reads for one source. Its code is written again, and approved again like any code."""
@@ -5737,6 +6523,18 @@ class AppModel:
             "with the loaded value kept beside each corrected one. Everyone who can read that schema sees it."
             + self._corrected_already(corrected_use.readers(self.g), asset)
         )
+
+    def _reads_corrected(self, asset: str) -> list[str]:
+        """What reads a table's corrected copy now, in words."""
+        from gaia.services.quality import corrected_use
+
+        out: list[str] = []
+        for t in corrected_use.readers(self.g) if "quality" in self.installed() else []:
+            if str(t["asset"]).lower() == asset.lower():
+                out += [f"the mapping {p['name']}" for p in t["projects"] if p["reads"] == "corrected"]
+                if t["kpis_read"] == "corrected":
+                    out += [f"the KPI {k['name']}" for k in t["kpis"]]
+        return out
 
     def _corrected_already(self, readers: list[dict[str, Any]], asset: str) -> str:
         """The published numbers and tables a correction changes at once, because they read the copy (D-218)."""
@@ -6002,6 +6800,20 @@ class AppModel:
 
         kept: dict[str, str] = self._kept_a_while(("map_columns", *sorted(project.sources)), read)
         return kept
+
+    def mapping_column_names(self, mapping: Row) -> dict[str, str]:
+        """What the columns of ``mapping_columns`` are called in words, for those with an approved meaning."""
+        from gaia.domain.nested import written
+        from gaia.services.mapping.project import source_meanings
+
+        out = {}
+        for asset, alias in regroup.project_of(self.g, mapping).aliases().items():
+            for c, meaning in source_meanings(self.g, asset).items():
+                if meaning.get("status") in DONE and (
+                    said := str(meaning.get("business_name") or "").strip()
+                ):
+                    out[f"{alias}.{written((str(meaning.get('column_name') or c),))}".lower()] = said
+        return out
 
     def source_choices(self, mapping: Row) -> dict[str, Any]:
         """The columns a mapping's question asks to choose from: ``recommends``, the one the draft reads, and
@@ -6346,6 +7158,57 @@ class AppModel:
             )
         conditions.settle(self.g, project_id, words, how, self.actor.name)
 
+    def tables_without_join(self, project_id: str) -> tuple[str, list[str]]:
+        """(the main table, the source tables no join leads to from it). Nothing can be read from those."""
+        from gaia.services.mapping.grain import branch_id
+        from gaia.services.mapping.joins import current_joins, out_of_reach
+        from gaia.services.mapping.project import load_project
+        from gaia.services.mapping.propose import main_so_far
+        from gaia.services.mapping.regroup import main_source
+        from gaia.services.mapping.union import union_branches
+
+        project = load_project(self.g, project_id)
+        rows = self.g.store.select("gaia_mappings", {"project_id": project_id, "is_current": True})
+        if len(project.sources) < 2 or not rows or union_branches(self.g, project):
+            return "", []  # nothing is planned yet, or each system fills the table by itself
+        branch = items.get_current(self.g.store, "map_branch", branch_id(project))
+        main = main_source(self.g, project) if branch else main_so_far(self.g, project) or project.sources[0]
+        return main, out_of_reach(list(project.sources), current_joins(self.g, project), main)
+
+    def join_columns(self, asset_id: str) -> list[str]:
+        from gaia.services.context import SchemaCache
+
+        return list(SchemaCache(self.g).columns(asset_id) or {})
+
+    def add_join(self, project_id: str, left: str, right: str, keys: list[tuple[str, str]]) -> Row:
+        """A join a person describes by its columns: measured, then proposed for review."""
+        from gaia.services.mapping.joins import add_join
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise self._deny("add_join", "engineer or admin", "Only engineers and admins can add a join.")
+        return add_join(self.g, load_project(self.g, project_id), left, right, keys, self.actor.name)
+
+    def add_up_first(self, mapping_id: str) -> dict[str, Any]:
+        """Start the table that adds this column's value up, as Gaia recommends. One that was started before is opened
+        instead of written over."""
+        from gaia.services.mapping.filters import add_filter
+        from gaia.services.mapping.project import load_project
+        from gaia.services.mapping.summed import described, left_out
+
+        row = self.review.get("mapping", mapping_id)
+        project = load_project(self.g, str(row["project_id"]))
+        name, text, asset = described(self.g, project, row)
+        there = next((p for p in self.mapping_projects() if str(p["name"]).lower() == name.lower()), None)
+        if there:
+            return {"project_id": str(there["project_id"]), "name": str(there["name"]), "run_id": None}
+        same_rows = left_out(self.g, project, asset)  # read first: nothing is made when this fails
+        made = self.create_mapping_project(name, text, [asset])
+        new = load_project(self.g, made["project_id"])
+        for sql, words in same_rows:
+            add_filter(self.g, new, asset, sql, words, self.actor.name, rows=True)
+        return {**made, "filters": len(same_rows)}
+
     def add_row_filter(self, project_id: str, asset_id: str, filter_sql: str, description: str) -> Row:
         """A row filter typed by a person: measured on the source, then proposed for review."""
         from gaia.services.mapping.filters import add_filter
@@ -6359,6 +7222,19 @@ class AppModel:
             raise ValueError("Write the condition for the rows to keep.")
         project = load_project(self.g, project_id)
         return add_filter(self.g, project, asset_id, filter_sql, description, self.actor.name, rows=True)
+
+    def set_no_match(self, filter_id: str, stay: bool) -> Row:
+        """What a waiting filter on a joined table does with the main rows that have no match there."""
+        from gaia.services.mapping.filters import set_no_match
+        from gaia.services.mapping.project import load_project
+
+        if not self.can_run_jobs():
+            raise self._deny(
+                "set_no_match", "engineer or admin", "Only engineers and admins can change a row filter."
+            )
+        row = self.review.get("map_filter", filter_id)
+        project = load_project(self.g, str(row["project_id"]))
+        return set_no_match(self.g, project, row, stay, self.actor.name)
 
     def draft_row_filter(self, project_id: str, asset_id: str, words: str) -> Row:
         """A row filter from plain words: the model writes it, it's measured, then proposed (D-161)."""
@@ -6412,6 +7288,15 @@ class AppModel:
                 "save_ref_values",
                 "admin, engineer or owner",
                 "Only admins, engineers and owners change a reference table.",
+            )
+        of = str((items.get_current(self.g.store, "ref_table", ref_table_id) or {}).get("source_asset") or "")
+        if of and not self.roles(of) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}:
+            raise self._deny(
+                "save_ref_values",
+                f"admin, engineer or owner on {of}",
+                f"This list comes from {of}, and your role doesn't cover that table.",
+                "ref_table",
+                ref_table_id,
             )
         return save_values(self.g.store, ref_table_id, rows, default_value, self.actor.name)
 
@@ -6727,6 +7612,11 @@ class AppModel:
             None,
         )
 
+    def fills_table(self, table: str, project_id: str = "") -> Row | None:
+        """The other open project that fills this table already, to go to."""
+        by = self._filled_by(table)
+        return by if by is not None and str(by["project_id"]) != project_id else None
+
     def about_existing(self, table: str) -> list[str]:
         """What to know before loading into this table: another project may fill it already."""
         by = self._filled_by(table)
@@ -6776,6 +7666,48 @@ class AppModel:
         from gaia.services.mapping.project import load_project
 
         return keygap.waiting_gap(self.g, load_project(self.g, project_id))
+
+    def key_shares(self, project_id: str, keys: tuple[str, ...]) -> str:
+        """What is wrong with these columns as the key of a saved project, from its source: several rows share a value.
+        "" when each row has its own, or when Gaia hasn't mapped all of them yet."""
+        from gaia.services.mapping import grain, keygap
+        from gaia.services.mapping.project import load_project
+
+        if not project_id or not keys or not self.g.store.table_exists("gaia_map_branches"):
+            return ""
+        project = load_project(self.g, project_id)
+        row = items.get_current(self.g.store, "map_branch", grain.branch_id(project))
+        if row is None or {k.lower() for k in keys} == {c.name.lower() for c in project.model.business_keys}:
+            return ""  # the saved key was looked at when the mappings were proposed
+        asset = str(row["driving_asset"])
+        held = {k.lower(): v for k, v in keygap._filled_from(self.g, project, asset).items()}
+        cols = [held[k.lower()] for k in keys if k.lower() in held]
+        if len(cols) != len(keys):
+            return ""
+
+        def look() -> str:
+            if (gap := keygap.find(self.g, asset, cols)) is not None:
+                own = {v.lower(): k for k, v in held.items()}
+                more = " and ".join(own.get(c.lower(), c) for c in gap.missing)
+                return (
+                    f"{' and '.join(keys)} doesn't tell the rows apart: {gap.rows:,} rows of "
+                    f"{AssetRef.parse(asset).table} share {gap.distinct:,} values. Gaia recommends that {more} identifies "
+                    "a row too."
+                )
+            rows, distinct = grain.key_repeats(self.g, asset, cols)
+            if not grain.coarser(rows, distinct):
+                return ""
+            return (
+                f"{rows:,} rows of {AssetRef.parse(asset).table} share {distinct:,} values of {' and '.join(keys)}. "
+                "The new table gets one row for each value, so every other column has to be added up or picked."
+            )
+
+        try:
+            said: str = self._kept_a_while(("key_shares", asset, *cols), look)
+        except Exception as e:  # saving proposes the mappings again, which counts it too
+            log.warning("couldn't count the key of %s: %s", project_id, scrub_error(e))
+            return ""
+        return said
 
     def key_card(self, project_id: str) -> str:
         """The waiting card that asks what ``key_gap`` found and that this person may answer: its id, or ""."""
@@ -6865,6 +7797,11 @@ class AppModel:
                 out["detail"] = str(first.get("error") or out.get("detail") or "")[-1500:]
             elif not platform:
                 out["state"] = {"running": "running", "succeeded": "done"}.get(str(first["status"]), "queued")
+            # a run goes on with the other parts and projects when one part fails, and ends well
+            name = f"{self.project(project_id)['name']}: "
+            got = _loads(first.get("stats_json"), {})
+            said = (got.get("errors") or []) if isinstance(got, dict) else []
+            out["problems"] = [str(x).removeprefix(name) for x in said if str(x).startswith(name)]
         return out
 
     def project_proposals(self, project_id: str) -> list[Row]:
@@ -7011,7 +7948,7 @@ class AppModel:
         row = items.get_current(self.g.store, "kpi", kpi_id)
         if row is None:
             raise KeyError(f"no KPI {kpi_id}")
-        if not (self.can_run_jobs() or self.review.roles_for(self.actor, str(row["source_asset"]))):
+        if not self.can_define_kpi(str(row["source_asset"])):
             raise self._deny(
                 "find_kpi_fix",
                 "owner, engineer or admin",
@@ -7040,6 +7977,7 @@ class AppModel:
         definition: str,
         note: str = "",
         unit: str | None = None,
+        name: str | None = None,
     ) -> Row:
         from gaia.services.semantics.decide import fix_kpi
 
@@ -7053,6 +7991,7 @@ class AppModel:
             definition=definition,
             note=note,
             unit=unit,
+            name=name,
         )
         return self._own_formula_too(row, note)
 
@@ -7141,6 +8080,12 @@ class AppModel:
         live = ("approved", "published", "drifted")
         return self.g.store.select("gaia_kpis", {"is_current": True, "status": list(live)})
 
+    def _certified_under_a_change(self) -> list[Row]:
+        """The official version of each KPI with a change that waits: still the one in use."""
+        if not self.g.store.table_exists("gaia_kpis"):
+            return []
+        return self.kpis_in_use(self.g.store.select("gaia_kpis", {"is_current": True}))
+
     def kpis_about(self, text: str, tables: Collection[str] = (), limit: int = 3) -> list[Row]:
         """The official KPIs that a question is about, the nearest first: by the words they share. A KPI on one of the
         question's own tables wins over an equal one elsewhere."""
@@ -7164,6 +8109,45 @@ class AppModel:
         from gaia.services.semantics.today import same_as_official
 
         return same_as_official(name, asset, self._official_kpis(), sql) if name.strip() else None
+
+    def kpi_counts(self, asset: str, sql: str) -> list[str]:
+        """Which rows of the table a formula counts and which it leaves out, a sentence each."""
+        from gaia.services.semantics import counted
+        from gaia.services.semantics.sql import check_measure
+
+        if not sql.strip():
+            return []
+        may = not self.read_only() and self.can_view_values(asset)
+
+        def read() -> list[str]:
+            return counted.says(
+                self.g, asset, check_measure(self.g, asset, sql), self.column_names(asset), count=may
+            )
+
+        try:
+            return cast(list[str], self._kept_a_while(("kpi_counts", asset, sql, may), read))
+        except Exception as e:  # half typed
+            log.info("rows of a formula not counted: %s", scrub_error(e, 200))
+            return []
+
+    def kpi_beside(
+        self, name: str, asset: str, sql: str, drafts: Sequence[Row] = (), kpi_id: str = ""
+    ) -> str:
+        """That another KPI of the table is about the same thing and counts differently, or "". ``drafts``: what this
+        person drafted earlier and didn't add."""
+        from gaia.services.semantics import counted
+
+        if not name.strip() or not sql.strip():
+            return ""
+        first = ["published", "approved", "proposed", "needs_owner", "retired", "rejected"]
+        rows = [
+            k
+            for k in self.g.store.select("gaia_kpis", {"source_asset": asset, "is_current": True})
+            if k["status"] in first and k["kpi_id"] != kpi_id
+        ]
+        rows.sort(key=lambda k: first.index(str(k["status"])))
+        found = counted.beside(name, asset, sql, [*rows, *drafts], self.column_names(asset))
+        return found[1] if found else ""
 
     def kpi_words(self, asset: str, sql: str) -> str:
         """The formula as a sentence, to offer as its meaning. Nothing when it can't be said without SQL."""
@@ -7212,12 +8196,25 @@ class AppModel:
             str(a["asset_id"]): int(a.get("row_count_est") or 0) for a in self.g.store.select("gaia_assets")
         }
         named = self.table_names()
+        tables = self.kpi_tables()
+        about = {
+            a: (
+                said & columns.get(a.lower(), set()),
+                said & stems(f"{a.rsplit('.', 1)[-1]} {named.get(a, '')}"),
+            )
+            for a in tables
+        }
+        # a word that few tables have says more about where the KPI belongs than one that most of them have
+        tells = {
+            w: math.log(1 + len(tables) / n)
+            for w in said
+            if (n := sum(w in held | by_name for held, by_name in about.values()))
+        }
         found = []
-        for a in self.kpi_tables():
-            by_name = said & stems(f"{a.rsplit('.', 1)[-1]} {named.get(a, '')}")
-            held = said & columns.get(a.lower(), set())
+        for a, (held, by_name) in about.items():
             if held or by_name:
-                found.append((-2 * len(held) - len(by_name), -len(held | by_name), -size.get(a, 0), a, held | by_name))  # fmt: skip
+                fits = 2 * sum(tells[w] for w in sorted(held)) + sum(tells[w] for w in sorted(by_name))
+                found.append((-round(fits, 6), -len(held | by_name), -size.get(a, 0), a, held | by_name))
         found.sort(key=lambda x: x[:4])
         has = {a: h for *_, a, h in found}
 
@@ -7243,7 +8240,14 @@ class AppModel:
 
         made = made_tables(self.g)
         meanings = self.g.store.select("gaia_column_meanings", {"is_current": True})
-        got = find(text, self.assets(), meanings, {*made.built, *made.own})
+        rules = [
+            (str(r["asset_id"]), rule_words.said(r))
+            for r in self.g.store.select("gaia_dq_rules", {"is_current": True})
+            if r["status"] in (*WAITING, *DONE)
+        ]
+        got = find(
+            text, self.assets(), meanings, {*made.built, *made.own}, names=self.table_names(), rules=rules
+        )
 
         def said(tables: list[str]) -> str:
             some = [x.split(".", 1)[-1] for x in tables[:2]] + (
@@ -7261,14 +8265,18 @@ class AppModel:
         has = " and ".join(
             [", ".join(got.columns[:-1]), got.columns[-1]] if len(got.columns) > 1 else got.columns
         )
-        why = f"it has {has}" if has else "its name is in your sentence"
+        why = f"it has {has}" if has and not got.named else "its name is in your sentence"
+        if got.rule and not got.named:
+            why = f"it has a rule that says nearly the same: {got.rule.rstrip('.')}"
         near = f" It fits {said(got.others)} nearly as well." if got.others else ""
         return {"table": got.table, "why": f"Gaia picked this table because {why}.{near}"}
 
-    def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
-        """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178)."""
+    def draft_kpi(self, name: str, asset: str, words: str, *, elsewhere: bool = True) -> dict[str, Any]:
+        """A KPI's calculation from plain words, for the form; it is saved only when the person adds it (D-178).
+        ``asset`` in the answer is the table it is on: when the one asked for can't answer it, Gaia tries the others
+        that fit, unless the person wants this one (``elsewhere``)."""
         from gaia.llm.gateway import AIFailed, BudgetExceeded
-        from gaia.services.semantics.draft import kpi_from_words
+        from gaia.services.semantics.draft import NotOnThisTable, kpi_from_words
 
         if not self.can_define_kpi(asset):
             raise self._deny(
@@ -7278,17 +8286,36 @@ class AppModel:
             )
         if not words.strip():
             raise ValueError("Say how it is calculated.")
-        try:
+
+        def on(table: str) -> dict[str, Any]:
             got = kpi_from_words(
                 self.g,
                 self.g.gateway(run_id=None, module="semantics"),
-                asset,
+                table,
                 name.strip(),
                 words.strip()[:500],
-                show_value=self.can_view_values(asset),
+                show_value=self.can_view_values(table),
             )
-            got["copies"] = self.kpi_copies(asset, got["expression_sql"], name.strip(), got["unit"])
-            return got
+            got["copies"] = self.kpi_copies(table, got["expression_sql"], name.strip(), got["unit"])
+            return {**got, "asset": table}
+
+        try:
+            try:
+                return on(asset)
+            except NotOnThisTable as no:
+                fit = self.kpi_fit(f"{name} {words}")["tables"] if elsewhere else []
+                others = [str(x["asset"]) for x in fit if x["asset"] != asset]
+                for table in others:
+                    try:
+                        return on(table)
+                    except ValueError:  # it can't answer it either
+                        continue
+                if not others:
+                    raise
+                called = self.table_names()
+                looked = [called.get(a) or a.split(".", 1)[-1] for a in others]
+                also = " and ".join([", ".join(looked[:-1]), looked[-1]] if len(looked) > 1 else looked)
+                raise NotOnThisTable(f"{no} Gaia also tried {also}, which can't answer it either.") from no
         except BudgetExceeded as e:
             raise ValueError(
                 "The AI budget for this month is used up. Write the calculation yourself."
@@ -7309,6 +8336,52 @@ class AppModel:
         if why := not_a_number(self.g, asset, sql):
             raise ValueError(why)
         return value_today(self.g, asset, sql)
+
+    def kpi_change(self, kpi_id: str, sql: str, unit: str | None = None) -> tuple[str, str]:
+        """What a KPI comes to today, and what it would with this formula, in words: (now, then). Saves nothing."""
+        from gaia.services.semantics.decide import unit_after
+        from gaia.services.semantics.sql import check_measure
+
+        row = self.review.get("kpi", kpi_id)
+        sql = check_measure(self.g, str(row["source_asset"]), sql)
+        new = {**row, "expression_sql": sql, "unit": None, **unit_after(self.g, row, sql, unit)}
+        return self._kpi_today(row), self._kpi_today(new)
+
+    def undo_kpi_change(self, kpi_id: str, saved: int) -> Row:
+        """Put back what a KPI was before this person saved version ``saved`` of it, as a new version."""
+        row = self.review.get("kpi", kpi_id)
+        if int(row["version"]) != saved or str(row.get("reviewer")) != self.actor.name:
+            raise ValueError("This KPI has changed since, so it can't be undone here. Open it to change it.")
+        hist = items.history(self.g.store, "kpi", kpi_id)
+        old = next(
+            (
+                h
+                for h in sorted(hist, key=lambda h: -int(h["version"]))
+                if int(h["version"]) < saved and h["status"] in ("approved", "published", "superseded")
+            ),
+            None,
+        )
+        if old is None:
+            raise ValueError("There is no earlier version of this KPI to put back.")
+        from gaia.services.semantics.decide import fix_kpi
+
+        note = f"put back version {old['version']}"
+        row = fix_kpi(
+            self.g,
+            self.review,
+            kpi_id,
+            self.actor,
+            expression_sql=str(old["expression_sql"]),
+            dimensions=[
+                d.get("expr", d) if isinstance(d, dict) else d
+                for d in items.loads(old["dimensions_json"], []) or []
+            ],
+            definition=str(old.get("business_definition") or ""),
+            note=note,
+            name=str(old["name"]),
+            back=old,
+        )
+        return self._own_formula_too(row, note)
 
     def define_kpi(
         self,
@@ -7591,6 +8664,11 @@ class AppModel:
         own = {"business_rule": "Business rules", "match_set": "Match records"}
         by = Counter(own.get(str(r["item_type"])) or MODULE_SCREEN[r["module"]] for r in rows)
         return {"Review queue": len(rows), **{k: n for k, n in by.items() if n}}
+
+    def waiting_in(self, module: str) -> int:
+        """How many drafts of ``module`` wait for a person: they leave To review while it is turned off."""
+        s = self.g.store
+        return len(s.select(items.QUEUE_VIEW, {"module": module})) if s.table_exists(items.QUEUE_VIEW) else 0
 
     def ask_help(
         self, question: str, page: str = "", step: str = "", earlier: list[tuple[str, str]] | None = None
@@ -7918,8 +8996,13 @@ class AppModel:
                 Step(
                     "sync",
                     "Keep in sync",
-                    c["published"] > 0 and drift == 0 and ran("gaia-core-drift"),
-                    f"{drift} changed outside Gaia" if drift else "",
+                    # open only while somebody has to choose: a check that hasn't run yet asks nothing of anyone
+                    live > 0 and drift == 0,
+                    f"{drift} changed outside Gaia"
+                    if drift
+                    else ""
+                    if ran("gaia-core-drift")
+                    else "Gaia checks this by itself",
                 ),
             ]
         if module == "quality":
@@ -7929,6 +9012,7 @@ class AppModel:
             open_inc = sum(1 for i in q["incidents"] if i["status"] in ("open", "acknowledged"))
             checked = bool(q["results"])
             ran_ids = {str(r["rule_id"]) for r in q["results"]}
+            drafts = len(self.corrections_waiting())
             unrun = sum(
                 1
                 for r in s.select("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]})
@@ -7964,13 +9048,25 @@ class AppModel:
                     "Fix what fails",
                     checked and failing == 0 and open_inc == 0,
                     ", ".join(
-                        [f"{_n(failing, 'rule')} failing", *([_n(open_inc, "problem")] if open_inc else [])]
+                        [
+                            f"{_n(failing, 'rule')} failing",
+                            *([_n(open_inc, "problem")] if open_inc else []),
+                            *([f"{_n(drafts, 'correction')} to decide"] if drafts else []),
+                        ]
                     )
                     if checked
                     else "Nothing checked yet",
                 ),
             ]
         if module == "mapping":
+
+            def proposed_none() -> str:
+                """Under the step whose run ended without one mapping for this table."""
+                said = not_yet("gaia-map-propose")
+                if project and said == "Not run yet" and self.propose_status(project).get("problems"):
+                    return "Couldn't finish"
+                return said
+
             projects = len(self.mapping_projects())
             mp, jn, art = (
                 self._mapping_counts(project)
@@ -8018,7 +9114,7 @@ class AppModel:
                     mp["total"] > 0 and not proposing,
                     f"{_n(mp['total'], 'mapping')}, {_n(jn['total'], 'join')}"
                     if mp["total"] and not proposing
-                    else not_yet("gaia-map-propose"),
+                    else proposed_none(),
                 ),
                 Step(
                     "review",
@@ -8364,18 +9460,22 @@ class AppModel:
         from gaia.services import governance
 
         out = []
-        for r in self._controls():
+        rows = self._controls()
+        under = governance.in_force(self.g, [r for r in rows if r["status"] in WAITING])
+        for r in rows:
             own = governance.proposer(r) == self.actor.name and not self.alone()
             if r["status"] not in WAITING or governance.unchecked(r) or own:
                 continue
             if not self.can_approve_access(str(r["asset_id"])):
                 continue
             c, checking = governance.expected(self.g, r)
+            on_it = under.get(str(r["control_id"]))
+            blind = self._blind([r, on_it] if on_it else [r])
             sees = who_sees(
                 c,
                 _loads(r.get("before_json"), {}) or {},
                 name_category(str(r.get("column_name") or "")),
-                self._blind([r]),
+                blind,
                 checking,
             )
             out.append(
@@ -8391,7 +9491,7 @@ class AppModel:
                     else None,
                     "by": governance.proposer(r),
                     "summary": str(r.get("summary") or ""),
-                    "warnings": governance.warnings_of(r),
+                    "warnings": governance.before_approving(r, on_it, blind),
                 }
             )
         return out
@@ -8582,8 +9682,12 @@ class AppModel:
         from gaia.domain.sensitivity import name_category
         from gaia.services import governance
 
-        blind = self._blind([row])
+        on_it = governance.in_force(self.g, [row]).get(str(row["control_id"]))
+        blind = self._blind([row, on_it] if on_it else [row])
         c, checking = governance.expected(self.g, row)
+        known = _loads(row.get("impact_json"), {}) or {}
+        if on_it and "days" not in known:  # not checked yet: who read it when the one in place was
+            known = {**(_loads(on_it.get("impact_json"), {}) or {}), **known}
         return {
             "sees": who_sees(
                 c,
@@ -8596,8 +9700,11 @@ class AppModel:
             "evidence": [str(x) for x in _loads(row.get("evidence_json"), []) or []],
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": {
-                **(_loads(row.get("impact_json"), {}) or {}),
-                "warnings": governance.warnings_of(row),
+                **known,
+                "warnings": [
+                    *governance.before_unmasking(self.g, row),
+                    *governance.before_approving(row, on_it, blind),
+                ],
             },
             "unchecked": governance.unchecked(row),
             "needs": governance.not_chosen(self.g, governance.control_of(row)),
@@ -8752,7 +9859,7 @@ class AppModel:
         self._admin("save_settings")
         if section == "governance":
             self._mask_groups(values.get("clear_groups") or [], self.g.cfg.governance.clear_groups)
-        before = _dump(getattr(self.g.cfg, section, None))
+        before, saw = _dump(getattr(self.g.cfg, section, None)), self._clear_groups()
         self.g.cfg = settings_svc.save(self.g.store, self.base_cfg, section, values, self.actor.name, note)
         changed = settings_svc.sensitive_changes(section, before, _dump(getattr(self.g.cfg, section, None)))
         if changed:
@@ -8760,11 +9867,12 @@ class AppModel:
 
             sender: Any = self.g.extras.get("sender")
             notify.settings_notice(self.g, section, changed, self.actor.name, note, sender=sender)
-        self._masks_follow(section)
+        self._masks_follow(section, saw)
         return True
 
-    def _masks_follow(self, section: str) -> None:
-        """The masks that wait say and do what is chosen now, from the moment it is saved."""
+    def _masks_follow(self, section: str, saw: list[str]) -> None:
+        """The masks that wait say and do what is chosen now, from the moment it is saved. For the ones on a table
+        the change is proposed at once when other people than ``saw`` are to see real values."""
         from gaia.services import governance
 
         if section not in ("governance", "privacy") or not self.g.store.table_exists(governance.TABLE):
@@ -8773,6 +9881,49 @@ class AppModel:
             governance.follow_choices(self.g, self.actor.name)
         except Exception as e:  # the choices are saved; approval brings a mask up to date by itself
             log.warning("couldn't bring the waiting masks up to date: %s", scrub_error(e))
+        if set(saw) == set(self._clear_groups()):
+            return
+        try:
+            asked = governance.follow_in_place(self.g, self.actor.name)
+            if first := next((r for r in asked if governance.unchecked(r)), None):
+                self._proposed(first)  # one run of the apply job reads every table
+        except Exception as e:  # the next check of the tables proposes them
+            log.warning("couldn't propose the new people for the masks in place: %s", scrub_error(e))
+
+    def still_sees(self) -> dict[str, list[dict[str, Any]]]:
+        """Masks on the tables that show real values to other people than chosen in settings. ``old``: they follow the
+        settings, and ``waits`` says whether a change to decide on ends it. ``chosen``: somebody chose those people for that column."""
+        out: dict[str, list[dict[str, Any]]] = {"old": [], "chosen": []}
+        now = {x.lower() for x in self._clear_groups()}
+        controls = self._controls()
+        then = {  # whom the version that waits shows them to
+            str(r["control_id"]): {str(x).lower() for x in p.get("clear_groups") or []}
+            for r in controls
+            if r["operation"] == "apply"
+            for p in [_loads(r.get("params_json"), {}) or {}]
+        }
+        for r in self._kept(controls):
+            p = _loads(r.get("params_json"), {}) or {}
+            who = [str(x) for x in p.get("clear_groups") or [] if str(x).lower() not in now]
+            if r["kind"] == "mask" and who:
+                kind = "old" if p.get("groups_from") == "settings" else "chosen"
+                ends = r.get("change_waiting") == "apply" and not {x.lower() for x in who} & then.get(
+                    str(r["control_id"]), set()
+                )
+                out[kind].append(
+                    {"who": who, "asset": str(r["asset_id"]), "column": str(r["column_name"])}
+                    | {"waits": ends}
+                )
+        return out
+
+    def named_in_masks(self, name: str) -> int:
+        """How many columns show this person or group real values by name, whatever their role in Gaia is."""
+        n = 0
+        for r in self._kept(self._controls()):
+            p = _loads(r.get("params_json"), {}) or {}
+            named = [*(p.get("clear_groups") or []), *(p.get("full_access_groups") or [])]
+            n += r["kind"] in ("mask", "row_filter") and name.lower() in {str(x).lower() for x in named}
+        return n
 
     def save_settings_all(self, changes: dict[str, dict[str, Any]], note: str = "") -> list[str]:
         """One Save of a Settings page (D-176): every section is checked first, then each is saved."""
@@ -8839,6 +9990,19 @@ class AppModel:
                         "note": r.get("note") or "",
                     }
                 )
+        for w in self.masking_windows(200):
+            off = str(w.get("state")) == "off"
+            out.append(
+                {
+                    "at": str(w.get("recorded_at") or ""),
+                    "who": w.get("actor"),
+                    "section": "privacy",
+                    "field": "masking",
+                    "before": off,
+                    "after": not off,
+                    "note": w.get("reason") or "",
+                }
+            )
         for r in self.g.store.select("gaia_audit_log", {"entity_type": "module"}):
             act = str(r.get("action") or "").split(" ")[0]
             if act in ("install", "uninstall"):
@@ -8873,7 +10037,9 @@ class AppModel:
             on = [m for m in items.installed_modules(self.g.store) if m != "core"]
         except Exception:
             on = []
-        areas = len(cfg.ownership.domains)
+        coming = [m for m in MODULES if m not in on and module_setup.being_set_up(self.g, m)]
+        own = self.ownership()
+        areas, nobody = len(own["domains"]), own["places"]
         locked: list[str] = settings_svc.waiting_for_grants(self.g.store) if must else []
         return [
             {
@@ -8907,8 +10073,10 @@ class AppModel:
                 "title": "Say who knows the data",
                 "button": "Add people",
                 "later": True,
-                "done": bool(areas),
+                "done": bool(areas and cfg.scope.include and not nobody),
                 "detail": f"{_n(areas, 'area')} with someone to ask."
+                if areas and not nobody
+                else f"Nobody yet for {_few(nobody)}. Gaia asks you about those tables."
                 if areas
                 else "Gaia asks them what it can't work out. Until you add someone, it asks you.",
             },
@@ -8920,6 +10088,8 @@ class AppModel:
                 "done": bool(on),
                 "detail": "Turned on: " + ", ".join(MODULE_NAMES.get(x, x) for x in on) + "."
                 if on
+                else "Being turned on: " + ", ".join(MODULE_NAMES.get(x, x) for x in coming) + "."
+                if coming
                 else "Data quality, combining tables, KPIs, pipelines or access. Gaia describes your data without any of them.",
             },
             {
@@ -8929,6 +10099,9 @@ class AppModel:
                 "locked": locked,
                 "detail": "This starts by itself once the first three steps are done, and takes about a minute for each table."
                 if not must
+                else f"Gaia is trying to read {_few(locked)} now. If it can't, someone who manages it in Databricks runs "
+                "a script first."
+                if locked and job_state.state(self.g, "gaia-core-discover").busy
                 else f"Gaia can't read {_few(locked)} yet. Someone who manages it in Databricks runs a script first."
                 if locked
                 else "This takes about a minute for each table. Your first questions show here when it's done.",
@@ -8940,7 +10113,9 @@ class AppModel:
         that isn't done, among those this company uses."""
         by = {x["key"]: x for x in command["modules"]}
         read = int(command["assets_in_scope"] or 0)
-        areas = len(self.g.cfg.ownership.domains)
+        own = self.ownership()
+        areas, known = len(own["domains"]), own["tables"] - len(own["uncovered"])
+        asked = bool(areas and not own["uncovered"])
         columns, approved = int(command["columns"] or 0), int(command["columns_approved"] or 0)
         out: list[dict[str, Any]] = [
             {
@@ -8954,11 +10129,13 @@ class AppModel:
                 "key": "people",
                 "title": "Say who knows it",
                 "line": f"{_n(areas, 'area')} with someone to ask"
+                if asked
+                else f"{known:,} of {_n(own['tables'], 'table')} with someone to ask"
                 if areas
                 else "Nobody yet, so Gaia asks you",
                 "screen": "Settings",
                 # once people are answering without anyone being named, this no longer holds the path up
-                "state": "done" if areas else "later" if approved else "todo",
+                "state": "done" if asked else "later" if approved else "todo",
             },
         ]
         for key, title in JOURNEY:
@@ -8994,9 +10171,10 @@ class AppModel:
 
     def reset_settings(self, section: str, keys: list[str] | None = None, note: str = "") -> bool:
         self._admin("reset_settings")
+        saw = self._clear_groups()
         settings_svc.reset(self.g.store, section, self.actor.name, keys, note)
         self.g.cfg = settings_svc.effective(self.base_cfg, self.g.store)
-        self._masks_follow(section)
+        self._masks_follow(section, saw)
         return True
 
     @property
@@ -9052,8 +10230,9 @@ class AppModel:
             return True
         if not version:
             return self.reset_settings(section, None, note)
+        saw = self._clear_groups()
         self.g.cfg = settings_svc.revert(self.g.store, self.base_cfg, section, version, self.actor.name, note)
-        self._masks_follow(section)
+        self._masks_follow(section, saw)
         return True
 
     def scope_catalog(self) -> dict[str, Any]:
@@ -9138,7 +10317,7 @@ class AppModel:
         needs = new_schemas or [
             c for c in new_catalogs if not any(s.startswith(c + ".") for s in new_schemas)
         ]
-        # no script can open what isn't there
+        # probably a wrong name: the page says so, and gives the grants for it apart from these
         gone = self.not_there(needs)
         return {
             "not_there": gone,
@@ -9153,8 +10332,8 @@ class AppModel:
         }
 
     def not_there(self, places: Iterable[str]) -> dict[str, str]:
-        """The schemas and catalogs among ``places`` that Databricks says don't exist, each with the name that looks
-        most like it, or "". One Gaia may not see is not among them."""
+        """The schemas and catalogs among ``places`` that Databricks doesn't find, each with the name that looks most
+        like it, or "". It can also answer that for one Gaia may not see, so say both."""
         w: Any = self.g.extras.get("workspace")
         if w is None:
             return {}
@@ -9263,7 +10442,7 @@ class AppModel:
             return os.environ["GAIA_JOB_PRINCIPAL"]
         run_as = getattr(self.g.runtime, "job_run_as", None)
         try:
-            who = run_as(PUBLISH_JOB) if callable(run_as) else None
+            who = snapshot.once(("job_run_as",), lambda: run_as(PUBLISH_JOB)) if callable(run_as) else None
         except Exception:
             who = None
         return who or self.g.runtime.current_principal()
@@ -9834,6 +11013,11 @@ class AppModel:
         state = status(run_id) if callable(status) else None
         return {"run_id": run_id, "at": rs[0].get("event_at"), **(state or {"state": "started"})}
 
+    def modules_ahead(self) -> None:
+        """Fetch together what ``last_module_action`` reads for each module."""
+        reads = [module_setup.last_read(x) for x in MODULES]
+        snapshot.together(self.g.store, reads)
+
     def last_module_action(self, module: str) -> dict[str, Any] | None:
         """The latest time ``module`` was turned on or off here, with its job's state when readable."""
         self._admin("settings")
@@ -10375,7 +11559,14 @@ class AppModel:
 
         if not self.g.store.table_exists(GLOSSARY_VIEW):
             refresh_glossary_view(self.g.store)
-        return self.g.store.select(GLOSSARY_VIEW, order_by="term")
+        rows = self.g.store.select(GLOSSARY_VIEW, order_by="term")
+        also = {
+            str(t["term"]): ", ".join(str(x) for x in items.loads(t.get("synonyms_json"), []) or [])
+            for t in self.g.store.select("gaia_glossary_terms")
+        }  # the view leaves the other names out
+        return [
+            {**r, "synonyms": also.get(str(r["term"]), "")} if r["kind"] == "glossary" else r for r in rows
+        ]
 
     def can_edit_glossary(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
@@ -10426,10 +11617,55 @@ class AppModel:
 
     # -- business ownership (D-074) -----------------------------------------------------------------
     def ownership(self) -> dict[str, Any]:
-        """Domains, plus the in-scope tables no domain covers yet."""
-        domains = [d.model_dump() for d in self.g.cfg.ownership.domains]
-        uncovered = [a for a in self.assets() if domain_for(self.g, a) is None]
-        return {"domains": domains, "uncovered": uncovered, "tables": len(self.assets())}
+        """Domains, plus the in-scope tables no domain covers yet. ``places``: where those are, which before the
+        first read is what was chosen. ``empty``: the patterns no table is in."""
+        doms, tables = self.g.cfg.ownership.domains, self.assets()
+        uncovered = [a for a in tables if domain_for(self.g, a) is None]
+        chosen = [] if tables else list(self.g.cfg.scope.include)
+        places = {a.rsplit(".", 1)[0] for a in uncovered}
+        places |= {
+            x.rsplit(".", 1)[0] for x in map(_whole, chosen) if x != "*" and domain_for(self.g, x) is None
+        }
+        empty = {p for d in doms for p in d.tables if tables and not any(_fits(t, p) for t in tables)}
+        return {
+            "domains": [d.model_dump() for d in doms],
+            "uncovered": uncovered,
+            "tables": len(tables),
+            "places": sorted(places),
+            "empty": empty,
+        }
+
+    def area_tables(self, patterns: Iterable[str]) -> list[str]:
+        """An area's tables as full patterns. A short name, such as ``crm``, becomes the one place it fits among what
+        Gaia reads. One that fits none or several is refused, with what there is to choose from."""
+        read = [_whole(x) for x in (self.assets() or self.g.cfg.scope.include)]
+        spots: dict[str, set[str]] = {}
+        for x in read:
+            if x.count(".") != 2:
+                continue
+            cat, sch, table = x.split(".")
+            whole: dict[str, tuple[str, ...]] = {f"{cat}.*": (cat, f"{cat}.*")}
+            if sch != "*":
+                whole[f"{cat}.{sch}.*"] = (sch, f"{sch}.*", f"{cat}.{sch}")
+            if table != "*":
+                whole[x] = (table, f"{sch}.{table}")
+            for full, names in whole.items():
+                for name in names:
+                    spots.setdefault(name.lower(), set()).add(full)
+        out: list[str] = []
+        for p in patterns:
+            if any(_fits(x, p) for x in read) or p.count(".") >= 2 or not read:
+                out.append(p)  # a full name may be for tables Gaia reads later
+                continue
+            fits = sorted(spots.get(p.lower(), ()))
+            if len(fits) != 1:
+                have = fits or sorted({f"{x.rsplit('.', 1)[0]}.*" for x in read if x.count(".") == 2})
+                raise ValueError(
+                    (f"“{p}” fits more than one place" if fits else f"Gaia reads no table called “{p}”")
+                    + f". Write the full name, such as {_few([x.removesuffix('.*') for x in have])}."
+                )
+            out.append(fits[0])
+        return list(dict.fromkeys(out))
 
     def owner_of(self, asset: str) -> Ownership:
         return owner_for(self.g, asset)
@@ -10473,6 +11709,10 @@ class AppModel:
         names = [str(d["name"]).lower() for d in clean]
         if len(names) != len(set(names)):
             raise ValueError("Each area needs its own name.")
+        before = [list(d.tables) for d in self.g.cfg.ownership.domains]
+        for d in clean:
+            if d["tables"] not in before:  # an area saved earlier doesn't stop another one now
+                d["tables"] = self.area_tables(d["tables"] or [])
         tables = {str(r["asset"]) for r in self.review.queue()}
         was = {t: owner_for(self.g, t).reviewer for t in tables}
         self.save_settings("ownership", {"domains": clean}, note)
@@ -10725,10 +11965,22 @@ class AppModel:
         out |= {str(r["principal"]) for r in self.g.store.select("gaia_roles", {"role": "owner"})}
         return sorted(out, key=str.lower)
 
-    def role_holders(self) -> list[str]:
-        """Everyone who was given a role that lets them decide something, to suggest when someone is asked."""
-        rows = self.g.store.select("gaia_roles")
-        return sorted({str(r["principal"]) for r in rows if r["role"] != "viewer"}, key=str.lower)
+    def can_answer(self, who: str) -> bool:
+        """Whether ``who`` sees a question that is sent to them and can answer it: anybody with a role in Gaia, except
+        an auditor, who only reads the audit log. A group whose members Gaia can't read counts by its own roles."""
+        given = self.g.store.select("gaia_roles")
+        held = {str(r["principal"]) for r in given}
+        held |= {s for d in self.review.domains() for s in d.stewards}
+        me = who.strip().lower()
+        groups = [x for x in held if "@" not in x and me in {n.lower() for n in self._members(x) or []}]
+        roles = self.review.roles_for(Actor(name=who.strip(), groups=groups), None, given=given)
+        return bool(roles - {Role.AUDITOR})
+
+    def answerers(self) -> list[str]:
+        """Everyone Gaia knows who would see a question sent to them and can answer it. Not this person: they
+        have it already."""
+        names = {str(r["principal"]) for r in self.g.store.select("gaia_roles")} | set(self.reviewers())
+        return sorted((x for x in names if not self.is_me(x) and self.can_answer(x)), key=str.lower)
 
     def add_role(self, principal: str, role: str, scope: str = "*", reason: str = "") -> None:
         from gaia.services import roles
@@ -10924,6 +12176,12 @@ class AppModel:
 
         return library(self.g.store)
 
+    def rules_written_out(self, rules: list[Row]) -> dict[str, list[str]]:
+        """Rule -> the official KPIs that have its condition in their own formula without using the rule."""
+        from gaia.services.business_rules import same_condition
+
+        return same_condition(self.g.store, rules)
+
     def can_edit_rules(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})
 
@@ -10945,22 +12203,116 @@ class AppModel:
         }
 
     def rule_matches(self, row: Row) -> dict[str, Any]:
-        """How many rows a waiting rule matches today, and why none when it can't match any: ``rows``, ``matching``,
-        ``never`` and ``problem``. Empty for a rule that doesn't say which rows count. Kept for ten minutes."""
-        from gaia.services import rule_counts
+        """What the formula of a waiting rule gives today: ``rows`` and ``matching``, why none when it can't match any
+        (``never``), the values it gives when it isn't a yes or no (``groups``), and ``error``, why it can't be used.
+        Empty for a rule without a formula."""
+        got = self._rule_tried(row)
+        out = {
+            k: getattr(got, k) for k in ("rows", "matching", "never", "problem", "error", "table", "kinds")
+        }
+        return {**out, "groups": got.groups} if any(out.values()) else {}
 
-        key = (str(row["rule_id"]), row.get("version"), str(row.get("expression_sql") or ""))
-        kept: Any = self.g.extras.setdefault("rule_matches", {})
-        if (had := kept.get(key)) and time.monotonic() - had[0] < 600:
-            return dict(had[1])
-        got = rule_counts.count(self.g, row)
-        out = (
-            {}
-            if got is None
-            else {"rows": got.rows, "matching": got.matching, "never": got.never, "problem": got.problem}
+    def _rule_tried(self, row: Row) -> Any:
+        """The formula tried on today's data, with a few rows of each side masked for the page. Kept for ten minutes,
+        and a failure for one."""
+        from gaia.services import masking_window, rule_counts
+        from gaia.services.masking import column_value
+
+        masking_window.refresh(self.g)
+        key = (
+            str(row.get("rule_id")),
+            row.get("asset_id"),
+            str(row.get("expression_sql") or ""),
+            str(row.get("inputs_json") or ""),
+            row.get("rule_type"),
+            self.g.privacy_fingerprint(),
         )
-        kept[key] = (time.monotonic(), out)
+        kept: Any = self.g.extras.setdefault("rule_matches", {})
+        if (had := kept.get(key)) and time.monotonic() - had[0] < (60 if had[1].error else 600):
+            return had[1]
+        got = rule_counts.count(self.g, row, examples=True) or rule_counts.Counted()
+        privacy = self.g.cfg.privacy
+        got = rule_counts.shown(
+            self.g,
+            got,
+            lambda v, c, verdict: column_value(v, c.split(".")[-1], verdict, privacy),
+            verdict=self._display_verdict,
+        )
+        kept[key] = (time.monotonic(), got)
+        return got
+
+    def rule_rows(self, row: Row) -> dict[str, Any]:
+        """A few rows that match a waiting rule (``yes``) and a few that don't (``no``), hidden and logged as rows are
+        everywhere; ``withheld`` says why there are none, and ``hidden`` which columns are masked."""
+        got = self._rule_tried(row)
+        out: dict[str, Any] = {"yes": got.yes, "no": got.no, "withheld": "", "hidden": got.hidden}
+        if self.read_only() or not (got.yes or got.no):
+            return {"yes": [], "no": [], "withheld": "", "hidden": {}}
+        tables = {".".join(c.split(".")[:3]) for c in got.columns.values()}
+        if not all(self.can_view_values(t) for t in tables):
+            return {"yes": [], "no": [], "withheld": VALUES_WITHHELD, "hidden": {}}
+        for t in sorted(tables):
+            mine = [n for n, c in got.columns.items() if c.startswith(f"{t}.")]
+            samples = [{got.columns[n].split(".")[-1]: r.get(n) for n in mine} for r in (*got.yes, *got.no)]
+            d: dict[str, Any] = {"row": row, "asset": t, "dry_run": {"samples": samples}}
+            self._guard_values("business_rule", str(row["rule_id"]), d, like="dq_rule")
+            if held := d.get("values_withheld"):
+                return {"yes": [], "no": [], "withheld": held, "hidden": {}}
         return out
+
+    def rule_question(self, row: Row) -> Any:
+        """What Gaia asks about the formula of a waiting rule after a second look at it, or None."""
+        from gaia.services import rule_look
+
+        if row.get("status") not in items.WAITING or not row.get("expression_sql"):
+            return None
+        full = (
+            row
+            if row.get("inputs_json") is not None
+            else self.review.get("business_rule", str(row["rule_id"]))
+        )
+        return rule_look.open_question(self.g, full)
+
+    def answer_rule_question(self, rule_id: str, yes: bool) -> Row:
+        """Yes takes the formula Gaia recommends; no keeps the one the rule has."""
+        from gaia.services import rule_look
+
+        row = self.review.get("business_rule", rule_id)
+        may = self.review.may(self.actor, row, "business_rule", "approve")
+        if not (may or self.can_edit_rules()):
+            raise self._deny(
+                "answer_rule_question",
+                "admin, engineer or owner",
+                "only admins, engineers and owners change business rules",
+                "business_rule",
+                rule_id,
+            )
+        return rule_look.answer(self.g, row, yes, self.actor.name)
+
+    def rule_doubts(self, row: Row) -> dict[str, Any] | None:
+        """What speaks against a waiting business rule, and what Gaia recommends then: ``verdict``, ``why`` (a
+        sentence each) and ``says``. None when nothing does."""
+        from gaia.services import rule_check, rule_look
+        from gaia.services.rule_counts import Counted
+
+        if row.get("status") not in items.WAITING or not row.get("expression_sql"):
+            return None
+
+        def counts(r: Row) -> Counted:
+            return Counted(**self.rule_matches(r))
+
+        try:
+            found = rule_check.check(self.g, row, counts)
+        except Exception as e:  # the page works without it
+            log.info("nothing said against %s: %s", row.get("rule_id"), scrub_error(e, 200))
+            return None
+        if found.doubts and rule_look.asked(self.g, row):  # its question says that already, or was answered
+            found.doubts = []
+        if not found.any:
+            return None
+        why = [*found.doubts, *([found.broken] if found.broken else []), *found.against]
+        verdict = "reject" if found.reject else "change" if found.doubts else "approve"
+        return {"verdict": verdict, "why": why, "says": found.advice, "edits": None}
 
     def rule_uses(self, rule_id: str) -> list[dict[str, Any]]:
         from gaia.services.business_rules import impact
@@ -10991,10 +12343,20 @@ class AppModel:
         from gaia.services.rule_inputs import work_out
 
         mine = set(self.assets())
+        rows = [
+            r
+            for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
+            if r["asset_id"] in mine
+        ]
+        # a column whose meaning was turned down is still a column, and so is one without a meaning yet: without
+        # them a name that several tables have looked as if only one had it
+        if unread := sorted(mine - {str(r["asset_id"]) for r in rows}):
+            rows += self.g.store.select("gaia_profiles", {"asset_id": unread})
         columns = {
             f"{r['asset_id']}.{ref_of(str(r['column_name']))}": r.get("business_name")
-            for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
-            if r["asset_id"] in mine and r["status"] not in ("rejected", "retired")
+            if r.get("status") not in ("rejected", "retired")
+            else None
+            for r in rows
         }
         return work_out(sql, columns, table=table, known=known)
 
@@ -11045,7 +12407,20 @@ class AppModel:
             owner=owner.strip() or None,
             origin="typed",
         )
+        from gaia.services import rule_counts
         from gaia.services.business_rules import rule_asset
+
+        tried = rule_counts.count(
+            self.g,
+            {
+                "rule_id": rule.name,
+                "rule_type": rule.rule_type,
+                "expression_sql": rule.expression_sql,
+                "inputs_json": items.dumps([i.model_dump() for i in rule.inputs]),
+            },
+        )
+        if tried is not None and tried.error:
+            raise ValueError(f"The SQL can't run, so nothing was saved. {tried.error}")
 
         asset = rule_asset(rule)
         return propose_rule(

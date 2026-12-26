@@ -25,7 +25,8 @@ Type a few letters and pick a result to open it. **Ask Gaia** beside it opens he
 
 **Getting help.** Press **Ask Gaia** at the top of any page (on a phone, the chat bubble). It explains the page and the step you have open, and answers
 questions you type, such as "how do I undo an approval?". Answers come from this guide and Gaia's own help. The chat
-can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. When an answer
+can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. Don't type
+names or personal details: Gaia hides dates and long codes before the AI reads your question, but not a name. When an answer
 is written by AI, it says so. If the AI budget is nearly used up, or an admin has turned the AI off for help, you get
 the closest written answer instead. **Help** in the menu has the same chat, common questions, the words Gaia uses and
 this guide.
@@ -360,7 +361,8 @@ confidence, or **Assigned to me**.
 ### Rows a decision leaves out
 
 Some decisions leave rows out of a table: a filter, a join that keeps only matches, code that keeps one row per key, a
-pipeline check that sets failing rows aside, or a correction that drops copies. Before you approve one, Gaia opens
+pipeline check that sets failing rows aside, a business rule that says which rows count, or a correction that drops
+copies. For a business rule this comes when its formula is approved, after its words. Before you approve one, Gaia opens
 **Look at these rows first** with the exact rows, why each group goes and how many there are in all. Personal data is
 masked. Nothing happens until you press **Leave these rows out and approve**. When nothing would be left out today,
 there is no window. These decisions are never part of **Approve all**.
@@ -868,11 +870,11 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 | Section | What it controls |
 |---|---|
 | **Tables** | Which tables Gaia looks at. Before you save, it lists by name which tables come in and which drop out. Tables Gaia built are included until you leave them out. The dev, production, quarantine and check tables its pipelines write are left out unless you name one in full. A new catalog or schema shows the grants to run, and waits for them until Gaia can read it. |
-| **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping: turn both on together and Pipelines starts by itself when Mapping is ready. Mapping, KPIs, Pipelines and Governance need their schema set first. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
+| **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping: turn both on together and Pipelines starts by itself when Mapping is ready. Mapping, KPIs, Pipelines and Governance need a schema to write to, and Gaia suggests one. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
 | **Schedules** | When each Gaia job runs, its time zone, its next run in your own time, and turning one off. It also lists what starts without a schedule. Changes survive Gaia updates. Saving starts a small job that applies it. |
 | **Alerts** | The Teams or Slack webhooks for the daily summary and for problems, with **Send a test**, and who gets an email when a Gaia job fails. Gaia puts a webhook address straight into Databricks secrets (scope `gaia`) and never shows it again. |
 | **Users and roles** | Every person and group with their roles, to add, change or remove. Who is an admin, engineer, business owner, security approver, auditor or viewer, and for which tables. |
-| **Business owners** | Areas: their tables, the accountable owner, and the helpers who decide for them. When an area gets new helpers, its waiting decisions move to them. |
+| **Business owners** | Areas: their tables, the accountable owner, and the helpers who decide for them. A schema's name is enough for the tables, such as crm: Gaia fills in the rest, or says what there is to choose from. When an area gets new helpers, its waiting decisions move to them. |
 | **Models and budget** | The model endpoints, with **Test the connection** (it tests the app's access; jobs use the grants), and the AI budget per run and per month. |
 | **Privacy** | Whether sample values go to the model, how many, which tags mean personal data, and the group that may read Gaia's copies of personal data. **Mask personal data** is always on; to see real values for a while, turn it off with a reason and a length (up to the limit set here). A banner shows on every page until it turns back on. |
 | **Review and publishing** | How sure Gaia must be for one-click approval, when to ask owners, how catalog comments look, table descriptions, keys, and governed mode. |

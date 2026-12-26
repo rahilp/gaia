@@ -7,6 +7,7 @@ pauses, pull requests) runs in the job, as the app has no rights on pipelines or
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from functools import partial
 from typing import Any
 
@@ -16,6 +17,7 @@ from gaia.domain.review import Actor
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
+from gaia.services.job_state import when
 from gaia.services.review import ReviewService
 
 TABLE = "gaia_pipeline_requests"
@@ -34,8 +36,9 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         ReleaseError,
         _approved,
         deployed,
-        dev_failed,
         no_place,
+        not_run_in_dev,
+        open_edits,
         running_code,
         second_promoter,
     )
@@ -64,12 +67,11 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         if (items.get_current(g.store, "pipeline", pid) or {}).get("status") == "retired":
             raise ReleaseError("This pipeline was retired. Reopen it before you release it.")
         art = _approved(g, pid)
-        dev = deployed(g, pid).get("dev")
-        if dev is None or dev.code_hash != art["code_hash"]:
-            raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
-        if dev_failed(art):
-            raise ReleaseError("This version's last run in dev failed. Test it again before promoting it.")
+        if why := not_run_in_dev(g, pid, art):
+            raise ReleaseError(why)
         if why := no_place(g, pid):
+            raise ReleaseError(why)
+        if why := open_edits(g, pid, params.get("replaces") or ()):
             raise ReleaseError(why)
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
         if left := undecided(g, pid):
@@ -146,7 +148,7 @@ def ask_release(g: Gaia, pid: str, actor: Actor, note: str = "") -> bool:
     """The code's approver asks another engineer to deploy it (D-179). The ask only shows and notifies: it is
     never carried out, and the second engineer's own approval is what deploys. Returns whether it was sent out."""
     from gaia.services.notify import release_ask
-    from gaia.services.pipelines.release import ReleaseError, _approved, deployed
+    from gaia.services.pipelines.release import ReleaseError, _approved, not_run_in_dev
 
     if not ReviewService(g.store).roles_for(actor, None) & ENGINEERS:
         from gaia.services import access
@@ -161,9 +163,8 @@ def ask_release(g: Gaia, pid: str, actor: Actor, note: str = "") -> bool:
             entity_id=pid,
         )
     art = _approved(g, pid)
-    dev = deployed(g, pid).get("dev")
-    if dev is None or dev.code_hash != art["code_hash"]:
-        raise ReleaseError("Deploy this version to dev and let it run first.")
+    if why := not_run_in_dev(g, pid, art):
+        raise ReleaseError(why)
     if open_ask(g, pid):
         raise ValueError("Somebody already asked. It shows on every engineer's Home.")
     rid = items.new_id()
@@ -227,6 +228,20 @@ def recent(g: Gaia, pid: str, limit: int = 20) -> list[dict[str, Any]]:
     return g.store.select(TABLE, {"pipeline_id": pid}, order_by="requested_at DESC", limit=limit)
 
 
+def not_done(g: Gaia, days: int = 14) -> list[dict[str, Any]]:
+    """The approved actions that couldn't be carried out and that nobody has asked for again since, newest first."""
+    if not g.store.table_exists(TABLE):
+        return []
+    since = items.now() - timedelta(days=days)
+    newest: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in g.store.select(TABLE, order_by="requested_at DESC", limit=200):
+        if r["kind"] != ASK:
+            newest.setdefault((str(r["pipeline_id"]), str(r["kind"])), r)
+    return [
+        r for r in newest.values() if r["status"] == "failed" and (when(r["requested_at"]) or since) > since
+    ]
+
+
 def _run(g: Gaia, r: dict[str, Any]) -> str:
     from gaia.services.pipelines import drift, precheck, release
 
@@ -237,8 +252,8 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
     if kind == "promote":
         if left := undecided(g, pid):  # it may have been reopened since the request, or asked before D-227
             raise release.ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")
-        out = release.promote(g, pid, actor, note=str(p.get("note") or ""))
-        return out.pr_url or "; ".join(out.messages) or out.action
+        out = release.promote(g, pid, actor, note=str(p.get("note") or ""), replaces=p.get("replaces") or ())
+        return out.pr_url or " ".join(out.messages) or out.action
     if kind == "connect":
         from gaia.services.pipelines.connect import create
 
@@ -257,12 +272,13 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
         return "; ".join(out.messages)
     if kind == "restore":
         drift.restore(g, str(p["drift_id"]), actor)
-        return "approved code redeployed"
+        return "The approved code is back."
     if kind == "keep":
         drift.keep(g, str(p["drift_id"]), actor, note=str(p.get("note") or ""))
-        return "the edit is now the approved code"
+        return "The edit is the approved code now."
     envs = precheck.unpause(g, pid, actor=actor.name)
-    return "resumed in " + (", ".join(envs) or "no environment")
+    where = " and ".join("production" if x == "prod" else x for x in envs)
+    return f"It runs again in {where}." if where else "It wasn't paused anywhere."
 
 
 def carry_out(g: Gaia, pid: str = "") -> ActStats:

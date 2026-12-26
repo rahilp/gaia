@@ -11,7 +11,7 @@ import json
 import re
 import shutil
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,9 +30,12 @@ from gaia.domain.pipelines import (
     UpdateStatus,
     ValidationResult,
     code_hash,
+    written_for,
 )
 
 DELETE_COL = "_gaia_is_delete"
+SPEC = ".gaia/spec.json"
+LOCKED = re.compile(r"""['"]pipelines\.reset\.allowed['"]\s*=\s*['"]?false""", re.IGNORECASE)
 SEQ_COL = "_gaia_snapshot_version"
 START, END = "__START_AT", "__END_AT"
 QUARANTINE_COLS = ("_gaia_failed_rules", "_gaia_update_id", "_gaia_quarantined_at")
@@ -42,6 +45,10 @@ class ExpectationFailed(RuntimeError):
     pass
 
 
+def _file_of(code: dict[str, str], table: str) -> str:
+    return next((v for k, v in code.items() if k.endswith(f"/{table}.sql")), "")
+
+
 class LocalPipelineOps:
     def __init__(self, engine: LocalSparkEngine, root: str | Path | None = None) -> None:
         self.engine = engine
@@ -49,13 +56,24 @@ class LocalPipelineOps:
         self.root = Path(root) if root else engine.data_dir / "_pipelines"
 
     # -- PipelineOps -------------------------------------------------------------------------------
-    def deploy(self, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef:
+    def deploy(
+        self, spec: PipelineSpec, files: dict[str, str], env: str, *, earlier: Collection[str] = ()
+    ) -> DeployedRef:
         spec.order()  # refuse a spec with unknown references or cycles
         pid = f"local-{spec.pipeline_id}-{env}"
         d = self._dir(pid)
         d.mkdir(parents=True, exist_ok=True)
-        (d / "spec.json").write_text(spec.model_dump_json(by_alias=True, indent=1))
-        shutil.rmtree(d / "files", ignore_errors=True)
+        # Databricks has only the files, so what is deployed is what they say, whatever ``spec`` says
+        (d / "spec.json").write_text(files.get(SPEC) or spec.model_dump_json(by_alias=True, indent=1))
+        others = []
+        for path, f in self._in_folder(d):
+            if path in files:
+                continue
+            if path in earlier and written_for(spec, f.read_text(errors="replace")):
+                f.unlink()
+            else:
+                others.append(path)
+        (d / "others.json").write_text(json.dumps(others))
         for name, text in files.items():
             p = d / "files" / name
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -67,15 +85,22 @@ class LocalPipelineOps:
             job_id=f"{pid}-job",
             code_hash=code_hash(files),
             spec_hash=spec.spec_hash(),
+            others=others,
         )
+
+    @staticmethod
+    def _in_folder(d: Path) -> list[tuple[str, Path]]:
+        return [(str(p.relative_to(d / "files")), p) for p in sorted((d / "files").rglob("*")) if p.is_file()]
 
     def current_spec(self, ref: DeployedRef) -> tuple[PipelineSpec, dict[str, str]]:
         d = self._dir(ref.platform_id)
         spec = PipelineSpec.model_validate_json((d / "spec.json").read_text())
+        o = d / "others.json"
+        idle = json.loads(o.read_text()) if o.exists() else []  # somebody else's files, which don't run
         files = {
-            str(p.relative_to(d / "files")): p.read_text()
-            for p in sorted((d / "files").rglob("*"))
-            if p.is_file()
+            path: p.read_text(errors="replace")
+            for path, p in self._in_folder(d)
+            if not (path in idle and path.startswith("transformations/"))
         }
         return spec, files
 
@@ -157,11 +182,13 @@ class LocalPipelineOps:
         return ValidationResult(ok=not errors, errors=errors, datasets=[d.name for d in order])
 
     def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str:
-        spec, _ = self.current_spec(ref)
+        spec, code = self.current_spec(ref)
         if spec.style == "sql_job" and full_refresh:
             raise FullRefreshRefused("SQL jobs merge into existing tables; there's no full refresh")
         full = [d.name for d in spec.published()] if full_refresh == ["*"] else list(full_refresh or [])
         blocked = [n for n in full if not spec.dataset(n).resettable()]
+        # Databricks itself goes by the code of the table
+        blocked += [n for n in full if n not in blocked and LOCKED.search(_file_of(code, n))]
         if blocked:
             raise FullRefreshRefused(
                 f"full refresh isn't allowed for {', '.join(blocked)} (pipelines.reset.allowed)"
@@ -169,7 +196,11 @@ class LocalPipelineOps:
         uid = uuid.uuid4().hex[:12]
         run = _Run(self, ref, spec, uid)
         status = UpdateStatus(update_id=uid, state="RUNNING", started_at=_now(), full_refresh=full)
-        run.event("create_update", message=f"update {uid} started", details={"full_refresh_selection": full})
+        run.event(
+            "create_update",
+            message=f"update {uid} started",
+            details={"full_refresh_selection": spec.with_asides(full)},
+        )
         try:
             for name in full:
                 self._reset(ref, spec, spec.dataset(name))
@@ -186,6 +217,10 @@ class LocalPipelineOps:
             run.event("update_progress", message="update completed", details={"state": "COMPLETED"})
         run.flush(status)
         return uid
+
+    def files(self, path: str) -> list[str]:
+        d = self.volume_dir(path)
+        return [str(f.relative_to(d)) for f in sorted(d.rglob("*")) if f.is_file()]
 
     def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus:
         rows = json.loads(self._file(ref, "updates.json").read_text() or "{}")
@@ -223,7 +258,7 @@ class LocalPipelineOps:
             if up.kind == "temp_view":
                 shutil.rmtree(self.checkpoint(ref, n), ignore_errors=True)
                 todo += up.upstreams()
-        for name in (d.name, d.quarantine_name()):
+        for name in dict.fromkeys([*spec.with_asides([d.name]), d.quarantine_name()]):
             asset = self.asset(spec, name)
             if self.engine.table_exists(asset):
                 self.spark.sql(f"DROP TABLE IF EXISTS {self.engine.table_name(asset)}")

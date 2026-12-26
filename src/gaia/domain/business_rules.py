@@ -137,25 +137,38 @@ _MUST = re.compile(
     r"\b(?:must|shall|should|cannot|can't|may not|has to|have to|needs?|requires?|(?:is|are) required)\b",
     re.I,
 )
+HOLDS_ELSEWHERE = re.compile(
+    r"\s*CASE\s+WHEN\b.*\bELSE\s+TRUE\s+END\s*", re.I | re.S
+)  # what true_elsewhere writes
 _WHEN = re.compile(r"\b(?:when|whenever|if|once|while|where)\b", re.I)
 
 
-def _which_rows(statement: str) -> str:
-    """The part of a sentence that says which rows it is about: "Completed trips" of "Completed trips must have a
-    driver", "when it is completed" of "a trip needs a driver when it is completed". Empty when it says none."""
+def _which_rows(statement: str) -> tuple[str, str]:
+    """The part of a sentence that says which rows it is about, and the part that says what they must be: "Completed
+    trips" and "have a driver" of "Completed trips must have a driver", "when it is completed" and "a driver" of "a
+    trip needs a driver when it is completed". Both empty when it names no rows."""
     if must := _MUST.search(statement):
         after = statement[must.end() :]
         when = _WHEN.search(after)
-        return statement[: must.start()] + (f" {after[when.start() :]}" if when else "")
+        about = statement[: must.start()] + (f" {after[when.start() :]}" if when else "")
+        return about, after[: when.start()] if when else after
     clause = re.match(r"\s*(?:when|whenever|if|once)\b[^,]*,", statement, re.I)
-    return clause[0] if clause else ""
+    return (clause[0], statement[clause.end() :]) if clause else ("", "")
+
+
+def _must_be(value: str, column: str, what: str) -> bool:
+    """Whether ``what`` asks for this value itself: "be 'Closed'", "have status Closed", not "have a closed date"."""
+    last = re.escape(column.lower().rsplit("_", 1)[-1])
+    word = re.escape(value.lower())
+    before = rf"\b(?:be|is|are|equals?|equal to|set to|{last})\s+(?:(?:either|always|only|in|a|an|the)\s+)*"
+    return bool(re.search(rf"['\"‘“]{word}['\"’”]|{before}{word}(?!\w)", what))
 
 
 def true_elsewhere(statement: str, expression_sql: str) -> str | None:
     """The SQL of "when A then B" written as ``A AND B``, corrected: rows where A is false don't break the rule.
     None when it isn't that. A is a comparison with a word that the sentence uses to say which rows it is about,
     so "every order must be in EUR and have a customer" stays as it is."""
-    about = _which_rows(statement).lower()
+    about, what = (x.lower() for x in _which_rows(statement))
     if not about:
         return None
     try:
@@ -168,9 +181,11 @@ def true_elsewhere(statement: str, expression_sql: str) -> str | None:
     def names_the_rows(n: exp.Expr) -> bool:
         n = n.unnest()
         said = [n.expression] if isinstance(n, exp.EQ) else n.expressions if isinstance(n, exp.In) else []
+        column = str(n.this.name).removeprefix("in__") if said else ""
         return bool(said) and all(
             isinstance(x, exp.Literal)
             and x.is_string
+            and not _must_be(x.name, column, what)
             and re.search(rf"(?<!\w){re.escape(x.name.lower())}(?!\w)", about)
             for x in said
         )

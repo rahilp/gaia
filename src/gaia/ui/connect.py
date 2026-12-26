@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from gaia.ui import job_status
+from gaia.ui import job_status, redraw
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, mono, panel_head
 from gaia.ui.model import WAITING, AppModel
@@ -63,7 +63,7 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
     n = len(loads(r["landing_json"], []))
     how = "Your data team" if r["connector"] == TEAM else m.connector_name(str(r["connector"]))
     what = str(r["system"] or "")
-    if what.lower() in (str(r["name"]).lower(), how.lower()):  # said already beside it
+    if what.lower() == str(r["name"]).lower() or what.lower() in how.lower():  # said already beside it
         what = ""
     with st.container(key=f"prow_job_src_{sid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
@@ -173,7 +173,7 @@ def _suggest(m: AppModel, name: str) -> None:
     fill("sf_conn", said["connection"])
 
 
-@st.dialog("Connect a system", width="large")
+@st.dialog("Connect a system", width="large", on_dismiss=redraw.closed("sf_"))
 def _form(m: AppModel, req: dict[str, Any]) -> None:
     known = m.connectors()
     text(

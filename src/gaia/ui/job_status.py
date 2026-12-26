@@ -17,7 +17,17 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from gaia.services import autopilot
-from gaia.services.job_state import CANCELLED, DONE, FAILED, NEVER, NEVER_BEGAN, QUEUED, RUNNING, JobState
+from gaia.services.job_state import (
+    CANCELLED,
+    DONE,
+    FAILED,
+    NEVER,
+    NEVER_BEGAN,
+    QUEUED,
+    RUNNING,
+    JobState,
+    unfinished,
+)
 from gaia.ui import desk, redraw
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
@@ -42,6 +52,7 @@ Params = dict[str, str] | None
 STARTS_WHEN: dict[str, tuple[str, bool]] = {
     "gaia-core-infer-meanings": ("Part of Find and describe tables", False),
     "gaia-core-publish": ("Also right after an approval", False),
+    "gaia-dq-corrections": ("Right after a correction is approved or taken back", False),
     "gaia-dq-draft": ("When a table is newly described", True),
     "gaia-map-propose": ("When a mapping project is created", False),
     "gaia-map-codegen": ("When every mapping in a project is decided", True),
@@ -90,6 +101,8 @@ def state(m: AppModel, job: str, params: Params = None) -> JobState:
 
 def chip(s: JobState) -> str:
     word, cls = ("Waiting", "mid") if s.state == RUNNING and s.waits else CHIP[s.state]
+    if s.state == DONE and unfinished(s.row)[0]:
+        word, cls = "Not all done", "lo"
     return f'<span class="gaia-chip {cls}">{word}</span>'
 
 
@@ -144,6 +157,12 @@ def how_long(m: AppModel, s: JobState, params: Params = None, now: datetime | No
     if s.at is None:
         return f"It usually takes {lasts(took)}."
     done, t = (s.began or s.at) + timedelta(seconds=took), now or datetime.now(UTC)
+    going = (t - (s.began or s.at)).total_seconds()
+    if going > max(5 * took, took + 20 * 60):  # more work doesn't explain this any more
+        return (
+            f"It usually takes {lasts(took)}, and this run has been going for {lasts(going)}. It may have stopped "
+            "without saying so. If nothing moves, cancel it under Jobs and start it again."
+        )
     if done <= t:
         return f"It usually takes {lasts(took)}. This run is taking longer, which happens when there is more to do."
     return f"It usually takes {lasts(took)}, so it should be done around {done.astimezone(zone()):%H:%M}."
@@ -184,7 +203,14 @@ def busy_note(s: JobState, params: Params = None) -> None:
 
 
 def went_wrong(m: AppModel, s: JobState) -> None:
-    """A failed run in plain words, with the full error folded."""
+    """A failed run in plain words, with the full error folded; and what a finished one couldn't do."""
+    if s.state == DONE and (left := unfinished(s.row)[1]):
+        said = " ".join(f"{x.rstrip('.')}." for x in left[:3])
+        more = f" And {len(left) - 3} more." if len(left) > 3 else ""
+        st.markdown(
+            f'<div class="gaia-meta">It couldn\'t do all of its work. {e(ui._err(said))}{more}</div>',
+            unsafe_allow_html=True,
+        )
     if s.state != FAILED:
         return
     if s.row is not None and s.row.get("error"):

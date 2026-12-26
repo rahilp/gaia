@@ -670,9 +670,9 @@ def _is_count(node: exp.Expr | None) -> bool:
     )
 
 
-def check_query(tree: exp.Expr, table: str) -> None:
-    """``tree`` is one SELECT that reads only ``table`` (the engine's name for it) and the parts it names
-    itself with WITH, at its start, and so is what ``render`` writes for it."""
+def check_query(tree: exp.Expr, table: str | Collection[str]) -> None:
+    """``tree`` is one SELECT that reads only ``table`` (the engine's name for it, or several) and the parts it
+    names itself with WITH, at its start, and so is what ``render`` writes for it."""
     _check_select(tree, table)
     out = render(tree)
     try:
@@ -682,7 +682,7 @@ def check_query(tree: exp.Expr, table: str) -> None:
     _check_select(again, table)
 
 
-def _check_select(tree: exp.Expr, table: str) -> None:
+def _check_select(tree: exp.Expr, table: str | Collection[str]) -> None:
     if not isinstance(tree, exp.Select):
         raise UnsafeSQL("must be a single SELECT")
     if any(tree.find_all(*_STATEMENTS)):
@@ -694,11 +694,12 @@ def _check_select(tree: exp.Expr, table: str) -> None:
         # known from its own line on, and a table can't hide behind a name used somewhere it isn't defined.
         raise UnsafeSQL("WITH must be at the start of the query, and not RECURSIVE")
     named = [str(c.alias).lower() for c in top.expressions] if top is not None else []
-    own = _parts(exp.to_table(table, dialect="spark"))
+    allowed = [table] if isinstance(table, str) else table
+    own = {_parts(exp.to_table(t, dialect="spark")) for t in allowed}
     for t in tree.find_all(exp.Table):
         if not isinstance(t.this, exp.Identifier):
             raise UnsafeSQL("table functions aren't allowed: read the rule's own table")
-        if _parts(t) == own:
+        if _parts(t) in own:
             continue
         inside = t.find_ancestor(exp.CTE)
         known = named[: named.index(str(inside.alias).lower())] if inside is not None else named

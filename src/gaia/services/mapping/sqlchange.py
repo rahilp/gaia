@@ -15,13 +15,27 @@ from gaia.domain.scrub import redact_code_literals
 INNER = "_gaia_"  # columns Gaia adds for itself
 LONG = 160
 _PLACE = re.compile(r"\{\{\s*(?:\w+:)?([^}]+?)\s*\}\}")
+_VALUE = "'<value>'"
+_LIST = re.compile(rf"\b(NOT )?(\S+) IN \(({_VALUE}(?:, {_VALUE})*)\)")
+HIDDEN = "(a value the code shows)"
 OTHERWISE = "the code that loads it changed in another way"
 
 
 def _said(node: exp.Expr) -> str:
     text = " ".join(redact_code_literals(node.sql(dialect="databricks", comments=False)).split())
-    text = text.replace("`", "")
+    text = _LIST.sub(_one_of, text.replace("`", "")).replace(_VALUE, HIDDEN)
+    text = text.replace(f" = {HIDDEN}", f" is {HIDDEN}").replace(f" <> {HIDDEN}", f" isn't {HIDDEN}")
     return text if len(text) <= LONG else text[: LONG - 1].rstrip() + "…"
+
+
+def _one_of(m: re.Match[str]) -> str:
+    n = m[3].count(_VALUE)
+    how = "none of" if m[1] else "one of"
+    return (
+        f"{m[2]} is {how} {n} values the code shows"
+        if n > 1
+        else f"{m[2]} is {'not ' if m[1] else ''}{HIDDEN}"
+    )
 
 
 def _from(node: exp.Expr) -> str:
@@ -112,6 +126,17 @@ def in_words(old: str | None, new: str | None) -> list[str]:
         out.append("source rows are put together into one row in another way")
     names = {k[1] for k in a.columns} ^ {k[1] for k in b.columns}
     return out or ([] if names else [OTHERWISE])
+
+
+def refilled(old: str | None, new: str | None) -> list[str]:
+    """The columns that are filled in another way than before."""
+    try:
+        a, b = _Parts(old or "").columns, _Parts(new or "").columns
+    except (SqlglotError, AttributeError):
+        return []
+    return list(
+        dict.fromkeys(k[1] for k in b if k in a and a[k].sql(comments=False) != b[k].sql(comments=False))
+    )
 
 
 def columns(old: str | None, new: str | None) -> list[str]:

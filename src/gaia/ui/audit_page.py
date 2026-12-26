@@ -20,7 +20,7 @@ from gaia.domain.keys import UNTIL_FIXED
 from gaia.services.audit_view import AUTH_LABELS, FINISHED
 from gaia.ui import address, job_status, need, redraw
 from gaia.ui import screens as ui
-from gaia.ui.browse import chip, html_table, mono, panel_head
+from gaia.ui.browse import chip, html_table, mono, panel_head, windows_table
 from gaia.ui.layout import bring_into_view
 from gaia.ui.steps import lines, meta, title
 
@@ -279,6 +279,7 @@ PLATFORM = {
     "pause_pipeline_job": "Paused a pipeline",
     "resume_pipeline_job": "Started a paused pipeline again",
     "set_column_tags": "Tagged columns in the catalog",
+    "take_back_column_tags": "Took Gaia's own tags off a column",
     "restore_metric_view": "Put a KPI back in the catalog",
     "rebuild_metric_view": "Wrote a KPI to the catalog again",
     "drop_metric_view": "Took a KPI out of the catalog",
@@ -307,6 +308,7 @@ FIRST_HALF = {
     "pipeline_impact": "Accepted the impact of",
 }
 REFUSED = {"open_app": "opening Gaia, without a role"}
+HIDDEN = "Opened it with the sample values hidden, because their role doesn't show values"
 OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
 
 
@@ -371,6 +373,8 @@ def said(r: Row) -> str:
         if tail == "trigger_job" and (job := _job_named(target)):  # the item column says what it was for
             return f"Started a job: {job}{end}"
         return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
+    if action == "denied:view_values":  # nobody tried anything: the page hides them by itself
+        return HIDDEN
     if head == "denied":
         what = REFUSED.get(tail) or humanize(tail).lower()
         if tail.endswith("_same_person"):  # the reason is in the name of the step
@@ -384,6 +388,11 @@ def said(r: Row) -> str:
         return f"{half} {noun}" + end
     if head == "status" and _part(r, "before").get("status") in ON_HOLD:
         return f"Took off hold: {noun}" + end  # its table is read again, so it waits where it waited
+    was, now = _part(r, "before"), _part(r, "after")
+    if (
+        tail == "approved" and was.get("status") == "published" and was.get("version") == now.get("version")
+    ):  # what a person approved stands; Gaia only writes it to the catalog once more
+        return f"Will write to the catalog again: {noun}" + end
     if head == "status":
         return f"{STATUS_VERB.get(tail, humanize(tail) + ':')} {noun}" + end
     if (
@@ -563,7 +572,7 @@ SHOWN: dict[str, Sequence[Column]] = {
     "exceptions": [
         ("When", lambda r: at(r.get("event_at"))),
         ("Who", who),
-        ("What", _what),
+        ("What", lambda r: e(said(r))),  # the reason stands beside it
         ("Item", item),
         ("Why it's here", _why),
     ],
@@ -980,8 +989,9 @@ def _integrity(m: AppModel) -> None:
         _list("Unconfirmed changes", "loose", ["Kind", "Item", "What"],
               [[e(humanize(x.get("kind"))), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in loose])  # fmt: skip
     if notes:  # reported by the last check without failing it: stuck runs, items that differ from the log
+        plain = _notices(m, notes)
         _list("Notices from the last check", "notices", ["Kind", "Item", "What"],
-              [[e(humanize(x.get("kind"))), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in notes])  # fmt: skip
+              [[e(humanize(x.get("kind"))), mono(x.get("subject")), says] for x, says in zip(notes, plain, strict=True)])  # fmt: skip
     if accepted:
         with st.expander(f"Accepted findings ({len(accepted)})"):
             ui._table(ui._df(accepted, ["kind", "table", "detail", "acked_by", "acked_at"]))
@@ -989,9 +999,7 @@ def _integrity(m: AppModel) -> None:
         with st.expander(
             f"Times masking was turned off ({sum(1 for w in windows if w.get('state') == 'off')})"
         ):
-            ui._table(
-                ui._df(windows, ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"])
-            )
+            st.markdown(windows_table(windows), unsafe_allow_html=True)
     name = f"gaia_audit_integrity_{_stamp()}.json"
     ui._download(
         st.container(horizontal=True),
@@ -1002,6 +1010,46 @@ def _integrity(m: AppModel) -> None:
         key="audit_integrity_dl",
         icon=":material/download:",
     )
+
+
+# How audit_chain says that a change without a recorded outcome was settled: one change, or several of one run
+SETTLED = re.compile(
+    r"(?P<who>\S+) started (?P<action>\S+) on (?:(?P<n>\d+) (?P<kinds>\w+) items between (?P<from>.+?) and .+?"
+    r"|(?P<kind>\w+) (?P<id>\S+) at (?P<at>.+?)), and no outcome was recorded\. (?:It|They) (?P<landed>landed|didn't land): "
+)
+
+
+def _notices(m: AppModel, notes: list[Row]) -> list[str]:
+    """Each notice as HTML. A change that was cut off is said in the words of the rest of this page, with the item's
+    name; the whole text is there on hover and in the download."""
+    found = [SETTLED.match(str(x.get("detail") or "")) for x in notes]
+    names = m.audit_item_names(
+        [{"entity_type": f["kind"], "entity_id": f["id"]} for f in found if f and f["id"]]
+    )
+    out = []
+    for x, f in zip(notes, found, strict=True):
+        text_ = str(x.get("detail") or "")
+        if not f:
+            out.append(e(text_))
+            continue
+        did = said({"entity_type": f["kind"] or f["kinds"], "action": f["action"]})
+        what = (
+            f"{e(f['n'])} times, from {at(f['from'])}"
+            if f["n"]
+            else f"<b>{e(names.get((f['kind'], f['id'])) or f['id'])}</b>, {at(f['at'])}"
+        )
+        end = (
+            "The change was saved, so there is nothing to do."
+            if f["landed"] == "landed"
+            else "That try wasn't saved, but the next one was, so there is nothing to do."
+            if "saved again" in text_
+            else "The change wasn't saved. If it is still needed, do it again."
+        )
+        out.append(
+            f'<span title="{e(text_, quote=True)}">{who({"actor": f["who"]})}: {e(did[:1].lower() + did[1:])}, {what}. '
+            f"Gaia stopped before it noted how this ended. {end}</span>"
+        )
+    return out
 
 
 def _first_up(x: str) -> str:

@@ -291,6 +291,7 @@ def test_half_finished_mappings_are_not_offered_for_approval(g: Any, monkeypatch
         project=lambda _: {"sources_json": "[]"},
         key_gap=lambda _: None,
         open_conditions=lambda _: [],
+        tables_without_join=lambda _: ("", []),
         can_run_jobs=lambda: True,
         read_only=lambda: False,
     )
