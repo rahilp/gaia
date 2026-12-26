@@ -435,6 +435,26 @@ def _cap(said: str) -> str:
     return f"P{said[1:]}" if said.startswith("people in ") else said
 
 
+# how much of a value a strategy leaves readable: nothing, whether two values are the same, or a part of it
+_LEAVES = {"redact": 0, "null": 0, "hash": 1, "last4": 2, "email_domain": 2, "year": 2}
+
+
+def shows_more(old: Control, new: Control, blind: Collection[str] = ()) -> str:
+    """What a changed mask lets people see that the one on the table hides now, in one text; "" when nothing."""
+    if new.kind != "mask" or new.operation != "apply" or old.operation != "apply":
+        return ""
+    had = {x.lower() for x in viewers(old.params.get("clear_groups"), old.params.get("exempt"), blind)[0]}
+    see = viewers(new.params.get("clear_groups"), new.params.get("exempt"), blind)[0]
+    said = []
+    if more := [x for x in see if x.lower() not in had]:
+        said.append(f"{_cap(_people(more))} will see real values too.")
+    was, now = str(old.params["strategy"]), str(new.params["strategy"])
+    if now != was and _LEAVES[now] and _LEAVES[now] >= _LEAVES[was]:
+        rest = "Everyone else" if see else "Everyone"
+        said.append(f"{rest} will see {STRATEGIES[now]}. Today they see {STRATEGIES[was]}.")
+    return " ".join(["This mask will show more than it does now.", *said]) if said else ""
+
+
 # -- what each side sees (D-176) ---------------------------------------------------------------------------
 # Made-up values, never the customer's: the review screen runs one through the mask to show what it does.
 _SAMPLES = {

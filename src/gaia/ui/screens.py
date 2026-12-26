@@ -7254,8 +7254,11 @@ def _scope_tab(m: Any, s: dict[str, Any]) -> None:
             _commit_scope(m, inc, exc, p, note)
 
 
-def _not_there(m: Any, inc: list[str], gone: dict[str, str] | None = None) -> None:
-    """Say which chosen schemas don't exist, with the name that was probably meant and a button to take it."""
+def _not_there(
+    m: Any, inc: list[str], gone: dict[str, str] | None = None, exc: list[str] | None = None
+) -> None:
+    """Say which chosen schemas Databricks doesn't show, with the name that was probably meant and a button to take
+    it. Databricks can also answer "not found" for one Gaia may not see, so the grant script is there too."""
     from gaia.ui.model import _where
 
     if gone is None:  # what is saved: only names without tables have to be looked up
@@ -7265,11 +7268,25 @@ def _not_there(m: Any, inc: list[str], gone: dict[str, str] | None = None) -> No
     for x, near in gone.items():
         what = "schema" if "." in x else "catalog"
         st.warning(
-            f"**There is no {what} called {_plain(x)} in Databricks**, so Gaia finds no tables there. "
-            + (f"Did you mean {_plain(near)}?" if near else "Check the spelling.")
+            f"**Databricks shows Gaia no {what} called {_plain(x)}**, so Gaia finds no tables there. Either the name "
+            f"is wrong, or Gaia has no access to it. "
+            + (f"Did you mean {_plain(near)}?" if near else "Check the spelling first.")
         )
         if near:
             st.button(f"Use {near} instead", key=f"scope_use_{x}", on_click=_sc_instead, args=(x, near))
+    if pats := [p for p in inc if _where(p) in gone]:
+        with st.expander("The name is right: get the grants for it"):
+            st.markdown("A catalog admin runs these grants. Gaia runs nothing itself.")
+            grant_reach(m, pats, exc)
+            st.code(m.grant_script(pats, exclude=exc), language="sql")
+            _download(
+                st,
+                "Download grants",
+                lambda: m.download_grant_script(pats, exclude=exc),
+                "gaia_scope_grants.sql",
+                "text/plain",
+                key="scope_unseen_dl",
+            )
 
 
 def _sc_instead(wrong: str, right: str) -> None:
@@ -7305,7 +7322,7 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             f"{'It joins' if new == 1 else 'They join'} at the next run even without this change."
         )
     if p["not_there"]:
-        _not_there(m, inc, p["not_there"])
+        _not_there(m, inc, p["not_there"], exc)
     elif p["added"] and not p["needs_grants"]:
         st.caption("When you save, Gaia starts to find and describe the new tables at once.")
     if not p["readable"] and not p["not_there"]:

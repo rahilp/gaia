@@ -293,3 +293,117 @@ def test_a_code_is_shown_by_its_start() -> None:
     assert gov.short_sample("last4", "SAMPLE-1234", "string") == "****1234"
     shown = gov.who_sees(_mask(strategy="hash"), {"type": "string"})[1]["value"]
     assert len(shown) == 11 and shown.endswith("…")
+
+
+# -- a change to a mask that is in place ------------------------------------------------------------------
+def _hides(strategy: str, groups: list[str], **params) -> Control:
+    return Control(
+        kind="mask",
+        asset_id=T,
+        column_name="email",
+        params={"strategy": strategy, "clear_groups": groups, "exempt": [], **params},
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "has"),
+    [
+        (
+            _hides("redact", ["hr"]),
+            _hides("redact", ["hr", "sales"]),
+            "People in sales will see real values too.",
+        ),
+        (
+            _hides("redact", ["hr"]),
+            _hides("email_domain", ["hr"]),
+            "Everyone else will see only the part after the @. Today they see [hidden].",
+        ),
+        (_hides("hash", []), _hides("last4", []), "Everyone will see only the last 4 characters."),
+        (_hides("last4", []), _hides("email_domain", []), "only the part after the @"),
+        (_hides("redact", ["hr", "sales"]), _hides("redact", ["HR"]), ""),
+        (_hides("email_domain", ["hr"]), _hides("redact", ["hr"]), ""),
+        (_hides("last4", ["hr"]), _hides("hash", ["hr"]), ""),
+        (_hides("null", ["hr"]), _hides("redact", ["hr"]), ""),
+    ],
+)
+def test_a_mask_that_shows_more_says_so(old: Control, new: Control, has: str) -> None:
+    said = gov.shows_more(old, new)
+    assert (
+        (has in said and said.startswith("This mask will show more than it does now.")) if has else not said
+    )
+
+
+def test_a_group_a_mask_cannot_recognise_does_not_see_more() -> None:
+    assert not gov.shows_more(_hides("redact", ["hr"]), _hides("redact", ["hr", "local"]), ["local"])
+
+
+def test_a_general_choice_never_loosens_a_mask_that_is_in_place() -> None:
+    """Somebody hid this column completely. The admin's later choice for e-mail is for new masks; the new viewers are
+    proposed, and the proposal says that they see more."""
+    from slice2_fakes import gaia
+
+    from gaia.adapters.databricks.governance import statements
+    from gaia.adapters.local.state import SQLiteStateStore
+    from gaia.domain import Actor
+    from gaia.jobs.core import job_setup
+    from gaia.services import governance as svc
+    from gaia.ui.model import AppModel
+
+    table = "acme.crm.people"
+
+    class Ops:
+        def __init__(self) -> None:
+            self.masks: dict[str, MaskState] = {}
+
+        def statements(self, c, s):
+            return statements(c, s)
+
+        def apply(self, c, ss):
+            body = next(s.partition(" RETURN ")[2] for s in ss if s.startswith("CREATE"))
+            self.masks[c.column_name.lower()] = MaskState(function=c.function, body=body)
+
+        def grants(self, asset):
+            return []
+
+        def states(self, assets):
+            cols = {"id": "string", "email": "string"}
+            return {
+                a.asset_id.lower(): TableState(
+                    asset_id=a.asset_id, columns=cols, masks=dict(self.masks), policies=[]
+                )
+                for a in assets
+            }, {}
+
+    g = gaia(SQLiteStateStore(":memory:"))
+    job_setup(g, "core")
+    job_setup(g, "governance")
+    g.governance_ops = Ops()
+    g.extras["gov_job_principal"] = "gaia-sp"
+    g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "acme.policies", ["hr"]
+    g.store.insert("gaia_assets", [{"asset_id": table, "in_scope": True}])
+    admin = Actor(name=g.admin_principal())
+    m = AppModel(g, admin)
+
+    def now():
+        return next(r for r in svc.controls(g) if r["kind"] == "mask")
+
+    svc.propose(g, svc.mask(g, table, "email", "redact"), admin, reason="nobody needs the domain")
+    first = now()["control_id"]
+    assert not any("more than it does now" in w for w in m.controls_to_approve()[0]["warnings"])
+    m.approve("gov_control", first)
+    svc.apply_approved(g)
+
+    g.cfg.governance.mask_styles = {"email": "email_domain"}
+    g.cfg.governance.clear_groups = ["hr", "sales"]
+    svc.scan(g)
+    row = now()
+    assert row["status"] == "proposed" and not svc.behind(g, row) and not svc.follow_choices(g, admin.name)
+    more = "This mask will show more than it does now. People in sales will see real values too."
+    assert m.controls_to_approve()[0]["warnings"][0] == more
+    assert m._control_detail(row)["impact"]["warnings"][0] == more
+    m.approve("gov_control", first)
+    svc.apply_approved(g)
+    row = now()
+    assert (row["status"], svc.control_of(row).params["strategy"]) == ("published", "redact")
+    assert more not in m._control_detail(row)["impact"]["warnings"]  # in place now: nothing changes any more
+    assert "[hidden]" in g.governance_ops.masks["email"].body
