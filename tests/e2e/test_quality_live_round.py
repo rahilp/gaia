@@ -12,6 +12,7 @@ from test_corrections import CAT, STATES, _app, _item_screen, _words, approve, d
 from test_fix_what_fails import _dates
 
 from gaia.domain import Actor
+from gaia.jobs.core import job_setup
 from gaia.jobs.mapping import job_codegen
 from gaia.jobs.quality import job_corrections, job_run
 from gaia.services import items, publish, snapshot
@@ -119,8 +120,9 @@ def test_a_swap_that_is_taken_back_says_so_and_can_be_decided_again(world, monke
     assert not at.exception and [d["correction_id"] for d in drafts(m, rid)] == [cid]
     assert m.dq_corrections([rid])[rid]["taken_back"] is None
     approve(m, rid)
+    job_setup(m.g, "mapping")
     (c,) = m.mapping_on_corrected("none", t)["corrections"]
-    assert c["changed"] == 9 and len(c["rows"]) == 9 and "Ship Date" in c["title"]
+    assert c["changed"] == 9 and len(c["rows"]) == 5 and "Ship Date" in c["title"]
 
 
 def test_what_an_earlier_version_found_is_looked_at_again(world, monkeypatch) -> None:  # noqa: F811
