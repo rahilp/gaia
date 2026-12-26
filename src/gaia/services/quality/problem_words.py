@@ -44,7 +44,12 @@ def newest(result: Mapping[str, Any] | None) -> datetime | None:
     """When the newest row of a table is from, as a freshness check counted it."""
     at = _time((result or {}).get("evaluated_at"))
     age = (result or {}).get("metric_value")
-    return at - timedelta(hours=float(age)) if at is not None and age is not None else None
+    if at is None or age is None:
+        return None
+    t = at - timedelta(hours=float(age))
+    # the age was counted moments before or after ``at``: a load at midnight must not read as the day before
+    near = timedelta(minutes=5)
+    return datetime.fromtimestamp(round(t.timestamp() / near.total_seconds()) * near.total_seconds(), UTC)
 
 
 def late(table: str, result: Mapping[str, Any] | None, when: Callable[[datetime], str] = a_day) -> str:
