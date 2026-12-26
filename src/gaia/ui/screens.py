@@ -2045,7 +2045,7 @@ def _retire(m: Any, item_type: str, item_id: str) -> None:
     reason = st.text_input("Why", key=f"ret_{item_id}")
     if need.button("Retire", needs=reason) and _guard(m.retire_item, item_type, item_id, reason) is not None:
         _run().clear()
-        st.rerun()
+        _done("Retired. History keeps every version.")
 
 
 RETIRE_EFFECT = {
@@ -2677,7 +2677,8 @@ def _item_details(
         if k["problem"]:
             st.warning(k["problem"])
         elif k["kind"] == "primary":
-            st.info(KEY_EFFECT)
+            if said := key_effect(str(row["status"])):
+                st.info(said)
         else:
             st.markdown(
                 f"`{', '.join(k['columns'])}` points to `{', '.join(k['ref_columns'])}` in `{k['ref_asset']}`. "
@@ -2729,6 +2730,10 @@ def _evidence(m: AppModel, item_type: str, item_id: str, d: dict[str, Any]) -> N
     shown_above = [ev for ev in d["evidence"] if not (d.get("dry_run") and str(ev).startswith("dry run:"))]
     if item_type == "table_description":
         shown_above = evidence_words.table_lines(shown_above)
+    if item_type == "business_rule" and d["row"].get("sql_approved_by"):  # they were compared
+        from gaia.services.business_rules import SQL_BEHIND
+
+        shown_above = [ev for ev in shown_above if ev != SQL_BEHIND]
     for ev in evidence_words.lines(shown_above, d["row"].get("rationale")):
         name, sep, rest = ev.partition(": ")
         if name.lower() == "asked for" and any(
@@ -3525,6 +3530,16 @@ APPROVED_NOW = ("approved", "published")
 def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     rid = str(r["rule_id"])
     status = ITEM_STATUS.get(str(r["status"]), str(r["status"]))
+    ap = m.rule_approvals(r)
+    if ap["pending"]:  # the same person as in the lines below
+        who = (
+            "you"
+            if ap["can_approve"]
+            else "the business owner"
+            if ap["pending"] == "statement"
+            else "an engineer"
+        )
+        status = f"Waiting for {who}"
     st.markdown(
         f"**{r['name']}** · {status} · "
         + (
@@ -3561,7 +3576,6 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             st.toast(f"{r['name']} waits for a decision again.", icon=":material/check_circle:")
             st.rerun()
     else:
-        ap = m.rule_approvals(r)
         st.markdown(_rule_halves(r, ap["pending"] if ap["can_approve"] else None, m.alone()))
         if r["status"] in WAITING:
             _rule_today(m, r)
@@ -3583,7 +3597,6 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             hide_index=True,
         )
     if r["status"] in ("proposed", "needs_owner"):
-        ap = m.rule_approvals(r)
         if ap["can_approve"]:
             if ask := asks.ask_for("business_rule", r):
                 st.markdown(asks.head(ask) + asks.outcome(ask), unsafe_allow_html=True)
@@ -4182,10 +4195,18 @@ RULE_KIND = {
 }
 
 
+PIPE_STYLE = {"sdp": "Declarative pipelines", "sql_job": "SQL job tasks"}
 KEY_EFFECT = (
     "Unity Catalog will show this as the table's key. From then on, a load that leaves the key blank fails. "
     "Repeated values aren't blocked."
 )
+
+
+def key_effect(status: str) -> str:
+    """What the key does, or will do. Nothing for one that was turned down or retired."""
+    if status == "published":
+        return KEY_EFFECT.replace("will show", "shows").replace("From then on, a load", "A load")
+    return KEY_EFFECT if status in (*WAITING, "approved") else ""
 
 
 def unique_note(checks: dict[str, Any]) -> str:
@@ -4201,6 +4222,15 @@ def orphan_note(checks: dict[str, Any]) -> str:
     if not n:
         return f"Every one of the {total:,} rows with a value finds its match."
     return f"{n:,} of {total:,} rows point to something that isn't in the other table."
+
+
+def schedule_said(r: dict[str, Any]) -> str:
+    """When a pipeline runs, in words: "Every day, 05:00 UTC"."""
+    from gaia.ui import job_status
+
+    if not r.get("schedule"):
+        return "none, it runs by hand"
+    return str(job_status.said({"cron": r["schedule"], "timezone": r.get("timezone")}))
 
 
 def _raw(text: Any) -> str:
@@ -4283,6 +4313,8 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         expr = str(r.get("transform_expr") or r.get("transform_type") or "")
         if [expr.split(".")[-1].lower()] != [str(x).split(".")[-1].lower() for x in srcs]:
             body = f"<code>{e(expr)}</code>"  # a plain copy needs no code: "From" says it
+        if r.get("transform_type") == "unmapped" and not srcs:
+            body = "No source found yet"
         if r.get("grouping_sql"):
             body = f"<code>{e(str(r['grouping_sql']))}</code> when rows are grouped"
         if srcs:
@@ -4332,7 +4364,11 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         body = f"<code>{e(str(r.get('filter_sql') or ''))}</code>"
         if is_copies(r):
             body = "One of each row stays. The source table keeps them all."
-        sub = [e(_short(r.get("asset_id")))]
+        # one table can feed several new ones, each with its own filter
+        sub = [
+            f"For {e(str(r['target_entity']))}" if r.get("target_entity") else "",
+            e(_short(r.get("asset_id"))),
+        ]
         if r.get("rows_total"):
             meta.append(f"Leaves out {int(r.get('rows_removed') or 0):,} of {int(r['rows_total']):,} rows")
     elif t == "map_aggregation":
@@ -4364,14 +4400,17 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         if r.get("landing_table"):
             sub.append("Lands in " + _raw(r["landing_table"]))
         body = e("; ".join(json.loads(r.get("gaps_json") or "[]")))
+        if not body:  # nothing is missing: how it is loaded is what Gaia drafted
+            body, sub = sub[0], sub[1:]
     elif t == "pipeline":
         title = e(str(r.get("name") or ""))
-        sub = [e(str(r.get("subject_area") or "")), e(str(r.get("style") or ""))]
-        meta.append(f"Schedule: {e(str(r.get('schedule') or '-'))} {e(str(r.get('timezone') or ''))}")
+        sub = [e(str(r.get("subject_area") or "")), e(PIPE_STYLE.get(str(r.get("style")), ""))]
+        meta.append(f"Schedule: {e(schedule_said(r))}")
         if r.get("monthly_cost_alert"):
             meta.append(f"Cost alert at ${float(r['monthly_cost_alert']):,.0f} a month")
     elif t == "pipeline_artifact":
-        title = f"Code v{e(str(r.get('pipeline_version') or ''))} for {e(str(r.get('pipeline_id') or ''))}"
+        pipe = str(r.get("pipeline_id") or "").removeprefix("pl:")
+        title = f"Code v{e(str(r.get('pipeline_version') or ''))} for the {e(pipe)} pipeline"
         sub = [e(CHANGE_LABEL.get(str(r.get("change_class") or "new"), str(r.get("change_class") or "")))]
         body = e("; ".join(json.loads(r.get("change_reasons_json") or "[]")))
         if "owner" in json.loads(r.get("approvals_needed_json") or "[]"):
@@ -6680,12 +6719,27 @@ def grant_reach(m: Any, patterns: list[str] | None = None, exclude: list[str] | 
             + "\n".join(f"- {_plain(x)}" for x in r["also_open"][:20])
             + (f"\n- and {more} more, listed at the end of the script" if more > 0 else "")
         )
-    if r["partly"]:
-        st.info(
-            f"You chose only part of {', '.join(map(_plain, r['partly']))}, so Gaia gets access table by table. The script "
-            "has a query that writes the lines for those tables. Run the query, then run the lines it returns. Do it "
-            "again when new tables arrive."
+    if r["temporary"]:
+        st.caption(
+            f"Temporary tables (names like {_names(r['temporary'])}) in the schemas Gaia writes to are open to it too. "
+            "Gaia doesn't read them."
         )
+    if r["partly"]:
+        whole = r["chosen_whole"]
+        part = [x for x in r["partly"] if x not in whole]
+        said = [f"You chose only part of {_names(part)}."] if part else []
+        if whole:
+            said.append(
+                f"In {_names(whole)}, Gaia leaves out tables with names like {_names(r['leaves_out'])}."
+            )
+        st.info(
+            f"{' '.join(said)} So Gaia gets access table by table. The script has a query that writes the lines for "
+            "those tables. Run the query, then run the lines it returns. Do it again when new tables arrive."
+        )
+
+
+def _names(xs: list[str]) -> str:
+    return ", ".join(map(_plain, xs))
 
 
 def _plain(name: str) -> str:

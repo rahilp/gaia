@@ -404,11 +404,11 @@ def in_catalog(
 
 
 def _open_one(key: str, rows: Sequence[Sequence[str]], opens: Sequence[tuple[str, str]]) -> None:
-    """Open one of the rows above, to change it or take it back."""
+    """Open one of the rows above, to change it or retire it."""
     says = [" ".join(html.unescape(re.sub(r"<[^>]+>", " ", " · ".join(r[:2]))).split()) for r in rows]
     with st.container(key=f"small_open_{key}", horizontal=True, vertical_alignment="bottom"):
         pick = st.selectbox(
-            "Open one to change it or take it back",
+            "Open one to change it or retire it",
             range(len(says)),
             index=None,
             format_func=lambda i: says[i],
@@ -419,9 +419,6 @@ def _open_one(key: str, rows: Sequence[Sequence[str]], opens: Sequence[tuple[str
             pick is not None
         ):
             ui._open_item(*opens[pick])
-
-
-PUBLISHED = ("column_meaning", "table_description", "table_key")  # what this step writes to the catalog
 
 
 def _what(t: str, r: dict[str, Any]) -> str:
@@ -439,12 +436,7 @@ def _says(t: str, r: dict[str, Any]) -> str:
 
 
 def meanings_publish(m: AppModel) -> None:
-    by = {t: m.in_catalog(t) for t in PUBLISHED}
-    if not m.g.cfg.descriptions.write_to_catalog:
-        by["table_description"]["waiting"] = []  # they stay in Gaia, so nothing is on its way
-    got = {
-        part: [(t, r) for t in PUBLISHED for r in by[t][part]] for part in ("waiting", "published", "failed")
-    }
+    got = m.to_catalog()
     got["published"].sort(key=lambda x: str(x[1].get("published_at") or ""), reverse=True)
     totals(
         [
@@ -738,18 +730,21 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
         by: dict[str, list[dict[str, Any]]] = {}
         for r in rules:
             by.setdefault(str(r["asset_id"]), []).append(r)
-        bad = {a: sum(1 for r in rs if not r["passed"]) for a, rs in by.items()}
+        to_fix = m.rules_to_fix()
+        bad = {a: sum(str(r["rule_id"]) in to_fix for r in rs) for a, rs in by.items()}
+        fixed = {a: sum(not r["passed"] for r in rs) - bad[a] for a, rs in by.items()}
         if any(bad.values()) and head.button("Fix what fails", key="run_fix"):
             st.session_state["wizard_quality"] = 3
             st.rerun()
         waits = m.unchecked_rules()
         if waits and by:
             n, some = sum(waits.values()), len(waits)
-            text(
-                f"{n:,} approved rule{' hasn' if n == 1 else 's haven'}’t been checked yet, in {some:,} "
-                f"table{'' if some == 1 else 's'}. Run the approved rules to check {'it' if n == 1 else 'them'}. "
-                "They also run by themselves with each quality check."
-            )
+            with st.container(key="foot_scores"):
+                text(
+                    f"{n:,} approved rule{' hasn' if n == 1 else 's haven'}’t been checked yet, in {some:,} "
+                    f"table{'' if some == 1 else 's'}. Run the approved rules to check {'it' if n == 1 else 'them'}. "
+                    "They also run by themselves with each quality check."
+                )
         if not by:
             nothing(
                 "scores", "No checks have run yet." if live else "Approve rules first, then run the checks."
@@ -757,14 +752,17 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
         else:
             st.markdown(
                 html_table(
-                    ["Table", "Score", "Failing", "Not checked yet", "Last checked"],
+                    ["Table", "Score", "Failing", "To check", "Checked"],
                     [
                         (
                             f"<b>{e(names.get(a) or a.split('.')[-1])}</b><br>{mono(ui._short(a))}",
                             _bar(scores.get(a)),
-                            chip(f"{bad[a]} rule{'' if bad[a] == 1 else 's'}", "lo")
-                            if bad[a]
-                            else chip("None", "hi"),
+                            (
+                                chip(f"{bad[a]} rule{'' if bad[a] == 1 else 's'}", "lo")
+                                if bad[a]
+                                else chip("None", "hi")
+                            )
+                            + (f'<div class="gaia-meta">{fixed[a]} corrected</div>' if fixed[a] else ""),
                             f"{waits[a]} rule{'' if waits[a] == 1 else 's'}" if waits.get(a) else "",
                             e(ui._near(max(str(r.get("evaluated_at") or "") for r in by[a]))),
                         )

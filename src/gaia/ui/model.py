@@ -1226,9 +1226,11 @@ READ_ACTIONS = frozenset(
         "last_run",
         "last_finished",
         "failing_rules",
+        "rules_to_fix",
         "last_stats",
         "release_ask",
         "in_catalog",
+        "to_catalog",
         "outside_changes",
         "legal_hold",
         "mapping_projects",
@@ -2725,12 +2727,17 @@ class AppModel:
             return ""
         last = self.item("dq_rule", rule_id).get("latest") or {}
         hidden = {str(k).lower() for k in last.get("hidden") or {}}
-        rows = [
-            {k: "hidden" if str(k).lower() in hidden else v for k, v in r.items()}
-            for r in last.get("samples") or []
-        ]
-        rows = [r for r in rows if any(v != "hidden" for v in r.values())]
-        return origin.with_rows(str(c["note"]), rows, int(last.get("rows_failed") or 0))
+        rows: list[Row] = []
+        gone: dict[str, None] = {}
+        for r in last.get("samples") or []:
+            gone |= {str(k): None for k in r if str(k).lower() in hidden}
+            seen = {k: v for k, v in r.items() if str(k).lower() not in hidden}
+            if seen and seen not in rows:
+                rows.append(seen)
+        find = self.failing_query(rule_id) if gone else ""
+        return origin.with_rows(
+            str(c["note"]), rows, int(last.get("rows_failed") or 0), hidden=list(gone), query=find
+        )
 
     def unchecked_rules(self) -> dict[str, int]:
         """Table -> how many approved rules have no result yet, for the rules as they are now."""
@@ -4767,6 +4774,10 @@ class AppModel:
         """Rules that failed when they were last checked, whether or not a problem was opened for them."""
         return len(self._left_to_fix(self.newest_results()))
 
+    def rules_to_fix(self) -> set[str]:
+        """The rules the count of failing rules is about, so that lists add up to it."""
+        return {str(r["rule_id"]) for r in self._left_to_fix(self.quality()["results"])}
+
     def _left_to_fix(self, results: list[Row]) -> list[Row]:
         """The rules that fail, without those whose every failing row an approved correction puts right."""
         from gaia.services.quality import correct, origin
@@ -6709,6 +6720,15 @@ class AppModel:
             "failed": [r for r in rows if r["status"] == "approved" and r.get("publish_error")],
         }
 
+    def to_catalog(self) -> dict[str, list[tuple[str, Row]]]:
+        """Everything Meanings writes to the catalog, by stage, as (item type, row): what its Publish step counts."""
+        by = {t: self.in_catalog(t) for t in ("column_meaning", "table_description", "table_key")}
+        if not self.g.cfg.descriptions.write_to_catalog:
+            by["table_description"]["waiting"] = []  # they stay in Gaia, so nothing is on its way
+        return {
+            part: [(t, r) for t in by for r in by[t][part]] for part in ("waiting", "published", "failed")
+        }
+
     def outside_changes(self) -> list[Row]:
         """Descriptions, keys and KPIs somebody changed outside Gaia that still wait for an answer."""
         s = self.g.store
@@ -7050,7 +7070,8 @@ class AppModel:
         if module == "core":
             assets = len(s.select("gaia_assets", {"in_scope": True}))
             c = self.item_counts("column_meaning")
-            stuck = min(len(self.in_catalog()["failed"]), c["approved"]) if c["approved"] else 0
+            stage = self.to_catalog()
+            live, ready, stuck = (len(stage[x]) for x in ("published", "waiting", "failed"))
             drift = (
                 len(s.select("gaia_drift_events", {"status": "open"}))
                 if s.table_exists("gaia_drift_events")
@@ -7086,9 +7107,9 @@ class AppModel:
                 Step(
                     "publish",
                     "Publish to the catalog",
-                    c["published"] > 0 and c["approved"] == 0,
-                    f"{c['published']} published"
-                    + (f", {c['approved'] - stuck} ready" if c["approved"] > stuck else "")
+                    live > 0 and not ready and not stuck,
+                    f"{live} published"
+                    + (f", {ready} ready" if ready else "")
                     + (f", {stuck} couldn't publish" if stuck else ""),
                 ),
                 Step(
@@ -8429,19 +8450,35 @@ class AppModel:
     def grant_reach(
         self, patterns: list[str] | None = None, exclude: list[str] | None = None
     ) -> dict[str, list[str]]:
-        """What the page says beside the script. ``partly``: places that are granted table by table. ``also_open``:
-        tables the scope leaves out that Gaia can read all the same."""
+        """What the page says beside the script. ``partly``: places that are granted table by table; ``chosen_whole``:
+        those of them where only the names in ``leaves_out`` are missing. ``also_open``: tables the scope leaves out
+        that Gaia can read all the same. ``temporary``: the usual names of temporary tables that are open as well."""
         self._admin("grant_reach")
-        from gaia.adapters.databricks.grant_scope import also_opened, scope_plan
+        from gaia.adapters.databricks.grant_scope import (
+            TEMPORARY,
+            also_opened,
+            by_pattern_only,
+            left_out,
+            overlap,
+            scope_plan,
+        )
 
         cfg = self._leaving_out(exclude).model_copy(update={"modules": self.installed()})
         if patterns:
             cfg = cfg.model_copy(update={"scope": cfg.scope.model_copy(update={"include": patterns})})
         known = self._known_tables()
         plan = scope_plan(cfg, known)
+        chosen = [p for p in cfg.scope.exclude if p.lower() not in TEMPORARY]
+        own = cfg.model_copy(update={"scope": cfg.scope.model_copy(update={"exclude": chosen})})
+        also = also_opened(own, known)
         return {
             "partly": plan.partly,
-            "also_open": also_opened(cfg, known),
+            "chosen_whole": (whole := by_pattern_only(cfg, plan)),
+            "leaves_out": [e for e in left_out(cfg) if any(overlap(e, f"{x}.*") for x in whole)],
+            "also_open": also,
+            "temporary": [p for p in cfg.scope.exclude if p.lower() in TEMPORARY]
+            if len(also_opened(cfg, known)) > len(also)
+            else [],
         }
 
     def grant_links(self) -> dict[str, str]:
