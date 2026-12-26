@@ -198,7 +198,7 @@ def test_a_table_nothing_links_to_is_named_and_can_be_joined_by_hand(till):
         m.add_join(p.project_id, SLIP, BIN, [("SLIP_NO", "STAND")])
     with pytest.raises(ValueError, match="no column NOPE"):
         m.add_join(p.project_id, SLIP, BIN, [("NOPE", "STAND")])
-    with pytest.raises(ValueError, match="joined already"):
+    with pytest.raises(ValueError, match="already joined"):
         m.add_join(p.project_id, SLIP, SHOP, [("SHOP_ID", "SHOP_ID")])
     row = m.add_join(p.project_id, SHOP, BIN, [("SHOP_ID", "STAND")])
     assert row["status"] in items.WAITING and row["expected_match_rate"] == 0.75

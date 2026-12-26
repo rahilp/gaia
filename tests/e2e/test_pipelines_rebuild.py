@@ -112,7 +112,7 @@ def test_nothing_is_lost_while_the_source_has_every_row(g: Any) -> None:
         x = _loses(g, name)
         assert x["seen"] == [] and not x["unread"], x
         assert "loses no rows" in x["said"] and by in x["said"]
-    assert "makes the whole table again" in _loses(g, "totals")["said"]
+    assert "rebuilds the whole table" in _loses(g, "totals")["said"]
 
 
 def test_the_rows_shown_are_the_rows_a_rebuild_loses(g: Any) -> None:
@@ -174,7 +174,7 @@ def test_a_source_that_is_gone_is_said_plainly(g: Any) -> None:
     x = AppModel(g, ADMIN).rebuild_loses(PID, ["notes"], "dev")[0]
     (seen,) = x["seen"]
     assert x["unread"] and x["said"] == "" and seen.rows is None
-    assert "recommends that you don't rebuild it before you have a copy" in seen.why
+    assert "recommends making a copy of it before you rebuild it" in seen.why
 
 
 def test_someone_who_may_not_see_values_is_told_to_have_someone_look(g: Any, monkeypatch: Any) -> None:

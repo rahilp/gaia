@@ -248,7 +248,7 @@ def test_a_drafted_correction_is_announced_and_its_approval_too(world, monkeypat
     assert "Decide 1 correction Gaia drafted" not in [x["title"] for x in nobody.needs_you(nobody.command())]
     assert "1 correction to decide" in next(s.status for s in m.steps("quality") if s.key == "fix")
     at = _app(m, monkeypatch)
-    assert "1 correction waits for you" in _words(at)
+    assert "1 correction waits for a decision" in _words(at)
     at.button(key="to_decide_show").click().run()
     assert not at.exception and at.session_state["failing_first"] == failing.READY
     at.button(key=f"cor_ok_{d['correction_id']}").click().run()

@@ -600,7 +600,7 @@ def test_a_key_that_is_not_one_is_said_before_it_is_saved(pk):
     propose(pk, ["wrong key of customers"])
     assert m.key_shares(p.project_id, ("company_code", "customer_number")) == ""
     said = m.key_shares(p.project_id, ("customer_number",))
-    assert "doesn't tell the rows apart" in said and "company_code identifies a row too" in said
+    assert "doesn't identify a row" in said and "adding company_code to the key" in said
 
 
 LINE_TARGET = """target: order_units

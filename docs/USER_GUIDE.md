@@ -734,7 +734,7 @@ it's in the audit log.
 2. **Choose versions**: the owner certifies one version, or several to keep them as separate KPIs
    (Gross revenue, Net revenue). Opening a found KPI from **To review** or the search brings you to this step too. If the
    owner agreed by email or in a meeting, turn on **agreed outside Gaia** and say where the evidence is. If what Gaia found isn't
-   a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Turned down** lists them, with Reopen.
+   a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Rejected** lists them, with Reopen.
    When a KPI has more than one version, **Compare the versions** helps the people who own it agree. It says each
    version in words and who uses it: people, dashboards, reports. **Work out the results** runs every version on
    the whole table, which uses your SQL warehouse, and shows how far each is from the most used one, over all rows

@@ -93,12 +93,11 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             )
             + (
                 (
-                    f"Gaia suggests {mono(instead[0])} approves access changes instead, and filled that in under Who "
-                    "decides. "
+                    f"Gaia suggests {mono(instead[0])} as approver and entered it under Who decides. "
                     if instead
                     else f"Gaia left {them} out of Who decides. "
                 )
-                + "Check it, or put in the right name, then choose <b>Save</b>."
+                + "Check it or enter another name, then choose <b>Save</b>."
                 if any(x in unknown for x in gov["approvers"])
                 else "Check the choice and choose <b>Save</b>."
             ),
@@ -430,7 +429,11 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
         strip(
             "unread",
             f"{_count(n, 'table')} couldn't be checked"
-            + (f" and checked {read:,}. " if read else ", so what is exposed isn't known yet. ")
+            + (
+                f". The other {read:,} {'was' if read == 1 else 'were'} checked. "
+                if read
+                else ", so what is exposed isn't known yet. "
+            )
             + "See the reason under Couldn't check.",
         )
     left, right = job_and_numbers()
@@ -518,7 +521,7 @@ def _where_they_stand(scan: dict[str, Any], stands: dict[str, int], masks: int) 
             (stands.get("waiting", 0), "waiting for a decision"),
             (stands.get("approved", 0), "approved and on the way"),
             (stands.get("taken_off", 0), "removed again by people"),
-            (stands.get("turned_down", 0), "turned down"),
+            (stands.get("turned_down", 0), "rejected"),
             (stands.get("cant", 0), "can't be protected, see Left as they are"),
         )
         if int(n)
@@ -545,8 +548,8 @@ def _why_numbers(scan: dict[str, Any], waiting: list[dict[str, Any]]) -> str:
     also = f", also the {asked:,} that people asked for" if asked else ""
     return (
         "The first number counts columns found by the last check, with or without a mask. Masks "
-        f"to decide counts every waiting mask{also}, including earlier checks. Masks you turned "
-        "down aren't included."
+        f"to decide counts every waiting mask{also}, including earlier checks. Masks you "
+        "rejected aren't included."
     )
 
 
@@ -1838,7 +1841,7 @@ def _gone_today(m: AppModel, d: dict[str, Any], pid: str) -> list[Any]:
     kept, at = st.session_state.setdefault("_out_today", {}), (d["artifact"] or {}).get("code_hash")
     got = kept.get(("gone", pid))
     if got is None or got[0] != at or time.monotonic() - got[1] > 60:
-        with st.spinner("Counting the rows that leave production…"):
+        with st.spinner("Counting the rows that production would lose…"):
             got = kept[("gone", pid)] = (at, time.monotonic(), m.rows_gone(pid))
     return [x for x in got[2] if x.total or x.rows is None]
 
@@ -1849,8 +1852,9 @@ def _gone_words(gone: list[Any]) -> str:
     if not n:
         return unread
     return (f"{unread} " if unread else "") + (
-        f"{n:,} row{' that is' if n == 1 else 's that are'} in production now won't be there after this release. "
-        f"The new version leaves {'it' if n == 1 else 'them'} out, or the source no longer has {'it' if n == 1 else 'them'}."
+        f"{n:,} row{' that is' if n == 1 else 's that are'} in production now will be gone after "
+        f"this release. The new version leaves {'it' if n == 1 else 'them'} out, or the source no "
+        f"longer has {'it' if n == 1 else 'them'}."
     )
 
 
@@ -1910,7 +1914,7 @@ def _once_a_minute(d: dict[str, Any], pid: str, what: str, says: str, read: Any)
 def _going_words(x: Any) -> str:
     """One table that leaves the pipeline (HTML): what happens to it, its rows, and who reads it."""
     rows = (
-        "Gaia couldn't count its rows"
+        "Its rows couldn't be counted"
         if x.rows is None
         else f"It has {x.rows:,} row{'' if x.rows == 1 else 's'}"
     )
@@ -1938,10 +1942,11 @@ def _going_note(going: list[Any]) -> str:
     it, its = ("it", "its") if one else ("them", "their")
     stay = f"{'The table' if one else 'The tables'} and {its} rows stay, and people can still read {it}"
     if all(x.job for x in going):
-        return f"{stay}. From the next run on, nothing writes to {it} any more."
+        return f"{stay}. After the next run, nothing writes to {it}."
     return (
-        f"{stay}. From the next run on, nothing loads {it} any more, so {its} rows get out of date. Databricks marks "
-        f"{it} as inactive and keeps {it} until someone drops {it}. After that, a person can bring {it} back for 7 days."
+        f"{stay}. After the next run, nothing loads {it}, so {its} rows go out of date. "
+        f"Databricks marks {it} as inactive and keeps {it} until someone drops {it}. A dropped "
+        "table can be restored for 7 days."
     )
 
 
@@ -2032,12 +2037,15 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
         meta("It replaces the version now running in production.")
     if edits := _open_edits(d):
         text(
-            f"<b>{e(_edit_words(edits))}</b> This release replaces the edit, and Gaia keeps no copy of it. To keep it, "
-            "cancel and choose Keep the edit in the step Run and watch."
+            f"<b>{e(_edit_words(edits))}</b> This release replaces the edit, and Gaia keeps no copy "
+            "of it. To keep it, cancel and choose Keep the edit in the step Run and watch."
         )
-    if going := _once_a_minute(d, pid, "going", "Looking at the tables that leave\u2026", m.tables_going):
+    if going := _once_a_minute(d, pid, "going", "Checking the tables that leave…", m.tables_going):
         text(
-            f"<b>This version doesn't load {_count(len(going), 'table')} that production loads now:</b><ul>"
+            (
+                f"<b>This version no longer loads {_count(len(going), 'table')} that production loads "
+                "now:</b><ul>"
+            )
             + "".join(f"<li>{_going_words(x)}</li>" for x in going)
             + f"</ul>{e(_going_note(going))}"
         )
@@ -2048,12 +2056,15 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
             text(
                 "<b>Values that change in rows that are in production now:</b><ul>"
                 + "".join(f"<li>{_changing_words(x)}</li>" for x in some)
-                + "</ul>Gaia compared production with the run in dev. The step Review code shows the old and the new formula."
+                + (
+                    "</ul>Production is compared with the run in dev. The old and the new formula are in the "
+                    "step Review code."
+                )
             )
         if unread := [x for x in changing if x.why_not]:
             text(
                 " ".join(
-                    f"<b>Gaia can't say which values of {mono(x.table)} change:</b> {e(x.why_not)}."
+                    f"<b>It is unknown which values of {mono(x.table)} change:</b> {e(x.why_not)}."
                     for x in unread
                 )
                 + f" {e(COMPARE)}"

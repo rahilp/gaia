@@ -139,7 +139,7 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
             st.rerun()
         with more.popover("Archive"):
             text(
-                "Its waiting proposals are turned down (you can reopen them) and jobs skip it. Tables "
+                "Its waiting proposals are rejected (you can reopen them) and jobs skip it. Tables "
                 "already created stay."
             )
             if (pipe := m.loads_until_released(str(pid))) is not None:
@@ -1493,7 +1493,7 @@ def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
             )
         _versions(m, todo[ids.index(ss["kpi_at"])])
     if lib["turned_down"]:
-        with st.expander(f"Turned down ({len(lib['turned_down'])})"):
+        with st.expander(f"Rejected ({len(lib['turned_down'])})"):
             for c in lib["turned_down"]:
                 _reopen(m, "kpi_candidate", str(c["candidate_id"]), str(c["kpi_name"]), c.get("review_note"))
 
@@ -1764,7 +1764,7 @@ def _official(
                 and ui._guard(m.reject, "kpi_candidate", cid, why) is not None
             ):
                 ui._run().clear()
-                ui._done("Turned down. You can reopen it below.")
+                ui._done("Rejected. You can reopen it below.")
         _ask_someone(m, cand, b)
     rest = len(found) - len(chosen)
     if rest and chosen:

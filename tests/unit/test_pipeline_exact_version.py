@@ -114,7 +114,7 @@ def test_dev_only_passes_when_exactly_this_version_is_there(g: Any, monkeypatch:
         "current_spec",
         lambda ref: (real(ref)[0], {**real(ref)[1], "transformations/silver/visits.sql": "SELECT 1"}),
     )
-    with pytest.raises(release.ReleaseError, match=r"isn't exactly this version.*visits\.sql"):
+    with pytest.raises(release.ReleaseError, match=r"don't match this version.*visits\.sql"):
         release.deploy_dev(g, PID)
     assert "first_run" not in items.loads(art(g)["validation_report_json"], {})
     assert release.not_run_in_dev(g, PID, art(g))

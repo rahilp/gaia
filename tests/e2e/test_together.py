@@ -55,7 +55,7 @@ def test_one_that_changed_meanwhile_does_not_stop_the_other(world) -> None:  # n
     ids = [str(fixes[r][0]["fix_id"]) for r in (a, b)]
     m.dismiss_dq_fix(ids[0])
     got = m.apply_dq_fixes(ids)
-    assert got["applied"] == [ids[1]] and "changed since" in got["failed"][ids[0]]
+    assert got["applied"] == [ids[1]] and "changed after this suggestion" in got["failed"][ids[0]]
 
 
 def test_a_formula_says_how_many_rows_it_counts(world) -> None:  # noqa: F811

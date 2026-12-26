@@ -265,7 +265,7 @@ def test_an_edit_that_is_gone_is_not_open_any_more_and_cannot_be_kept(g: Any) ->
     (ev,) = drift.open_events(g, PID)
     f.write_text(was)
     version = art(g)["version"]
-    with pytest.raises(release.ReleaseError, match="nothing to keep"):
+    with pytest.raises(release.ReleaseError, match="no edit to keep"):
         drift.keep(g, ev["drift_id"], ADMIN)
     assert drift.open_events(g, PID) == [] and art(g)["version"] == version
 

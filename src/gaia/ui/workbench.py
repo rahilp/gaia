@@ -1889,7 +1889,7 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
                         "approved": f"Approved: {title}. It takes effect in a few minutes.",
                         "rejected": f"Not applied: {title}. "
                         + str((m.review.get("gov_control", cid) or {}).get("publish_error") or "")
-                        + " It is under Turned down, where you can propose it again.",
+                        + " It is under Rejected, where you can propose it again.",
                     }.get(str(now), f"The table changed since, so this came back to you: {title}.")
                 )
     st.markdown(

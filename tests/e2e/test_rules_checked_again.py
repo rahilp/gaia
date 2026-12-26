@@ -114,9 +114,9 @@ def test_a_check_many_rows_break_and_two_rules_that_disagree(world, monkeypatch)
     # rows that count for both: one has to go, the same one on both cards
     early = _biz(m, t, "On-time invoice rule", "On time: up to 20 minutes after it is due.", "classification", "{paid} <= {due} + INTERVAL 20 MINUTES", 0.7)  # fmt: skip
     both, kept = m.rule_doubts(_row(m, early)), m.rule_doubts(_row(m, late))
-    assert both["verdict"] == "reject" and "keeping “Late invoice”, because Gaia is surer" in " ".join(
-        both["why"]
-    )
+    assert both[
+        "verdict"
+    ] == "reject" and "keeping “Late invoice”, because it has higher confidence" in " ".join(both["why"])
     assert "Gaia recommends keeping this one" in " ".join(kept["why"]) and kept["verdict"] == "approve"
     m.reject("business_rule", early, "only for this test")
     at = _app(m, monkeypatch, _item_screen, ("business_rule", fine))

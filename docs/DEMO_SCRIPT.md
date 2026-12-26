@@ -775,7 +775,7 @@ an approval.
    owner's call; as an admin you stand in, and GAIA flags it as an admin decision for the owner (Act 11).
 3. Show **Active Members**: 15 uses count status A only, 8 count A or F. Link it to the *Active member*
    business rule from Act 6. Say it's the owner's call. (Active Members v1 was certified yesterday.)
-4. Show **Not a KPI** and **Turned down**.
+4. Show **Not a KPI** and **Rejected**.
 5. Step 3 **KPI library**: certified KPIs, **Edit**, **Add a KPI by hand**. A KPI added by hand has to be
    certified by someone other than its author.
 6. Step 4 **Publish**: **Published** (Active Members, already there) and **Waiting to publish** (Revenue).
@@ -802,7 +802,7 @@ an approval.
 - *Power BI and Tableau?* KPI discovery also reads AI/BI dashboards, Power BI and Tableau when turned on
   in **Settings → Modules → Mapping**.
 - *What if someone edits the metric view in Databricks?* GAIA flags it and sends it back for review.
-- *What if it's not really a KPI?* **Not a KPI**, with a reason. **Turned down** lists them to reopen.
+- *What if it's not really a KPI?* **Not a KPI**, with a reason. **Rejected** lists them to reopen.
 - *Can someone write a KPI and certify it themselves?* No. GAIA refuses the author and logs the attempt.
 
 **If it fails**
@@ -1038,7 +1038,7 @@ Home and run the prep again. It needs the `gaia-demo-reset` job (`make demo-rese
 
 **Quick reset** (same day, second audience): instead of a full reset, **Reopen** the items you decided on
 stage (open each → **Reopen**), **Retire** the Gross and Net revenue KPIs and **Reopen** the Revenue
-candidate under **Turned down** or **Retired or removed**. **Retire** the *Active member* rule and the row
+candidate under **Rejected** or **Retired or removed**. **Retire** the *Active member* rule and the row
 filter that uses it: proposing the rule again on stage starts a fresh version that needs both approvals.
 Retire, then **Reopen**, the `txn_dtl` table description (retiring clears the table comment Gaia wrote). This keeps the pre-run jobs. The pipeline stays promoted, so
 for Act 8 show the deployments table and **Run and watch**, or do a full reset. It leaves extra audit rows,

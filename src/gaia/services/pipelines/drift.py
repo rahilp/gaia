@@ -272,9 +272,7 @@ def keep(g: Gaia, drift_id: str, actor: Actor, *, note: str = "") -> None:
     want = expected_artifact(g, pid, env)
     if want and content_hash(code) == want["code_hash"]:
         close_gone(g, pid, env, "gone", actor.name)
-        raise ReleaseError(
-            "The edit isn't there any more: the approved code runs again. There is nothing to keep."
-        )
+        raise ReleaseError("There is no edit to keep: the approved code is running again.")
     if masks.out_of_step(g, pid, code):
         raise ReleaseError(
             "This code doesn't match the masks the security role approved. Restore the approved "

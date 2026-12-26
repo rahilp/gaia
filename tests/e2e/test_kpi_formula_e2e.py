@@ -406,7 +406,9 @@ def test_the_page_of_a_removed_kpi_asks_what_its_card_asks(fg, monkeypatch) -> N
         page.session_state["act_as"] = fg.admin_principal()
         page.run()
         assert not page.exception, page.exception
-        assert "take it out. Put it back?" in " ".join(str(x.value) for x in page.markdown)
+        assert "removed from its metric view outside Gaia. Put it back?" in " ".join(
+            str(x.value) for x in page.markdown
+        )
         assert asks.KEEP not in [b.label for b in page.button]
     finally:
         screens._gaia.clear()
@@ -522,10 +524,10 @@ def test_the_library_shows_the_new_number_before_it_saves(fg, monkeypatch) -> No
         assert "With your formula:" in said and "Nothing is saved yet" in said
         assert not page.success, "nothing is done yet"
         assert int(current(fg, kid)["version"]) == was
-        press(page, "Save with the old words")
+        press(page, "Save with the old description")
         assert not page.exception, page.exception
         assert current(fg, kid)["expression_sql"] == "COUNT(*)"
-        assert "s data it was" in " ".join(str(x.value) for x in page.markdown)
+        assert "On current data it changed from" in " ".join(str(x.value) for x in page.markdown)
         press(page, "Undo")
         assert current(fg, kid)["expression_sql"] == "SUM(TAX_AMT)"
     finally:

@@ -1818,7 +1818,7 @@ FIELD_LABELS = {
     "action": "When a row fails",
     "dimensions_json": "Break it down by",
     "group_by_json": "One row for each",
-    "aggregates_json": "How each column is worked out",
+    "aggregates_json": "How each column is calculated",
     "target_grain": "What one row means",
     "grain": "What one row means",
     "source_system": "Source system",
@@ -4172,7 +4172,7 @@ def _rule_halves(r: dict[str, Any], yours: str | None = None, alone: bool = Fals
     return "  \n".join(
         [
             half(
-                "Words",
+                "Wording",
                 r.get("statement_approved_by"),
                 r.get("statement_approved_at"),
                 "you" if yours == "statement" else "the business owner",
@@ -4181,7 +4181,7 @@ def _rule_halves(r: dict[str, Any], yours: str | None = None, alone: bool = Fals
                 "Formula",
                 r.get("sql_approved_by"),
                 r.get("sql_approved_at"),
-                "you" if yours == "sql" else "you, after the words" if yours and alone else "an engineer",
+                "you" if yours == "sql" else "you, after the wording" if yours and alone else "an engineer",
             ),
         ]
     )
@@ -7105,7 +7105,7 @@ def governance_screen() -> None:
 
         access_review(m, "wiz_gov")
         if gov["rejected"]:
-            with st.expander(f"Turned down ({len(gov['rejected'])})"):
+            with st.expander(f"Rejected ({len(gov['rejected'])})"):
                 for r in gov["rejected"]:
                     c = st.columns([4, 1], vertical_alignment="center")
                     c[0].markdown(

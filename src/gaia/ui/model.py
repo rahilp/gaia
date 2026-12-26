@@ -579,7 +579,8 @@ RUNNABLE_JOBS = [
         PUBLISH_JOB,
         "core",
         "Publish approved items",
-        "Writes approved meanings, rules and KPIs to the catalog now, and builds the new tables whose code is approved.",
+        "Publishes approved meanings, rules and KPIs to the catalog now, and builds new tables "
+        "with approved code.",
     ),
     RunnableJob(
         "gaia-core-drift",
@@ -617,7 +618,7 @@ RUNNABLE_JOBS = [
         CORRECT_JOB,
         "quality",
         "Update corrected tables",
-        "Puts approved corrections in the corrected tables, and takes out the ones someone took back.",
+        "Adds approved corrections to the corrected tables and removes the ones taken back.",
     ),
     RunnableJob(
         "gaia-map-propose",
@@ -2080,7 +2081,7 @@ class AppModel:
             what = NOT_CARRIED_OUT.get(str(r["kind"]), "What was approved for {} wasn't done").format(name)
             why = str(r.get("result") or "").strip().rstrip(".")[:300]
             ctx = {"item": ("source_system", pid)} if pid in loads else {"step": "release", "pipeline": pid}
-            add(0, what, f"{why}. Put that right, then ask for it again." if why else FAILED_SAYS, "Pipelines", "Look",
+            add(0, what, f"{why}. Fix that, then request it again." if why else FAILED_SAYS, "Pipelines", "Look",
                 module="pipelines", **ctx)  # fmt: skip
 
     def _audit_failed(self, runs: list[Row]) -> list[str]:
@@ -2241,7 +2242,7 @@ class AppModel:
             for job, reasons in list((mod.get("undone") or {}).items())[:1]:
                 label = next((j.label for j in RUNNABLE_JOBS if j.job == job), "One of Gaia's jobs")
                 why = f"{reasons[0].rstrip('.')[:200]}. " if reasons else ""
-                add(1, f"{label}: not all of it was done", f"{why}Put that right, then run the job again.",
+                add(1, f"{label}: partly done", f"{why}Fix that, then run the job again.",
                     "Run", "See why", job=job)  # fmt: skip
             if key == "pipelines":
                 self._actions_not_done(add)
@@ -2365,7 +2366,7 @@ class AppModel:
         kpis = sum(len(t["kpis"]) for t in got if t["kpis_may"] and not t["kpis_read"])
         if n := len(self.corrections_waiting(mine=True)):
             add(1, f"Decide {_n(n, 'correction')} Gaia drafted",
-                "Gaia worked out what wrong values should be. They go into a corrected copy, never into your own table.",
+                "Suggested corrections go into a corrected copy. Your own table doesn't change.",
                 "Quality", "Look", module="quality", step="fix")  # fmt: skip
         if what := " and ".join(
             x for x in (_n(maps, "mapping") if maps else "", _n(kpis, "KPI") if kpis else "") if x
@@ -3082,7 +3083,7 @@ class AppModel:
                 rule_id,
             )
         if row["status"] not in items.WAITING:
-            raise ValueError("This rule is decided already.")
+            raise ValueError("This rule has already been decided.")
         aid = str(row["asset_id"])
         tried.again(self.g, aid, [row], tried.version_of(self.g, aid))
         self.g.extras.pop("rule_rows", None)
@@ -5813,8 +5814,8 @@ class AppModel:
             seen, unread = [], bool(x.why_not)
             if x.why_not:
                 why = (
-                    f"Gaia can't compare {x.dataset} with its source, so it can't tell which rows a rebuild would lose: "
-                    f"{x.why_not.rstrip('. ')}. {rebuild.NOT_WITHOUT_A_COPY}"
+                    f"{x.dataset} can't be compared with its source, so it is unknown which rows a rebuild "
+                    f"would lose: {x.why_not.rstrip('. ')}. {rebuild.NOT_WITHOUT_A_COPY}"
                 )
                 seen.append(leftout.Seen(why, 0, None))
             for part in x.parts:
@@ -5835,9 +5836,7 @@ class AppModel:
                     seen.append(got)
             said = ""
             if x.again:
-                said = (
-                    f"{x.dataset}: every load makes the whole table again, so a rebuild loses nothing more."
-                )
+                said = f"{x.dataset}: every load rebuilds the whole table, so a rebuild loses nothing more."
             elif not seen:
                 said = f"{x.dataset}: a rebuild loses no rows." + (
                     f" Gaia compared it with its source by {x.compared}." if x.parts and x.compared else ""
@@ -7704,9 +7703,9 @@ class AppModel:
                 own = {v.lower(): k for k, v in held.items()}
                 more = " and ".join(own.get(c.lower(), c) for c in gap.missing)
                 return (
-                    f"{' and '.join(keys)} doesn't tell the rows apart: {gap.rows:,} rows of "
-                    f"{AssetRef.parse(asset).table} share {gap.distinct:,} values. Gaia recommends that {more} identifies "
-                    "a row too."
+                    f"{' and '.join(keys)} doesn't identify a row: {gap.rows:,} rows of "
+                    f"{AssetRef.parse(asset).table} share {gap.distinct:,} values. Gaia recommends adding "
+                    f"{more} to the key."
                 )
             rows, distinct = grain.key_repeats(self.g, asset, cols)
             if not grain.coarser(rows, distinct):
@@ -9550,7 +9549,7 @@ class AppModel:
 
         now = items.get_current(self.g.store, "gov_control", control_id) or {}
         if now.get("status") != "published":
-            return f"Rejected: {title}. It is under Turned down, below the list."
+            return f"Rejected: {title}. It is under Rejected, below the list."
         if governance.in_place(now):
             return f"Rejected: {title}. The current protection stays, under Kept in place in step 4."
         return f"Rejected: {title}. It was removed before, and is listed under Taken off in step 4."

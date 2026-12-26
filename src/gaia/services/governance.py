@@ -414,11 +414,15 @@ def before_unmasking(g: Gaia, row: Row) -> list[str]:
     col = str(row["column_name"])
     v = Sensitivity(g, describe=False).verdict(row["asset_id"], col)
     if not v.sensitive or v.unchecked:
-        return ["Gaia knows nothing that makes this column personal, so it has no reason to keep the mask."]
+        return [
+            ("Nothing shows that this column holds personal data, so Gaia sees no reason to keep the mask.")
+        ]
     kind = gov.category_of(v.reasons, name_category(col))
     return [
-        f"This column holds {said_kind(kind)}. Gaia recommends keeping the mask, unless the reason above still "
-        "holds when everyone can read them."
+        (
+            f"This column holds {said_kind(kind)}. Gaia recommends keeping the mask unless the reason "
+            "above still holds when everyone can read the values."
+        )
     ]
 
 

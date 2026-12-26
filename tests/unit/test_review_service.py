@@ -152,10 +152,7 @@ def test_bulk_approve_reports_progress(store, rv) -> None:
 def test_bulk_progress_text() -> None:
     from gaia.ui.screens import _bulk_progress_text
 
-    assert (
-        _bulk_progress_text(12, 0, 66, "column meanings")
-        == "Approved 12 of 66 column meanings · 54 still to go"
-    )
+    assert _bulk_progress_text(12, 0, 66, "column meanings") == "Approved 12 of 66 column meanings · 54 left"
     assert _bulk_progress_text(60, 6, 66, "column meanings").endswith("6 skipped · finishing up…")
 
 

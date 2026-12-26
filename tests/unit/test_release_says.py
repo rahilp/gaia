@@ -29,7 +29,8 @@ def test_a_table_that_goes_is_said_with_its_rows_and_readers() -> None:
     assert "It has 1 row now." in none and "nobody read it in the last 30 days" in none
     blind = html.unescape(control._going_words(Going("c.gold.orders")))
     assert (
-        "couldn't count its rows" in blind and "couldn't read which tables are filled from it or who" in blind
+        "rows couldn't be counted" in blind
+        and "couldn't read which tables are filled from it or who" in blind
     )
 
 
@@ -125,7 +126,7 @@ def test_home_names_the_action_that_could_not_be_done_until_it_is_asked_again(
     AppModel(g, ADMIN)._actions_not_done(lambda *a, **k: said.append((*a, k)))
     ((rank, title, detail, screen, _, ctx),) = said
     assert rank == 0 and "wasn't released to production" in title and screen == "Pipelines"
-    assert detail == "No access to c.gold. Put that right, then ask for it again." and ctx["pipeline"] == PID
+    assert detail == "No access to c.gold. Fix that, then request it again." and ctx["pipeline"] == PID
     g.store.insert(
         requests.TABLE, [{**row, "request_id": "r2", "requested_at": items.now(), "status": "done"}]
     )

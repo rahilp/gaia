@@ -479,7 +479,7 @@ def rows_gone(g: Gaia, running: Any, new: Any, prod: Any) -> list[Part | Seen]:
             masks.stops(sql, same)
         except CantCompare as e:
             out.append(
-                Seen(f"Gaia can't say which rows of {d.name} leave production: {e}. {COMPARE}", 0, None)
+                Seen(f"It is unknown which rows of {d.name} leave production: {e}. {COMPARE}", 0, None)
             )
             continue
         out.append(

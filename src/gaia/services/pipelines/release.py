@@ -291,9 +291,9 @@ def _put(g: Gaia, ops: PipelineOps, spec: PipelineSpec, files: dict[str, str], e
     if (got := approved_part(there, ref.others)) != want:
         odd = sorted(k for k in {*got, *want} if got.get(k) != want.get(k))
         raise ReleaseError(
-            f"What is in Databricks isn't exactly this version, so Gaia didn't run it. These files differ: "
-            f"{', '.join(odd[:5])}{' and more' if len(odd) > 5 else ''}. Deploy it again. If it happens again, "
-            "someone else is changing this folder."
+            "The files in Databricks don't match this version, so it wasn't run. These differ: "
+            f"{', '.join(odd[:5])}{' and more' if len(odd) > 5 else ''}. Deploy it again. If it "
+            "happens again, someone else is changing this folder."
         )
     return ref
 
@@ -319,8 +319,11 @@ def _others(ref: DeployedRef) -> list[str]:
     if not ref.others:
         return []
     return [
-        f"The folder of this pipeline also has files that Gaia didn't write: {', '.join(ref.others[:5])}"
-        f"{' and more' if len(ref.others) > 5 else ''}. They don't run with this version, and Gaia left them there."
+        (
+            "The pipeline's folder also has files that Gaia didn't write: "
+            f"{', '.join(ref.others[:5])}{' and more' if len(ref.others) > 5 else ''}. They don't run "
+            "with this version and were left in place."
+        )
     ]
 
 
@@ -665,8 +668,9 @@ def open_edits(g: Gaia, pid: str, replaces: Collection[str], *, env: str = "prod
     if not new:
         return ""
     return (
-        f"Someone edited the code in {'production' if env == 'prod' else env} outside Gaia, and this would replace "
-        "that edit. Decide on it first in the step Run and watch: keep the edit or restore the approved code."
+        f"Someone edited the code in {'production' if env == 'prod' else env} outside Gaia, and "
+        "this would replace that edit. First decide in the step Run and watch: keep the edit or "
+        "restore the approved code."
     )
 
 
@@ -1266,8 +1270,8 @@ def _unlocked(spec: PipelineSpec, code: dict[str, str], names: list[str]) -> dic
         text, found = _LOCK.subn("'pipelines.reset.allowed' = 'true'", out.get(path, ""))
         if not found:
             raise ReleaseError(
-                f"Gaia can't find the setting in {path} that protects the history of {n}, so it can't rebuild the "
-                "table. Restore the approved code, or draft the pipeline again."
+                f"The setting in {path} that protects the history of {n} is missing, so the table can't "
+                "be rebuilt. Restore the approved code, or draft the pipeline again."
             )
         out[path] = text
     return out

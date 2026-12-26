@@ -34,7 +34,7 @@ def test_a_key_that_is_written_again_is_not_a_new_approval() -> None:
 
 def test_a_reason_stands_once_among_the_exceptions() -> None:
     row = {"action": "status:rejected", "entity_type": "kpi", "reason": "Not ours", "sod_exception": "x"}
-    cells = [cell(row) for name, cell in audit_page.SHOWN["exceptions"] if name in ("What", "Why it's here")]
+    cells = [cell(row) for name, cell in audit_page.SHOWN["exceptions"] if name in ("What", "Reason listed")]
     assert "".join(cells).count("Not ours") == 1
 
 

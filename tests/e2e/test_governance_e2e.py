@@ -408,7 +408,8 @@ def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
         said = " ".join(m.value for m in at.markdown)
         assert (
             not at.exception
-            and "couldn't check 1 table, so what is exposed isn't known yet" in said.replace("&#x27;", "'")
+            and "1 table couldn't be checked, so what is exposed isn't known yet"
+            in said.replace("&#x27;", "'")
         )
         assert "cannot be resolved" in said and "stacktrace" not in said
     finally:
@@ -628,7 +629,7 @@ def test_the_first_step_never_suggests_a_name_databricks_does_not_know(g, monkey
     assert "gone@x.example" in _words(at) and "was not found as a person or group" in _words(at)
     approve = next(x for x in at.multiselect if x.key == "gw_approvers")
     assert approve.value == [admin] and "gone@x.example" not in approve.options
-    assert "approves access changes instead, and filled that in" in _words(at)
+    assert "as approver and entered it under Who decides" in _words(at)
     note = next(x for x in at.text_input if x.key == "gw_note")
     assert note.value == ""  # it was set up before
     clear = next(x for x in at.multiselect if x.key == "gw_clear")
@@ -821,7 +822,7 @@ def test_the_numbers_of_the_last_check_add_up(g) -> None:
     assert sum(stats.unmasked_as.values()) + stats.protected_columns == stats.sensitive_columns
     job_scan(g)
     said = _words(_page(g, m, 1))
-    assert "1 removed again by people, 1 turned down" in said
+    assert "1 removed again by people, 1 rejected" in said
 
 
 def test_after_a_no_the_page_says_where_the_change_is(g) -> None:
@@ -829,7 +830,7 @@ def test_after_a_no_the_page_says_where_the_change_is(g) -> None:
     m = AppModel(g, Actor(name=g.admin_principal()))
     cid = _row(g, "mask", "C_EML")["control_id"]
     m.reject("gov_control", _row(g, "mask", "FST_NM")["control_id"], "no")
-    assert "Turned down" in m.where_rejected(_row(g, "mask", "FST_NM")["control_id"], "Mask FST_NM")
+    assert "under Rejected" in m.where_rejected(_row(g, "mask", "FST_NM")["control_id"], "Mask FST_NM")
     m.approve("gov_control", cid)
     m.propose_control_removal(cid, "not needed")
     m.reject("gov_control", cid, "keep it")

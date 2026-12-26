@@ -297,7 +297,7 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     if t == "mapping" and r.get("transform_type") == "unmapped":
         return Ask(
             f"No source was found for {column} in {target}. Leave it empty?",
-            "If you know the source, pick the column with Edit and approve. In a list, that button "
+            "If you know the source, choose the column with Edit and approve. In a list, that button "
             "is under Details.",
             "The column stays empty. If it is required, the code waits until something fills it.",
             f"{column} has no source, which has the same effect. Gaia looks again when you propose "

@@ -25,7 +25,7 @@ from gaia.services.pipelines.hidden import CantCompare, Hidden
 from gaia.services.profiling import _q
 
 KEPT = ("streaming_table", "auto_cdc", "files")  # these hold rows that no later load reads again
-NOT_WITHOUT_A_COPY = "Gaia recommends that you don't rebuild it before you have a copy of it."
+NOT_WITHOUT_A_COPY = "Gaia recommends making a copy of it before you rebuild it."
 FILES = 5000  # more files than this aren't compared one by one
 
 
