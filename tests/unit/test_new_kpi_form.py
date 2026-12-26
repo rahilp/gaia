@@ -53,6 +53,12 @@ class Fake:
     def read_only(self) -> bool:
         return False
 
+    def kpi_counts(self, asset: str, sql: str) -> list[str]:
+        return []
+
+    def kpi_beside(self, name: str, asset: str, sql: str, drafts: Any = (), kpi_id: str = "") -> str:
+        return ""
+
     def suggest_kpis(self) -> list[dict[str, str]]:
         return []
 

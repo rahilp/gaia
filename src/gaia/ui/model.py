@@ -1046,6 +1046,7 @@ WRITE_ACTIONS = frozenset(
         "genie_again",
         "genie_share",
         "apply_dq_fix",
+        "apply_dq_fixes",
         "dismiss_dq_fix",
         "propose_correction",
         "use_corrected",
@@ -1078,6 +1079,7 @@ READ_ACTIONS = frozenset(
         "history_lost",
         "after_note",
         "rule_matches",
+        "rule_doubts",
         "rule_sql",
         "key_rows",
         "tables_called",
@@ -1256,10 +1258,13 @@ READ_ACTIONS = frozenset(
         "kpi_copies",
         "kpi_uses",
         "kpi_like",
+        "kpi_counts",
+        "kpi_beside",
         "kpi_words",
         "rule_table_for",
         "failing_rows",
         "rule_advice",
+        "tight_ranges",
         "owner_note",
         "problem_words",
         "problems",
@@ -5594,7 +5599,45 @@ class AppModel:
 
         return fix.open_for(self.g, rule_ids)
 
-    def apply_dq_fix(self, fix_id: str) -> dict[str, Any]:
+    def tight_ranges(self, rules: Mapping[str, Row], fixes: Mapping[str, list[Row]]) -> list[Row]:
+        """Of the suggestions ``dq_fixes`` gave, the wider ranges Gaia recommends itself, because a few real values
+        only just miss the range, and that this person may approve."""
+        from gaia.services.quality import fix
+
+        return [
+            f
+            for rid, some in fixes.items()
+            for f in some[:1]
+            if rid in rules
+            and fix.too_tight(rules[rid], f)
+            and self.review.may(self.actor, rules[rid], "dq_rule", "change")
+        ]
+
+    def apply_dq_fixes(self, fix_ids: list[str]) -> dict[str, Any]:
+        """Apply several suggestions a person looked at together. Each table is checked again once. ``failed``: why
+        one couldn't be applied, by suggestion."""
+        from gaia.services.quality import fix
+
+        done: list[str] = []
+        failed: dict[str, str] = {}
+        tables: dict[str, None] = {}
+        for i in fix_ids:
+            try:
+                self.apply_dq_fix(i, check=False)
+            except (ValueError, KeyError, items.ChangedMeanwhile) as e:
+                failed[i] = scrub_error(e, 200)
+                continue
+            done.append(i)
+            tables[str(fix.get(self.g, i)["asset_id"])] = None
+        started = 0
+        for asset in tables if self.can_run_jobs() else ():
+            try:
+                started += bool(self.start_job("gaia-dq-run", {"asset": asset, "force": "false"}, again=True))
+            except Exception as e:  # applied either way; the next scheduled check uses it
+                log.warning("couldn't start the check after a fix: %s", scrub_error(e, 200))
+        return {"applied": done, "failed": failed, "checking": started}
+
+    def apply_dq_fix(self, fix_id: str, *, check: bool = True) -> dict[str, Any]:
         """Apply a suggested correction to a rule: a new approved version, by whoever may approve the rule.
         The table is checked again straight away when this person may start jobs."""
         from gaia.services.quality import fix
@@ -5617,7 +5660,7 @@ class AppModel:
         )
         fix.decided(self.g, fix_id, fix.APPLIED, self.actor.name)
         run_id = None
-        if self.can_run_jobs():
+        if check and self.can_run_jobs():
             try:
                 run_id = self.start_job(
                     "gaia-dq-run", {"asset": str(f["asset_id"]), "force": "false"}, again=True
@@ -7357,6 +7400,45 @@ class AppModel:
         from gaia.services.semantics.today import same_as_official
 
         return same_as_official(name, asset, self._official_kpis(), sql) if name.strip() else None
+
+    def kpi_counts(self, asset: str, sql: str) -> list[str]:
+        """Which rows of the table a formula counts and which it leaves out, a sentence each."""
+        from gaia.services.semantics import counted
+        from gaia.services.semantics.sql import check_measure
+
+        if not sql.strip():
+            return []
+        may = not self.read_only() and self.can_view_values(asset)
+
+        def read() -> list[str]:
+            return counted.says(
+                self.g, asset, check_measure(self.g, asset, sql), self.column_names(asset), count=may
+            )
+
+        try:
+            return cast(list[str], self._kept_a_while(("kpi_counts", asset, sql, may), read))
+        except Exception as e:  # half typed
+            log.info("rows of a formula not counted: %s", scrub_error(e, 200))
+            return []
+
+    def kpi_beside(
+        self, name: str, asset: str, sql: str, drafts: Sequence[Row] = (), kpi_id: str = ""
+    ) -> str:
+        """That another KPI of the table is about the same thing and counts differently, or "". ``drafts``: what this
+        person drafted earlier and didn't add."""
+        from gaia.services.semantics import counted
+
+        if not name.strip() or not sql.strip():
+            return ""
+        first = ["published", "approved", "proposed", "needs_owner", "retired", "rejected"]
+        rows = [
+            k
+            for k in self.g.store.select("gaia_kpis", {"source_asset": asset, "is_current": True})
+            if k["status"] in first and k["kpi_id"] != kpi_id
+        ]
+        rows.sort(key=lambda k: first.index(str(k["status"])))
+        found = counted.beside(name, asset, sql, [*rows, *drafts], self.column_names(asset))
+        return found[1] if found else ""
 
     def kpi_words(self, asset: str, sql: str) -> str:
         """The formula as a sentence, to offer as its meaning. Nothing when it can't be said without SQL."""
@@ -11220,6 +11302,29 @@ class AppModel:
         )
         kept[key] = (time.monotonic(), out)
         return out
+
+    def rule_doubts(self, row: Row) -> dict[str, Any] | None:
+        """What speaks against a waiting business rule, and what Gaia recommends then: ``verdict``, ``why`` (a
+        sentence each) and ``says``. None when nothing does."""
+        from gaia.services import rule_check
+        from gaia.services.rule_counts import Counted
+
+        if row.get("status") not in items.WAITING or not row.get("expression_sql"):
+            return None
+
+        def counts(r: Row) -> Counted:
+            return Counted(**self.rule_matches(r))
+
+        try:
+            found = rule_check.check(self.g, row, counts)
+        except Exception as e:  # the page works without it
+            log.info("nothing said against %s: %s", row.get("rule_id"), scrub_error(e, 200))
+            return None
+        if not found.any:
+            return None
+        why = [*found.doubts, *([found.broken] if found.broken else []), *found.against]
+        verdict = "reject" if found.reject else "change" if found.doubts else "approve"
+        return {"verdict": verdict, "why": why, "says": found.advice, "edits": None}
 
     def rule_uses(self, rule_id: str) -> list[dict[str, Any]]:
         from gaia.services.business_rules import impact

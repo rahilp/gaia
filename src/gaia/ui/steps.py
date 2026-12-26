@@ -1272,6 +1272,7 @@ def _failing(
             )
             gone = {str(r["rule_id"]) for r in same}
             groups = [x for some in groups if (x := [r for r in some if str(r["rule_id"]) not in gone])]
+        _tight(m, m.tight_ranges(said, fixes), names)
         groups = _narrowed(groups, kinds, names)
         st.markdown(
             '<div class="failhead"><span>Rule</span><span>Table</span><span>Rows failing</span></div>',
@@ -1441,6 +1442,71 @@ def _suggested(m: AppModel, f: dict[str, Any]) -> None:
                 )
         if st.button("Not this", key=f"fix_no_{fid}", type="tertiary") and ui._guard(m.dismiss_dq_fix, fid):
             st.rerun()
+
+
+TOGETHER = 10  # each is shown with its rows, so not more than someone looks at
+
+
+def _tight(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) -> None:
+    """Usual ranges that Gaia itself finds too tight are one decision, not one per rule."""
+    if len(some) < 2 or m.read_only():
+        return
+    with st.container(key="notestrip_tight", horizontal=True, vertical_alignment="center"):
+        st.markdown(
+            '<span class="gmi" aria-hidden="true">lightbulb</span>&ensp;'
+            f"<b>{len(some)} of these ranges look too tight.</b> A few values are just outside the usual range, close "
+            "enough to be real. Gaia recommends widening them. Look at the rows first.",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        n = min(len(some), TOGETHER)
+        if st.button(f"Review {n} wider ranges", key="tight_open", type="primary"):
+            _tight_dialog(m, some[:TOGETHER], names)
+
+
+@st.dialog("Widen these ranges", width="large", on_dismiss=redraw.closed("tight_"))
+def _tight_dialog(m: AppModel, some: list[dict[str, Any]], names: Mapping[str, str]) -> None:
+    text(
+        "Each range below misses a few values that look real. Take the tick away where a value is wrong. That range "
+        "stays as it is."
+    )
+    chosen = []
+    for f in some:
+        rid, fid = str(f["rule_id"]), str(f["fix_id"])
+        d = m.item("dq_rule", rid)
+        got = d.get("latest") or {}
+        with st.container(key=f"pad_tight_{fid}"):
+            table = names.get(str(f["asset_id"])) or ui._short(f["asset_id"])
+            if st.checkbox(
+                f"**{ui._plain(rule_words.said(d['row']))}** · {ui._plain(table)}", True, key=f"tight_{fid}"
+            ):
+                chosen.append(fid)
+            text(e(str(f["summary"]).replace(" Look at the rows first.", "")))
+            if d.get("values_withheld"):
+                st.info(d["values_withheld"], icon=":material/visibility_off:")
+            elif got.get("samples"):
+                rule_rows.draw(got, d["row"])
+    n = len(chosen)
+    if st.button(
+        f"Widen {'this range' if n == 1 else f'these {n} ranges'} and approve" if n else "Nothing is ticked",
+        key="tight_go",
+        type="primary",
+        disabled=not n,
+    ):
+        did = ui._guard(m.apply_dq_fixes, chosen)
+        if did is None:
+            return
+        ui._run().clear()
+        if did["failed"]:
+            st.warning(
+                f"{len(did['applied'])} of {n} are widened. The others stay as they are: "
+                + " ".join(dict.fromkeys(did["failed"].values()))
+            )
+            return
+        ui._done(
+            f"{n} range{' is' if n == 1 else 's are'} widened."
+            + (" Gaia is checking the tables again." if did["checking"] else " The next check uses them.")
+        )
 
 
 # Corrections (D-209) ----------------------------------------------------------------------------------------

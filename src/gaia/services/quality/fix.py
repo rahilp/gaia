@@ -14,17 +14,20 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.adapters.base import Row
 from gaia.domain.assets import AssetRef, TableSchema
+from gaia.domain.business_rules import true_elsewhere
 from gaia.domain.contracts import RuleSpec
 from gaia.domain.scrub import scrub_error
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.profiling import _q
+from gaia.services.quality.advice import too_many
 from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
 
 log = logging.getLogger(__name__)
@@ -146,6 +149,13 @@ def _systematic(res: RuleResult) -> bool:
     return res.rows_checked > 0 and res.rows_failed / res.rows_checked >= SYSTEMATIC_SHARE
 
 
+def _many(g: Gaia, res: RuleResult) -> str:
+    """What the share of rows says, by the same yardstick as everywhere."""
+    if too_many(res.rows_failed, res.rows_checked, g.cfg.quality.max_dryrun_fail_rate):
+        return ", which is too many to be mistakes"
+    return ""
+
+
 def _max_length(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleResult) -> list[Fix]:
     if not _systematic(res):
         return []  # a few long values are the data's problem
@@ -161,8 +171,9 @@ def _max_length(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: 
         Fix(
             CORRECT,
             f"Allow up to {int(longest):,} characters. {_n(res.rows_failed, 'row is', 'rows are')} longer "
-            f"than the {int(res.spec.params['max']):,} the rule allows, which is too many to be mistakes: "
-            "the column was probably widened where it is loaded. With this the rule passes.",
+            f"than the {int(res.spec.params['max']):,} the rule allows{_many(g, res)}. The column may have been "
+            "widened where it is loaded. Apply this only if those values are complete and right. With this the rule "
+            "passes.",
             edits={"params_json": items.dumps(params)},
             after_failed=after,
         )
@@ -207,12 +218,20 @@ def _range(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleR
         Fix(
             CORRECT,
             f"Allow {' and '.join(said)}. {_n(res.rows_failed, 'row is', 'rows are')} outside the range "
-            f"({share:.0%} of the table), which is too many to be mistakes. Apply this only if those "
+            f"({share:.0%} of the table){_many(g, res)}. Apply this only if those "
             "values are real, such as refunds or corrections. With this the rule passes.",
             edits={"params_json": items.dumps(params)},
             after_failed=after,
         )
     ]
+
+
+def too_tight(rule: Mapping[str, Any], f: Mapping[str, Any]) -> bool:
+    """Whether this suggestion widens a usual range that a few values only just miss: the one Gaia recommends itself."""
+    seen, bad = int(f.get("rows_checked") or 0), int(f.get("before_failed") or 0)
+    return (
+        rule.get("rule_type") == "range" and 0 < bad < SYSTEMATIC_SHARE * seen and bool(f.get("edits_json"))
+    )
 
 
 def _just_outside(p: dict[str, Any], lo: Any, hi: Any) -> bool:
@@ -269,6 +288,34 @@ def _comparison(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: 
     return []
 
 
+def about_some(rule: RuleSpec) -> dict[str, Any] | None:
+    """The settings of "when A then B" that was written as "A and B", corrected, or None: rows the sentence isn't
+    about don't break the rule."""
+    condition = str(rule.params.get("row_condition") or "")
+    if rule.type != "custom_sql" or not condition or not rule.description:
+        return None
+    fixed = true_elsewhere(rule.description, condition)
+    return {**rule.params, "row_condition": fixed} if fixed else None
+
+
+def _custom(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleResult) -> list[Fix]:
+    params = about_some(res.spec)
+    after = _tested(g, asset, schema, table, res, params) if params else None
+    if params is None or after is None or after >= res.rows_failed:
+        return []
+    other = res.rows_failed - after
+    return [
+        Fix(
+            CORRECT,
+            f"Check only the rows the rule is about. {_n(other, 'row that breaks', 'rows that break')} it now "
+            f"{'is' if other == 1 else 'are'} about something else, and the rule says nothing about "
+            f"{'it' if other == 1 else 'them'}. With this {_left(after)}.",
+            edits={"params_json": items.dumps(params)},
+            after_failed=after,
+        )
+    ]
+
+
 STRICT = {">": ">=", "<": "<="}
 REVERSED = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
 _BY_TYPE = {
@@ -276,6 +323,7 @@ _BY_TYPE = {
     "max_length": _max_length,
     "range": _range,
     "column_comparison": _comparison,
+    "custom_sql": _custom,
 }
 
 
@@ -286,7 +334,7 @@ def suggest(
     how = _BY_TYPE.get(res.spec.type)
     if how is None or res.passed or res.error or not res.rows_failed:
         return []
-    if res.spec.type == "column_comparison":
+    if res.spec.type in ("column_comparison", "custom_sql"):  # only counts are read
         return how(g, asset, schema, table or g.engine.table_name(asset), res)
     if not res.spec.column:
         return []

@@ -424,6 +424,9 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
 
     t, iid = str(r["item_type"]), str(r["item_id"])
     thr = m.g.cfg.review.bulk_approve_min_confidence
+    doubted = m.rule_doubts(r) if t == "business_rule" else None
+    if doubted and doubted["verdict"] != "approve":  # it was drafted before Gaia looked at it like this
+        r = {**r, "confidence": min(float(r.get("confidence") or 0), 0.6)}
     st.markdown(
         f'<div class="side-title"><b>{d["name"]}</b>{ui._sure_chip(r, thr)}</div>'
         f'<span class="mono">{d["mono"]}</span>',
@@ -481,6 +484,9 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
             rule_rows.draw(m.failing_rows(iid), r)
     if t == "table_key":
         ui.key_rows(m, r, key)
+    if doubted:
+        advice = doubted
+        ui.rule_against(doubted)
     if here:  # before the evidence: the decision stays in sight without scrolling
         _buttons(m, r, d, text, key, at, advice, called)
     # what spoke for the draft before the rows were counted would argue against the recommendation above
@@ -701,7 +707,9 @@ def _buttons(
             if r.get("recommends")
             else "Approve",
             key=f"{rk}_ok",
-            type="secondary" if better or (advice or {}).get("verdict") == "reject" else "primary",
+            type="secondary"
+            if better or (advice or {}).get("verdict") in ("reject", "change")
+            else "primary",
             icon=":material/check:",
             width="stretch",
             disabled=unanswered

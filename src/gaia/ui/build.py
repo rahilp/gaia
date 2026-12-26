@@ -1932,6 +1932,19 @@ def _by_hand(m: AppModel) -> None:
     _new_kpi(m)
 
 
+def kpi_rows_said(m: AppModel, asset: str, sql: str) -> None:
+    """Which rows a KPI counts and which it leaves out."""
+    if said := m.kpi_counts(asset, sql):
+        meta("<b>Which rows count:</b> " + e(" ".join(said)))
+
+
+def kpi_beside_said(
+    m: AppModel, name: str, asset: str, sql: str, drafts: list[dict[str, Any]] | None = None, kpi_id: str = ""
+) -> None:
+    if said := m.kpi_beside(name, asset, sql, drafts or [], kpi_id):
+        st.warning(ui._plain(said), icon=":material/difference:")
+
+
 def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[str, Any]]:
     return x["name"], x["asset"], x["words"], m.draft_kpi(x["name"], x["asset"], x["words"])
 
@@ -1954,6 +1967,13 @@ def _new_kpi(m: AppModel) -> None:
         ss["nkpi_value"] = (draft["expression_sql"], draft.get("value"))
         ss["nkpi_copies"] = (draft["expression_sql"], draft.get("copies") or "")
         ss["nkpi_wrote"] = (draft["expression_sql"], draft["definition"])
+        mine = {
+            "name": named,
+            "source_asset": table_,
+            "expression_sql": draft["expression_sql"],
+            "status": "draft",
+        }
+        ss["nkpi_before"] = [*(x for x in ss.get("nkpi_before") or [] if x["name"] != named), mine][-10:]
 
     _added(m)
     desk.take(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
@@ -2081,6 +2101,7 @@ def _new_kpi(m: AppModel) -> None:
         else:
             ss["nkpi_value"], ss["nkpi_copies"] = (sql, got[0]), (sql, got[1])
             st.rerun()
+    kpi_rows_said(m, str(asset), sql)
     cols = m.kpi_columns(str(asset))
     dims = st.multiselect(
         "Break it down by (optional)",
@@ -2095,6 +2116,10 @@ def _new_kpi(m: AppModel) -> None:
             "people would see two numbers. Gaia recommends changing the official one in the list if it is wrong, "
             "or giving this one a name that says how it differs.",
             icon=":material/difference:",
+        )
+    else:
+        kpi_beside_said(
+            m, name, str(asset), sql, [x for x in ss.get("nkpi_before") or [] if x["name"] != name]
         )
     definition = st.text_area("What it means", key="nkpi_def", height=80)
     wrote = ss.get("nkpi_wrote") or ("", "")

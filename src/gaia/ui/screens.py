@@ -2773,6 +2773,12 @@ def _item_details(
 
             got = build.kpi_day(m, [row], "item").get(item_id)
             build.kpi_numbers_said(m, got, str(row["source_asset"]), "item")
+    if item_type == "kpi" and row["status"] in WAITING and not ro:
+        from gaia.ui import build
+
+        kpi = (str(row["name"]), str(row["source_asset"]), str(row["expression_sql"] or ""))
+        build.kpi_rows_said(m, *kpi[1:])
+        build.kpi_beside_said(m, *kpi, kpi_id=item_id)
     if item_type == "kpi" and not ro and (used := m.kpi_uses([row]).get(item_id)):
         st.markdown(f"**Used:** {html.escape(used)}")
     if item_type == "dq_correction":
@@ -3062,7 +3068,9 @@ def _decide(
     elif item_type == "mapping":
         shown = {**row, **m.source_choices(row)}
     advice = m.rule_advice(item_id) if item_type == "dq_rule" and shown is row else None
-    if advice:
+    if item_type == "business_rule":  # said above, beside the rows it matches
+        advice = m.rule_doubts(row)
+    elif advice:
         shown = {**row, "advice": advice["says"]}
     ask = asks.ask_for(item_type, shown, question(item_type, shown))
     if ask and item_type == "pipeline_artifact" and m.alone():
@@ -3221,7 +3229,7 @@ def _decide(
         foot.button(
             "Save and approve" if changed and not other else yes,
             type="secondary"
-            if not changed and (better or (advice or {}).get("verdict") == "reject")
+            if not changed and (better or (advice or {}).get("verdict") in ("reject", "change"))
             else "primary",
             icon=":material/check:",
             width="stretch",
@@ -3789,6 +3797,13 @@ def _rule_today(m: AppModel, r: dict[str, Any]) -> None:
             if of
             else "**The table has no rows yet**, so Gaia can't say how many match."
         )
+    rule_against(m.rule_doubts(r))
+
+
+def rule_against(found: dict[str, Any] | None) -> None:
+    """What speaks against a business rule, and what Gaia recommends."""
+    if found:
+        st.warning(" ".join(_plain(x) for x in [*found["why"], found["says"]] if x))
 
 
 def _rule_halves(r: dict[str, Any], yours: str | None = None, alone: bool = False) -> str:
@@ -4519,6 +4534,8 @@ def reject_reason(advice: dict[str, Any] | None) -> str:
     """The reason that stands in the box already when Gaia recommends rejecting a rule."""
     if not advice or advice["verdict"] != "reject":
         return ""
+    if why := advice.get("why"):
+        return str(why[0])
     return str(advice["says"]).removeprefix("Gaia recommends rejecting it. ")
 
 
