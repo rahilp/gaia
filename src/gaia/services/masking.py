@@ -6,9 +6,11 @@ needs (platform tags, the column's current meaning, the flag stored with its pro
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from gaia.domain.assets import AssetRef, ColumnProfile, ColumnSchema, TableProfile, TableSchema, ValueCount
@@ -155,6 +157,24 @@ class Sensitivity:
                 return None
             return unchecked_name(column, data_type)
         return self._unchecked[asset_id.lower()].get(column.lower())
+
+    def ahead(self, asset_ids: Iterable[str]) -> None:
+        """Describe these tables side by side, where the state store reads that way too: each one is a question to
+        the platform, and ``tags`` would ask them one after another."""
+        todo = {a.lower(): a for a in asset_ids if a.lower() not in self._schemas}
+        workers = min(int(getattr(self.g.store, "workers", 1) or 1), len(todo))
+        if workers < 2 or not self.describe or self.g.collector is None:
+            return
+
+        def one(asset_id: str) -> TableSchema | None:
+            try:
+                return self.g.collector.describe(AssetRef.parse(asset_id))
+            except Exception:
+                return None
+
+        with ThreadPoolExecutor(workers, thread_name_prefix="gaia-describe") as pool:
+            going = {k: pool.submit(contextvars.copy_context().run, one, a) for k, a in todo.items()}
+        self._schemas |= {k: f.result() for k, f in going.items()}
 
     def tags(self, asset_id: str, column: str) -> dict[str, str] | None:
         if not self.describe or self.g.collector is None:

@@ -677,6 +677,7 @@ def _all(m: AppModel, pls: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Every pipeline with what the lists need, read once a page."""
     cache = ui._run()
     if "pipes" not in cache:
+        m.pipelines_ahead(pls)
         cache["pipes"] = {str(p["pipeline_id"]): m.pipeline(str(p["pipeline_id"])) for p in pls}
     got: dict[str, dict[str, Any]] = cache["pipes"]
     return got

@@ -125,6 +125,51 @@ def test_waiting_pages_dont_read_the_warehouse(g, monkeypatch) -> None:
     assert job_state.signature(g, {"gaia-dq-run": None}) != before
 
 
+def test_a_page_that_waits_hears_of_the_end_from_gaias_own_record(g, monkeypatch) -> None:
+    """Seen live: Databricks listed a finished run for 64 seconds more, and the page said "Being applied" so long."""
+    job = "gaia-gov-apply"
+    reads: list[int] = []
+    select = g.store.select
+    monkeypatch.setattr(g.store, "select", lambda *a, **k: (reads.append(1), select(*a, **k))[1])
+    going = {**run(job, run_id="90"), "started_at": items.now()}
+    g.runtime.active = [going]
+    before = job_state.signature(g, {job: None})
+    assert before == job_state.signature(g, {job: None}) == ((job, RUNNING, "90"),)
+    assert len(reads) == 1  # not at every look
+    record(g, job, "succeeded", items.now(), pid="90")
+    job_state.board(g).looked.clear()  # ten seconds later
+    assert job_state.signature(g, {job: None}) == ((job, "", ""),)
+    assert job_state.signature(g, {job: None}) == ((job, "", ""),) and len(reads) == 2
+    # one that waits behind it still counts, and a long run lets the warehouse sleep
+    g.runtime.active = [going, run(job, "queued", "91")]
+    job_state.forget(g)
+    assert job_state.signature(g, {job: None}) == ((job, QUEUED, "91"),)
+    g.runtime.active = [run(job, run_id="92")]
+    job_state.forget(g)
+    assert job_state.signature(g, {job: None}) == ((job, RUNNING, "92"),) and len(reads) == 2
+
+
+def test_a_module_is_on_once_its_setup_has_ended(g) -> None:
+    """Seen live: "Being turned on now" for minutes after KPIs was on again."""
+    from gaia.domain.enums import ActorType
+    from gaia.services import module_setup
+
+    items.audit(
+        g.store,
+        actor="ann@x.example",
+        actor_type=ActorType.USER,
+        entity_type="module",
+        entity_id="semantics",
+        action="install",
+        after={"job": "gaia-semantics-setup", "run_id": "93"},
+    )
+    g.runtime.status["93"] = {"state": "running"}
+    assert (module_setup.last_action(g, "semantics") or {})["state"] == "running"
+    record(g, "gaia-semantics-setup", "succeeded", items.now(), pid="93")
+    job_state.board(g).looked.clear()
+    assert (module_setup.last_action(g, "semantics") or {})["state"] == "done"
+
+
 def test_many_at_once_match_one_by_one(g) -> None:
     record(g, "gaia-dq-run", "succeeded", items.now() - timedelta(hours=2), "r1")
     record(g, "gaia-core-publish", "failed", items.now() - timedelta(hours=1), "r2")

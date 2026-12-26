@@ -1125,6 +1125,9 @@ READ_ACTIONS = frozenset(
         "job_notes",
         "needs_you",
         "waiting_counts",
+        "waiting_in",
+        "pipelines_ahead",
+        "modules_ahead",
         "journey",
         "corrected_readers",
         "kpis_on_corrected",
@@ -4956,6 +4959,62 @@ class AppModel:
             return []
         return s.select("gaia_pipelines", {"is_current": True}, order_by="subject_area")
 
+    def pipelines_ahead(self, pls: list[Row]) -> None:
+        """Fetch together what ``pipeline`` reads for each of these: it used to ask sixteen things one by one, for
+        one pipeline after another (D-204)."""
+        now = {"is_current": True}
+        rows = [snapshot.read(f"gaia_pipeline_{t}", now) for t in ("artifacts", "expectations", "sources")]
+        rows += [snapshot.read("gaia_map_artifacts", now), snapshot.read("gaia_gov_controls", now)]
+        snapshot.together(self.g.store, rows)
+        code = {str(a["pipeline_id"]): a for a in self.g.store.select("gaia_pipeline_artifacts", now) if a}
+        reads = [
+            snapshot.read("gaia_dq_incidents", order_by="opened_at DESC"),
+            snapshot.read("gaia_drift_events", {"entity_type": "pipeline_code", "status": "open"}),
+            snapshot.read("gaia_map_projects"),
+            *self._pipeline_histories(pls),
+            *(
+                snapshot.read(t, now)
+                for t in (
+                    "gaia_mappings",
+                    "gaia_map_joins",
+                    "gaia_map_branches",
+                    "gaia_map_filters",
+                    "gaia_map_aggregations",
+                    "gaia_map_precedence",
+                )
+            ),
+        ]
+        for p in pls:
+            of = {"pipeline_id": str(p["pipeline_id"])}
+            version = (code.get(of["pipeline_id"]) or {}).get("pipeline_version") or p.get("version") or 0
+            reads += [
+                snapshot.read(
+                    "gaia_pipeline_datasets", {**of, "pipeline_version": int(version)}, order_by="dataset"
+                ),
+                snapshot.read("gaia_pipeline_deployments", of, order_by="deployed_at DESC"),
+                snapshot.read("gaia_pipeline_runs", of, order_by="started_at DESC", limit=30),
+                snapshot.read("gaia_pipeline_requests", of, order_by="requested_at DESC", limit=20),
+            ]
+        snapshot.together(self.g.store, reads)
+
+    def _pipeline_histories(self, pls: list[Row]) -> list[snapshot.Read]:
+        """Every version of the code and of the masks these pipelines carry, which say whether they are out of step."""
+        now = {"is_current": True}
+        projects = {str(x) for p in pls for x in items.loads(p.get("project_ids_json"), []) or []}
+        ids = [
+            ("map_artifact", str(a["artifact_id"]))
+            for a in self.g.store.select("gaia_map_artifacts", now)
+            if str(a["project_id"]) in projects
+        ]
+        if "governance" in self.installed():
+            ids += [
+                ("gov_control", str(c["control_id"]))
+                for c in self.g.store.select("gaia_gov_controls", now)
+                if c["kind"] == "mask" and (items.loads(c.get("params_json"), {}) or {}).get("pipeline")
+            ]
+        types = items.ITEM_TYPES
+        return [snapshot.read(types[t].table, {types[t].id_col: i}, order_by="version") for t, i in ids]
+
     def pipeline_of(self, project_id: str) -> Row | None:
         """The pipeline that loads this mapping's table, also one that was retired. None when there is none."""
         return next(
@@ -7785,6 +7844,11 @@ class AppModel:
         by = Counter(own.get(str(r["item_type"])) or MODULE_SCREEN[r["module"]] for r in rows)
         return {"Review queue": len(rows), **{k: n for k, n in by.items() if n}}
 
+    def waiting_in(self, module: str) -> int:
+        """How many drafts of ``module`` wait for a person: they leave To review while it is turned off."""
+        s = self.g.store
+        return len(s.select(items.QUEUE_VIEW, {"module": module})) if s.table_exists(items.QUEUE_VIEW) else 0
+
     def ask_help(
         self, question: str, page: str = "", step: str = "", earlier: list[tuple[str, str]] | None = None
     ) -> Any:
@@ -8782,6 +8846,9 @@ class AppModel:
         on_it = governance.in_force(self.g, [row]).get(str(row["control_id"]))
         blind = self._blind([row, on_it] if on_it else [row])
         c, checking = governance.expected(self.g, row)
+        known = _loads(row.get("impact_json"), {}) or {}
+        if on_it and "days" not in known:  # not checked yet: who read it when the one in place was
+            known = {**(_loads(on_it.get("impact_json"), {}) or {}), **known}
         return {
             "sees": who_sees(
                 c,
@@ -8794,8 +8861,11 @@ class AppModel:
             "evidence": [str(x) for x in _loads(row.get("evidence_json"), []) or []],
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": {
-                **(_loads(row.get("impact_json"), {}) or {}),
-                "warnings": governance.before_approving(row, on_it, blind),
+                **known,
+                "warnings": [
+                    *governance.before_unmasking(self.g, row),
+                    *governance.before_approving(row, on_it, blind),
+                ],
             },
             "unchecked": governance.unchecked(row),
             "needs": governance.not_chosen(self.g, governance.control_of(row)),
@@ -9510,7 +9580,7 @@ class AppModel:
             return os.environ["GAIA_JOB_PRINCIPAL"]
         run_as = getattr(self.g.runtime, "job_run_as", None)
         try:
-            who = run_as(PUBLISH_JOB) if callable(run_as) else None
+            who = snapshot.once(("job_run_as",), lambda: run_as(PUBLISH_JOB)) if callable(run_as) else None
         except Exception:
             who = None
         return who or self.g.runtime.current_principal()
@@ -10080,6 +10150,11 @@ class AppModel:
         status = getattr(self.g.runtime, "run_status", None)
         state = status(run_id) if callable(status) else None
         return {"run_id": run_id, "at": rs[0].get("event_at"), **(state or {"state": "started"})}
+
+    def modules_ahead(self) -> None:
+        """Fetch together what ``last_module_action`` reads for each module."""
+        reads = [module_setup.last_read(x) for x in MODULES]
+        snapshot.together(self.g.store, reads)
 
     def last_module_action(self, module: str) -> dict[str, Any] | None:
         """The latest time ``module`` was turned on or off here, with its job's state when readable."""
