@@ -98,8 +98,9 @@ def when_free(key: str, new: str, wait: bool = False) -> bool:
         return st.button("Show it", key=f"freshgo_{key}", type="tertiary")
 
 
-def listen() -> None:
-    """The browser's half of ``when_free``. Drawn with the page, because it has to notice what is typed before."""
+def listen(key: str) -> None:
+    """The browser's half of ``when_free``, with the same ``key``: a page can wait for several things at once.
+    Drawn with the page, because it has to notice what is typed before."""
     from gaia.ui.layout import run_script
 
-    run_script("fresh", _PRESS)
+    run_script(f"listen_{key}", _PRESS)

@@ -2342,7 +2342,7 @@ def _schedules_differ(m: AppModel, drift: list[dict[str, Any]]) -> None:
 def _watch_update(m: AppModel, busy: list[str]) -> None:
     """Looks again by itself until the setup jobs that run now have ended, and then draws the page again."""
 
-    redraw.listen()
+    redraw.listen("setup")
 
     @st.fragment(run_every=10)
     def look() -> None:

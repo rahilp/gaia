@@ -174,7 +174,7 @@ def result(m: AppModel, key: str) -> Any:
 
 
 def _watch(w: Work) -> None:
-    redraw.listen()
+    redraw.listen(w.key)
 
     @st.fragment(run_every=LOOK)
     def look() -> None:
