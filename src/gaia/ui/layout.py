@@ -51,6 +51,22 @@ def run_script(key: str, body: str) -> None:
         st.html(f"<script>{body}</script>", unsafe_allow_javascript=True)
 
 
+def name_address(page: str, parts: dict[str, str] | None) -> None:
+    """Put ``parts`` in the address of the page someone has just come to, so that a reload opens the same thing. Not as
+    ``st.query_params`` does it: that adds a step to the browser's Back that shows nothing. Call it on every draw,
+    with None when there is nothing to name, or what is below it moves."""
+    said = json.dumps(parts).replace(
+        "<", "\\u003c"
+    )  # a table's name can hold anything, also the end of a script
+    run_script(
+        "address",
+        f"/* {time.time()} */ if (location.pathname.endsWith({json.dumps('/' + page)}) && !location.search) "
+        f"history.replaceState(history.state, '', location.pathname + '?' + new URLSearchParams({said}));"
+        if parts
+        else "",
+    )
+
+
 def bring_into_view(key: str, *, phone_only: bool = False) -> None:
     """Scroll to the container ``key`` when the click that changed it left it out of sight."""
     drawn = re.sub(r"[^\w-]", "-", key, flags=re.ASCII)  # as Streamlit writes a key in the page

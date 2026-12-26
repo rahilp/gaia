@@ -805,6 +805,11 @@ def panel(
                 if owed
                 else ""
             )
+            guesses = sum(
+                r.get("item_type") == "column_meaning" and r["status"] != "needs_owner" and ui.a_guess(r)
+                for r in rows
+            )
+            it = "one column meaning" if guesses == 1 else f"{guesses:,} column meanings"
             lead = (
                 f"Gaia has {n:,} question{'' if n == 1 else 's'} for you about columns"
                 if n
@@ -824,6 +829,11 @@ def panel(
                 if n
                 else ""
             )
+            if guesses:
+                left += (
+                    f" Gaia is less than {ui.GUESS:.0%} sure about {it} it doesn't ask about. Its best guess stands "
+                    "in each draft below, for you to approve or change."
+                )
             st.markdown(
                 f'<div class="panel-title">{lead}</div>'
                 f'<div class="panel-sub">{asks}Answered for {done:,} of {total:,} columns.{left}</div>',

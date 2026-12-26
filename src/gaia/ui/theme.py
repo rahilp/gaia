@@ -218,6 +218,7 @@ CSS = f"""
   .stButton button p, .stDownloadButton button p, [data-testid="stPopoverButton"] p,
   .stLinkButton a p {{ white-space: nowrap; font-size: 14px; }}
   .stLinkButton a {{ background: #FFFFFF; }}
+  .stLinkButton a[data-testid="stBaseLinkButton-primary"] {{ background: {GRADIENT}; border: none; color: #fff; }}
   .stButton button[data-testid="stBaseButton-tertiary"] {{ min-height: 32px; padding: 0 8px; color: {PRIMARY};
     font-weight: 600; }}
   .stButton button[data-testid="stBaseButton-tertiary"]:hover {{ color: #8F1444; }}
@@ -509,6 +510,8 @@ CSS = f"""
   .factline {{ display: flex; flex-wrap: wrap; gap: 4px 28px; }}
   /* what was just decided, with its Undo, stays in sight while the page is scrolled */
   [data-testid="stLayoutWrapper"]:has(> [class*="st-key-okstrip_"]) {{ position: sticky; top: 72px; z-index: 80; }}
+  /* this one stands inside a form, and would cover the fields below it */
+  [data-testid="stLayoutWrapper"]:has(> .st-key-okstrip_nkpi) {{ position: static; }}
   [class*="st-key-okstrip_"] p {{ color: #145E38; font-size: 14px; margin: 0; }}
   [class*="st-key-okstrip_"] .stButton button {{ color: #145E38 !important; }}
   [class*="st-key-okstrip_"] [data-testid="stMarkdownContainer"] {{ margin: 0; }}

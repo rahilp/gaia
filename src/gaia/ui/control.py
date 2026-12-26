@@ -67,6 +67,11 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
         *([f"let {mono(', '.join(ours['groups']))} see real values"] if ours["groups"] else []),
     ]
     unknown, _ = m.who_to_fix()
+    # who approves instead of a name Databricks doesn't know: whoever is left, or else an admin
+    known = [x for x in gov["approvers"] if x not in unknown]
+    instead = (
+        [] if known or not unknown else [m.actor.name] if m.alone() else m.who_else_approves_access()[:1]
+    )
     if unknown:
         them = "it" if len(unknown) == 1 else "them"
         strip(
@@ -84,7 +89,13 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
                 else ""
             )
             + (
-                f"Take {them} out under Who decides too, or correct the spelling, then choose <b>Save</b>."
+                (
+                    f"Gaia suggests {mono(instead[0])} approves access changes instead, and filled that in under Who "
+                    "decides. "
+                    if instead
+                    else f"Gaia left {them} out of Who decides. "
+                )
+                + "Check it, or put in the right name, then choose <b>Save</b>."
                 if any(x in unknown for x in gov["approvers"])
                 else "Check the choice and choose <b>Save</b>."
             ),
@@ -124,8 +135,16 @@ def governance_who(m: AppModel, gov: dict[str, Any]) -> None:
             a, b = st.columns(2)
             approvers = a.multiselect(
                 "People who approve access changes",
-                list(dict.fromkeys([*gov["approvers"], *(r for r in roles if m.alone() or not m.is_me(r))])),
-                gov["approvers"],
+                list(
+                    dict.fromkeys(
+                        [
+                            *known,
+                            *instead,
+                            *(r for r in roles if r not in unknown and (m.alone() or not m.is_me(r))),
+                        ]
+                    )
+                ),
+                [*known, *instead],
                 key="gw_approvers",
                 wrap=True,
                 accept_new_options=True,

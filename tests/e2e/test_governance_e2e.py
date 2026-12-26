@@ -625,6 +625,9 @@ def test_the_first_step_never_suggests_a_name_databricks_does_not_know(g, monkey
     assert not who.done and who.status == "Check who sees real values"
     at = _page(g, m, 0)
     assert "gone@x.example" in _words(at) and "Databricks has no person or group" in _words(at)
+    approve = next(x for x in at.multiselect if x.key == "gw_approvers")
+    assert approve.value == [admin] and "gone@x.example" not in approve.options
+    assert "approves access changes instead, and filled that in" in _words(at)
     note = next(x for x in at.text_input if x.key == "gw_note")
     assert note.value == ""  # it was set up before
     clear = next(x for x in at.multiselect if x.key == "gw_clear")
