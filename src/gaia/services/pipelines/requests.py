@@ -38,6 +38,7 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         deployed,
         no_place,
         not_run_in_dev,
+        open_edits,
         running_code,
         second_promoter,
     )
@@ -69,6 +70,8 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
         if why := not_run_in_dev(g, pid, art):
             raise ReleaseError(why)
         if why := no_place(g, pid):
+            raise ReleaseError(why)
+        if why := open_edits(g, pid, params.get("replaces") or ()):
             raise ReleaseError(why)
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
         if left := undecided(g, pid):
@@ -249,7 +252,7 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
     if kind == "promote":
         if left := undecided(g, pid):  # it may have been reopened since the request, or asked before D-227
             raise release.ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")
-        out = release.promote(g, pid, actor, note=str(p.get("note") or ""))
+        out = release.promote(g, pid, actor, note=str(p.get("note") or ""), replaces=p.get("replaces") or ())
         return out.pr_url or " ".join(out.messages) or out.action
     if kind == "connect":
         from gaia.services.pipelines.connect import create

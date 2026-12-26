@@ -407,3 +407,69 @@ def test_a_general_choice_never_loosens_a_mask_that_is_in_place() -> None:
     assert (row["status"], svc.control_of(row).params["strategy"]) == ("published", "redact")
     assert more not in m._control_detail(row)["impact"]["warnings"]  # in place now: nothing changes any more
     assert "[hidden]" in g.governance_ops.masks["email"].body
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["read by the app", "read by the job"])
+def test_a_mask_that_waits_names_the_people_chosen_last(later) -> None:
+    """Who sees real values is changed twice before anybody decides, and then back to what is on the table."""
+    import json
+    from types import SimpleNamespace
+
+    import slice2_fakes
+
+    from gaia.adapters.local.state import SQLiteStateStore
+    from gaia.domain import Actor, audit_context
+    from gaia.domain.governance import Control
+    from gaia.jobs.core import job_setup
+    from gaia.services import governance as svc
+    from gaia.services import items
+    from gaia.ui.model import AppModel
+
+    g = slice2_fakes.gaia(SQLiteStateStore(":memory:"))
+    job_setup(g, "core")
+    job_setup(g, "governance")
+    g.cfg.governance.policy_schema, g.cfg.governance.clear_groups = "acme.policies", ["ann@x"]
+    params = {"strategy": "redact", "clear_groups": ["ann@x"], "groups_from": "settings"}
+    c = Control(
+        kind="mask", asset_id="acme.crm.t", column_name="NM", params={**params, "function": "acme.policies.m"}
+    )
+    admin = Actor(name=g.admin_principal())
+    m = AppModel(g, admin)
+
+    def now():
+        return items.get_current(g.store, "gov_control", c.control_id())
+
+    def choose(who: str):
+        g.cfg.governance.clear_groups = [who]
+        svc.follow_choices(g, admin.name)
+        svc.follow_in_place(g, admin.name)
+        return now()
+
+    g.store.insert("gaia_assets", [{"asset_id": c.asset_id, "in_scope": True}])
+    g.governance_ops = SimpleNamespace(statements=lambda c, st: [f"MASK FOR {c.params}"])
+    st = svc.TableState(asset_id=c.asset_id, table_type="MANAGED")
+    st.columns = {"NM": "string"}
+    wrote = {"actor": "s", "actor_type": "service", "proposed_by": svc.SCANNER, "rationale": "r"}
+    wrote |= {"evidence": [], "confidence": 0.9, "action": "p", "previous": None}
+    with pytest.MonkeyPatch.context() as mp, audit_context.bind(audit_context.AuditContext(channel="app")):
+        mp.setattr(svc, "deferred", lambda g: later)
+        mp.setattr(svc, "placed", lambda g, c: (c, st, []))
+        mp.setattr(svc, "_problem_anywhere", lambda *a: None)
+        svc._write(g, c, st, **wrote)
+        for status in (svc.Status.APPROVED, svc.Status.PUBLISHED):
+            items.set_status(g.store, "gov_control", now(), status, actor="s", actor_type="service")
+        choose("ben@x")
+        row = choose("cat@x")
+        said = " ".join(json.loads(row["evidence_json"]))
+        assert row["status"] == "proposed" and svc.unchecked(row) == later
+        assert "ann@x still sees" in said and "cat@x sees them after it" in said and "ben@x" not in said
+        assert [x["waits"] for x in m.still_sees()["old"]] == [True]
+
+        row = choose("ann@x")  # nothing is left to decide
+        assert row["status"] == "published" and json.loads(row["params_json"])["clear_groups"] == ["ann@x"]
+        assert not m.still_sees()["old"]
+
+        # a change that waits and doesn't end it isn't said to
+        g.cfg.governance.clear_groups = ["cat@x"]
+        svc.propose_removal(g, c.control_id(), admin, reason="not needed")
+        assert [x["waits"] for x in m.still_sees()["old"]] == [False]

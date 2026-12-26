@@ -21,6 +21,7 @@ from gaia.domain.pipelines import REF, Dataset, Expectation, PipelineSpec
 from gaia.domain.scrub import scrub_error
 from gaia.services.container import Gaia
 from gaia.services.leftout import TAKES_OUT, Part
+from gaia.services.pipelines.hidden import CantCompare, Hidden
 from gaia.services.profiling import _q
 
 KEPT = ("streaming_table", "auto_cdc", "files")  # these hold rows that no later load reads again
@@ -52,7 +53,7 @@ def losses(g: Gaia, spec: PipelineSpec, names: Collection[str], env: str) -> lis
 
 def _loss(g: Gaia, spec: PipelineSpec, d: Dataset, chosen: frozenset[str], env: str) -> Loss:
     if d.scd_type == 2 and d.kind.startswith("auto_cdc"):
-        return Loss(d.name, [_versions(g, spec, d)], "its earlier versions")
+        return Loss(d.name, [_versions(g, spec, d, env)], "its earlier versions")
     if d.kind == "merge_task":
         raise ValueError("a SQL job adds rows to it and can't rebuild it")
     if d.kind not in KEPT:
@@ -60,9 +61,11 @@ def _loss(g: Gaia, spec: PipelineSpec, d: Dataset, chosen: frozenset[str], env: 
     table = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=d.name)
     if d.kind == "files":
         return _files(g, d, table) if g.engine.table_exists(table) else Loss(d.name)
-    keys, parts = _keys(g, spec, d), []
+    keys, parts, masks = _keys(g, spec, d), [], Hidden(g, spec.catalog)
     if g.engine.table_exists(table):
         cols = _columns(g, spec, d, table)
+        masks.coded(table, d)
+        _comparable(g, masks, table, source(g, spec, d, chosen), keys, cols)
         parts.append(
             Part(
                 f"Rows of {d.name} that a rebuild can't bring back. Its source no longer has them, or they fail a "
@@ -86,26 +89,46 @@ def _loss(g: Gaia, spec: PipelineSpec, d: Dataset, chosen: frozenset[str], env: 
         aside = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=x.quarantine_name())
         if not _streams(x) or not g.engine.table_exists(aside):
             continue  # one that doesn't stream is made anew by every load
+        cols = _columns(g, spec, d, aside)
+        masks.coded(aside, d)
+        masks.coded(aside, x)
+        _comparable(g, masks, aside, source(g, spec, x, chosen, checked=False), keys, cols)
         parts.append(
             Part(
                 f"Rows of {d.name} that its checks keep aside in {aside.table}, and that its source no longer has",
-                _gone(g, aside, source(g, spec, x, chosen, checked=False), keys, _columns(g, spec, d, aside)),
+                _gone(g, aside, source(g, spec, x, chosen, checked=False), keys, cols),
                 personal=personal(g, spec, d, env) | personal(g, spec, x, env),
             )
         )
     return Loss(d.name, parts, _and(keys) if keys else "whole rows")
 
 
+def _comparable(g: Gaia, masks: Hidden, table: AssetRef, src: str, keys: list[str], cols: list[str]) -> None:
+    """Raises when a mask or a row filter hides from Gaia what the comparison goes by. Rows without a key are
+    compared by all their columns, so where there are some, none of those may be hidden."""
+    sql = _gone(g, table, src, keys, cols)
+    masks.stops(sql, keys or cols)
+    if not keys:
+        return
+    try:
+        masks.stops(sql, cols)
+    except CantCompare:
+        blank = " OR ".join(f"{_q(k)} IS NULL" for k in keys)
+        if g.engine.sql(f"SELECT 1 AS n FROM {g.engine.table_name(table)} WHERE {blank} LIMIT 1"):
+            raise
+
+
 def _and(names: list[str]) -> str:
     return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
-def _versions(g: Gaia, spec: PipelineSpec, d: Dataset) -> Part:
+def _versions(g: Gaia, spec: PipelineSpec, d: Dataset, env: str) -> Part:
     here = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=d.name)
     return Part(
         f"Earlier versions of rows in {d.name}, and rows that ended because their source no longer has them",
         f"SELECT * FROM {g.engine.table_name(here)} WHERE __END_AT IS NOT NULL",
         asset=d.target or here.asset_id,
+        personal=personal(g, spec, d, env),
     )
 
 
@@ -163,7 +186,14 @@ def source(g: Gaia, spec: PipelineSpec, d: Dataset, chosen: Collection[str], *, 
         x = spec.dataset(name)
         if x.kind == "temp_view" or (name in chosen and x.kind != "files" and x.scd_type != 2):
             return source(g, spec, x, chosen)
-        return f"SELECT * FROM {g.engine.table_name(AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=name))}"
+        table = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=name)
+        here = f"SELECT * FROM {g.engine.table_name(table)}"
+        if name not in chosen:
+            return here
+        # rebuilt too: it keeps only what its own source still gives
+        return f"{here} WHERE " + (
+            f"NOT ({_lost_files(g, x, table)})" if x.kind == "files" else "__END_AT IS NULL"
+        )
 
     def plain(sql: str) -> str:
         sql = re.sub(r"(?i)\bSTREAM\s*\(([^()]+)\)", r"\1", sql)
@@ -219,8 +249,8 @@ def _too_many(g: Gaia, table: AssetRef, src: str, keys: list[str], cols: list[st
     )
 
 
-def _files(g: Gaia, d: Dataset, table: AssetRef) -> Loss:
-    """A table filled from files: the rows of files that are no longer in the folder."""
+def _lost_files(g: Gaia, d: Dataset, table: AssetRef) -> str:
+    """The condition for the rows of a table filled from files whose file is no longer in the folder."""
     here = g.engine.table_name(table)
     read = g.engine.sql(f"SELECT DISTINCT _source_file FROM {here} LIMIT {FILES + 1}")
     if len(read) > FILES:
@@ -235,7 +265,11 @@ def _files(g: Gaia, d: Dataset, table: AssetRef) -> Loss:
 
     gone = [str(r["_source_file"]) for r in read if r["_source_file"] and not stays(str(r["_source_file"]))]
     names = ", ".join("'" + x.replace("\\", "\\\\").replace("'", "\\'") + "'" for x in gone)
-    test = " OR ".join(["_source_file IS NULL", *([f"_source_file IN ({names})"] if gone else [])])
+    return " OR ".join(["_source_file IS NULL", *([f"_source_file IN ({names})"] if gone else [])])
+
+
+def _files(g: Gaia, d: Dataset, table: AssetRef) -> Loss:
+    here, test = g.engine.table_name(table), _lost_files(g, d, table)
     why = f"Rows of {d.name} from files that are no longer in {d.path}"
     part = Part(why, f"SELECT * FROM {here} WHERE {test}", asset=d.target or table.asset_id)
     return Loss(d.name, [part], "the file each row came from")

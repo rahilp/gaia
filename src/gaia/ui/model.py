@@ -38,6 +38,7 @@ from gaia.domain.enums import ActorType, Role
 from gaia.domain.evidence import canonical_time
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.keys import broken_key, missing_part
+from gaia.domain.mapping import AUDIT_COLUMNS
 from gaia.domain.nested import ref_of
 from gaia.domain.pipelines import area_name
 from gaia.domain.review import Actor
@@ -1500,6 +1501,8 @@ IN_AREA: dict[str, tuple[str, int, str]] = {
     "set_project_archived": ("project", 0, "project_id"),
     "settle_condition": ("project", 0, "project_id"),
     "add_row_filter": ("project", 0, "project_id"),
+    "add_join": ("project", 0, "project_id"),
+    "set_no_match": ("filter", 0, "filter_id"),
     "draft_row_filter": ("project", 0, "project_id"),
     "use_corrected": ("project", 0, "project_id"),
     "fix_target": ("project", 0, "project_id"),
@@ -3984,8 +3987,32 @@ class AppModel:
         except leftout.CantShow as e:
             return [leftout.Seen(str(e), 0, None)]
 
+    def _sees_rows(self, part: leftout.Part, made_by: list[str]) -> bool:
+        """Rows of a table: the role on it, and on the joined tables shown beside it. Rows of a new table: on
+        everything that each mapping filling it reads, or on what it fills. What Gaia can't tell isn't a yes, except
+        for a role on every table."""
+        from gaia.services import area
+
+        if access.can_view_values(self.review.global_roles(self.actor)):
+            return True
+        if part.asset:
+            return all(self.can_view_values(a) for a in (part.asset, *(a for _, a, _ in part.beside)))
+        about = [area.of_project(self.g, x) for x in made_by]
+        return bool(about) and all(area.missing(self.can_view_values, [x]) == [] for x in about)
+
+    def _made_verdict(self, sens: Sensitivity, projects: list[Any], column: str) -> Verdict:
+        """A column of a new table, whose rows can be from any version of the mappings that fill it."""
+        said = [sens.target(p, column, ever=True) for p in projects]
+        if hit := next((v for v in said if v.sensitive), None):
+            return hit
+        gaias = column.startswith(("_gaia_", "__")) or column.lower() in AUDIT_COLUMNS
+        if gaias or any(sens.ever_filled(p, column) for p in projects):
+            return sens.verdict(None, column)
+        return Verdict(True, ("unknown",))
+
     def _left_out(self, part: leftout.Part, entity_type: str, entity_id: str) -> leftout.Seen:
-        from gaia.services import masking_window
+        from gaia.services import area, masking_window
+        from gaia.services.mapping.project import load_project
 
         try:
             total, rows = leftout.look(self.g, part)
@@ -3994,7 +4021,17 @@ class AppModel:
             raise leftout.CantShow(f"This leaves rows out, and nobody can look at them yet. {why}") from e
         if not total:
             return leftout.Seen(part.why, 0, [], blanks=part.blanks)
-        if not self.can_view_values(part.asset):
+        # rows of a new table: the mappings that fill it, by which it says whose rows and which columns they are
+        made_by = (
+            []
+            if part.asset
+            else [part.project_id]
+            if part.project_id
+            else area.projects_of(self.g, entity_id, ever=True)
+            if entity_type == "pipeline"
+            else []
+        )
+        if not self._sees_rows(part, made_by):
             access_log.record_denial(
                 self.g.store,
                 self.actor,
@@ -4007,11 +4044,10 @@ class AppModel:
             )
         mask = masking_window.refresh(self.g)
         sens = Sensitivity(self.g, describe=False)
-        project = None
-        if part.project_id:
-            from gaia.services.mapping.project import load_project
-
-            project = load_project(self.g, part.project_id)
+        projects = []
+        for x in made_by:
+            with contextlib.suppress(KeyError):  # deleted since: its columns are ones Gaia can't judge
+                projects.append(load_project(self.g, x))
         verdicts: dict[str, Verdict] = {}
         joined = {x.lower(): (a, c) for x, a, c in part.beside}
         for c in rows[0]:
@@ -4021,10 +4057,8 @@ class AppModel:
                 v = self._display_verdict(sens, *joined[c.lower()])
             elif part.asset:
                 v = self._display_verdict(sens, part.asset, c)
-            elif project is not None:
-                v = sens.target(project, c)
             else:
-                v = sens.verdict(None, c)
+                v = self._made_verdict(sens, projects, c)
             verdicts[c.lower()] = v
         try:
             access_log.record_view(
@@ -4116,25 +4150,25 @@ class AppModel:
         """The rows production keeps aside now that pass the checks of the newest version, because a check changed or
         is gone. Like ``rows_aside``, with ``stays``: they only load when the table is rebuilt."""
         from gaia.services.pipelines import governance as pg
-        from gaia.services.pipelines.draft import load_spec, running_spec
-        from gaia.services.pipelines.release import deployed
+        from gaia.services.pipelines.draft import running_spec
+        from gaia.services.pipelines.release import deployed, next_spec
 
         if "prod" not in deployed(self.g, pid):
             return []
         now = running_spec(self.g, pid, "prod")
-        return self._aside_seen(pid, now, pg.rows_back(self.g, now, load_spec(self.g, pid)))
+        return self._aside_seen(pid, now, pg.rows_back(self.g, now, next_spec(self.g, pid)))
 
     def rows_gone(self, pid: str) -> list[leftout.Seen]:
         """The rows in production's tables now that the newest version wouldn't make again, table by table."""
-        from gaia.services.pipelines.draft import load_spec, running_spec
-        from gaia.services.pipelines.release import deployed, for_env
+        from gaia.services.pipelines.draft import running_spec
+        from gaia.services.pipelines.release import deployed, for_env, next_spec
 
         if "prod" not in deployed(self.g, pid):
             return []
         now = running_spec(self.g, pid, "prod")
         try:
-            parts = leftout.rows_gone(self.g, now, load_spec(self.g, pid), for_env(self.g, now, "prod"))
-            return [self._left_out(p, "pipeline", pid) for p in parts]
+            parts = leftout.rows_gone(self.g, now, next_spec(self.g, pid), for_env(self.g, now, "prod"))
+            return [p if isinstance(p, leftout.Seen) else self._left_out(p, "pipeline", pid) for p in parts]
         except leftout.CantShow as e:
             return [leftout.Seen(f"Gaia can't say which rows leave production's tables. {e}", 0, None)]
 
@@ -5008,8 +5042,8 @@ class AppModel:
         from gaia.services import area
 
         g, noun = self.g, {"pipeline": "pipeline", "system": "system", "tables": "work"}.get(kind, "mapping")
-        if kind == "join":
-            what = (items.get_current(g.store, "map_join", str(what)) or {}).get("project_id") or ""
+        if kind in ("join", "filter"):
+            what = (items.get_current(g.store, f"map_{kind}", str(what)) or {}).get("project_id") or ""
         parts = (
             area.of_pipeline(g, str(what))
             if kind == "pipeline"
@@ -5043,7 +5077,11 @@ class AppModel:
         """The parameters of a job for whoever has the role on some tables only: a job that can work on some tables
         gets theirs, and one that looks at every table is refused. What only carries out decisions people made
         (publishing, applying, writing code again after an approval) goes on as it is."""
-        if not (mine := self.role_tables()) or job in (PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB):
+        if (
+            not (mine := self.role_tables())
+            or job in (PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB)
+            or self._secures_all(job)
+        ):
             return params
         from gaia.services import area
 
@@ -5098,9 +5136,14 @@ class AppModel:
         Governance."""
         from gaia.services import area
 
-        if self.role_tables() and job not in (*area.PER_TABLE, PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB):
+        whole = job in (*area.PER_TABLE, PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB) or self._secures_all(job)
+        if self.role_tables() and not whole:
             return False  # it looks at every table, and their role is for some
         return self._may_run(job)
+
+    def _secures_all(self, job: str) -> bool:
+        """A Governance job and the security role on every table: another role on some tables doesn't limit it."""
+        return self._is_governance_job(job) and Role.SECURITY in self.review.global_roles(self.actor)
 
     def _may_run(self, job: str) -> bool:
         return self.can_run_jobs() or (self._is_governance_job(job) and self.can_approve_access())
@@ -8320,18 +8363,25 @@ class AppModel:
         )
         if old is None:
             raise ValueError("There is no earlier version of this KPI to put back.")
-        return self.fix_kpi(
+        from gaia.services.semantics.decide import fix_kpi
+
+        note = f"put back version {old['version']}"
+        row = fix_kpi(
+            self.g,
+            self.review,
             kpi_id,
-            str(old["expression_sql"]),
-            [
+            self.actor,
+            expression_sql=str(old["expression_sql"]),
+            dimensions=[
                 d.get("expr", d) if isinstance(d, dict) else d
                 for d in items.loads(old["dimensions_json"], []) or []
             ],
-            str(old.get("business_definition") or ""),
-            f"put back version {old['version']}",
-            None if old.get("unit") is None else str(old["unit"]),
-            str(old["name"]),
+            definition=str(old.get("business_definition") or ""),
+            note=note,
+            name=str(old["name"]),
+            back=old,
         )
+        return self._own_formula_too(row, note)
 
     def define_kpi(
         self,
@@ -9842,17 +9892,27 @@ class AppModel:
 
     def still_sees(self) -> dict[str, list[dict[str, Any]]]:
         """Masks on the tables that show real values to other people than chosen in settings. ``old``: they follow the
-        settings, and ``waits`` says whether there is a change to decide on. ``chosen``: somebody chose those people for that column."""
+        settings, and ``waits`` says whether a change to decide on ends it. ``chosen``: somebody chose those people for that column."""
         out: dict[str, list[dict[str, Any]]] = {"old": [], "chosen": []}
         now = {x.lower() for x in self._clear_groups()}
-        for r in self._kept(self._controls()):
+        controls = self._controls()
+        then = {  # whom the version that waits shows them to
+            str(r["control_id"]): {str(x).lower() for x in p.get("clear_groups") or []}
+            for r in controls
+            if r["operation"] == "apply"
+            for p in [_loads(r.get("params_json"), {}) or {}]
+        }
+        for r in self._kept(controls):
             p = _loads(r.get("params_json"), {}) or {}
             who = [str(x) for x in p.get("clear_groups") or [] if str(x).lower() not in now]
             if r["kind"] == "mask" and who:
                 kind = "old" if p.get("groups_from") == "settings" else "chosen"
+                ends = r.get("change_waiting") == "apply" and not {x.lower() for x in who} & then.get(
+                    str(r["control_id"]), set()
+                )
                 out[kind].append(
                     {"who": who, "asset": str(r["asset_id"]), "column": str(r["column_name"])}
-                    | {"waits": bool(r.get("change_waiting"))}
+                    | {"waits": ends}
                 )
         return out
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from gaia.domain import evidence
 from gaia.domain.enums import ActorType, Status
+from gaia.domain.pipelines import DeployedRef
 from gaia.domain.review import Actor
 from gaia.services import items
 from gaia.services.container import Gaia
@@ -58,8 +59,8 @@ def expected_artifact(g: Gaia, pid: str, env: str) -> dict[str, Any] | None:
     return art if ok else approved_artifact(g, pid)
 
 
-def _code(files: dict[str, str]) -> dict[str, str]:
-    return approved_part(files)
+def _code(files: dict[str, str], ref: DeployedRef) -> dict[str, str]:
+    return approved_part(files, ref.others)
 
 
 def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:
@@ -80,7 +81,7 @@ def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:
             stats.errors.append(f"{env}: can't read the deployed code ({str(e)[:160]})")
             continue
         stats.checked.append(env)
-        h = content_hash(_code(files))
+        h = content_hash(_code(files, ref))
         there = expected_artifact(g, pid, env) or art
         runs = running_art(g, pid, env)  # its approval may have been undone since: still nobody's edit
         same = h in (
@@ -97,6 +98,7 @@ def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:
             if same:
                 stats.released.append(env)
         if same:
+            close_gone(g, pid, env, "gone", actor)
             continue
         stats.drifted.append(env)
         _open_event(g, pid, env, platform=h, gaia=str(there["code_hash"]), actor=actor)
@@ -174,7 +176,17 @@ def _event(g: Gaia, drift_id: str) -> dict[str, Any]:
     return rows[0]
 
 
-def _close(g: Gaia, ev: dict[str, Any], status: str, actor: Actor) -> None:
+def close_gone(g: Gaia, pid: str, env: str, status: str, actor: str) -> int:
+    """Edits that aren't in Databricks any more: a release took their place, or somebody took them back."""
+    evs = [e for e in open_events(g, pid) if e["entity_id"] == f"{pid}@{env}"]
+    for ev in evs:
+        _close(g, ev, status, Actor(name=actor), ActorType.USER if "@" in actor else ActorType.SERVICE)
+    return len(evs)
+
+
+def _close(
+    g: Gaia, ev: dict[str, Any], status: str, actor: Actor, actor_type: ActorType = ActorType.USER
+) -> None:
     """Resolve an event: who resolved it goes in ``resolved_by``; ``changed_by`` keeps who edited (D-137)."""
     values = items.existing(
         g.store,
@@ -187,7 +199,7 @@ def _close(g: Gaia, ev: dict[str, Any], status: str, actor: Actor) -> None:
         g.store,
         lambda: g.store.update("gaia_drift_events", values, {"drift_id": ev["drift_id"]}),
         actor=actor.name,
-        actor_type=ActorType.USER,
+        actor_type=actor_type,
         entity_type="drift_event",
         entity_id=str(ev["drift_id"]),
         action=status,
@@ -256,7 +268,13 @@ def keep(g: Gaia, drift_id: str, actor: Actor, *, note: str = "") -> None:
     if ref is None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")
     _, files = _ops(g).current_spec(ref)
-    code = _code(files)
+    code = _code(files, ref)
+    want = expected_artifact(g, pid, env)
+    if want and content_hash(code) == want["code_hash"]:
+        close_gone(g, pid, env, "gone", actor.name)
+        raise ReleaseError(
+            "The edit isn't there any more: the approved code runs again. There is nothing to keep."
+        )
     if masks.out_of_step(g, pid, code):
         raise ReleaseError(
             "This code isn't in step with the masks the security role approved. Restore the approved code, or "

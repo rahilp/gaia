@@ -34,6 +34,8 @@ from gaia.domain.pipelines import (
 )
 
 DELETE_COL = "_gaia_is_delete"
+SPEC = ".gaia/spec.json"
+LOCKED = re.compile(r"""['"]pipelines\.reset\.allowed['"]\s*=\s*['"]?false""", re.IGNORECASE)
 SEQ_COL = "_gaia_snapshot_version"
 START, END = "__START_AT", "__END_AT"
 QUARANTINE_COLS = ("_gaia_failed_rules", "_gaia_update_id", "_gaia_quarantined_at")
@@ -41,6 +43,10 @@ QUARANTINE_COLS = ("_gaia_failed_rules", "_gaia_update_id", "_gaia_quarantined_a
 
 class ExpectationFailed(RuntimeError):
     pass
+
+
+def _file_of(code: dict[str, str], table: str) -> str:
+    return next((v for k, v in code.items() if k.endswith(f"/{table}.sql")), "")
 
 
 class LocalPipelineOps:
@@ -57,12 +63,13 @@ class LocalPipelineOps:
         pid = f"local-{spec.pipeline_id}-{env}"
         d = self._dir(pid)
         d.mkdir(parents=True, exist_ok=True)
-        (d / "spec.json").write_text(spec.model_dump_json(by_alias=True, indent=1))
+        # Databricks has only the files, so what is deployed is what they say, whatever ``spec`` says
+        (d / "spec.json").write_text(files.get(SPEC) or spec.model_dump_json(by_alias=True, indent=1))
         others = []
         for path, f in self._in_folder(d):
             if path in files:
                 continue
-            if path in earlier and written_for(spec, f.read_text()):
+            if path in earlier and written_for(spec, f.read_text(errors="replace")):
                 f.unlink()
             else:
                 others.append(path)
@@ -90,7 +97,11 @@ class LocalPipelineOps:
         spec = PipelineSpec.model_validate_json((d / "spec.json").read_text())
         o = d / "others.json"
         idle = json.loads(o.read_text()) if o.exists() else []  # somebody else's files, which don't run
-        files = {path: p.read_text() for path, p in self._in_folder(d) if path not in idle}
+        files = {
+            path: p.read_text(errors="replace")
+            for path, p in self._in_folder(d)
+            if not (path in idle and path.startswith("transformations/"))
+        }
         return spec, files
 
     def find(self, spec: PipelineSpec, env: str) -> DeployedRef | None:
@@ -171,11 +182,13 @@ class LocalPipelineOps:
         return ValidationResult(ok=not errors, errors=errors, datasets=[d.name for d in order])
 
     def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str:
-        spec, _ = self.current_spec(ref)
+        spec, code = self.current_spec(ref)
         if spec.style == "sql_job" and full_refresh:
             raise FullRefreshRefused("SQL jobs merge into existing tables; there's no full refresh")
         full = [d.name for d in spec.published()] if full_refresh == ["*"] else list(full_refresh or [])
         blocked = [n for n in full if not spec.dataset(n).resettable()]
+        # Databricks itself goes by the code of the table
+        blocked += [n for n in full if n not in blocked and LOCKED.search(_file_of(code, n))]
         if blocked:
             raise FullRefreshRefused(
                 f"full refresh isn't allowed for {', '.join(blocked)} (pipelines.reset.allowed)"

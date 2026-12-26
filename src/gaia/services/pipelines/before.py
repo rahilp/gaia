@@ -14,8 +14,9 @@ from gaia.services.container import Gaia
 from gaia.services.governance import _job_principal
 from gaia.services.mapping import sqlchange
 from gaia.services.pipelines.change import _fills, _once, _targets
-from gaia.services.pipelines.draft import load_spec, running_spec
-from gaia.services.pipelines.release import deployed, for_env
+from gaia.services.pipelines.draft import running_spec
+from gaia.services.pipelines.hidden import CantCompare, Hidden
+from gaia.services.pipelines.release import deployed, for_env, next_spec
 from gaia.services.profiling import _q
 
 log = logging.getLogger(__name__)
@@ -42,13 +43,14 @@ class Changing:
     column: str
     rows: int  # that get another value
     of: int  # rows that are in both
+    why_not: str = ""  # Gaia can't compare the table (``column`` is empty then), and why
 
 
 def _versions(g: Gaia, pid: str) -> tuple[PipelineSpec, PipelineSpec] | None:
-    """(what runs in production, the newest version), or None when nothing runs there."""
+    """(what runs in production, the version that would be released), or None when nothing runs there."""
     if "prod" not in deployed(g, pid):
         return None
-    return running_spec(g, pid, "prod"), load_spec(g, pid)
+    return running_spec(g, pid, "prod"), next_spec(g, pid)
 
 
 def _place(g: Gaia, spec: PipelineSpec, env: str, d: Dataset) -> AssetRef:
@@ -106,7 +108,7 @@ def changing(g: Gaia, pid: str) -> list[Changing]:
     if (both := _versions(g, pid)) is None:
         return []
     now, new = both
-    was, out = _targets(now), []
+    was, out, masks = _targets(now), [], Hidden(g, now.catalog)
     for name, n in sorted(_targets(new).items()):
         d = was.get(name)
         keys = n.keys or _keys(g, n)
@@ -117,7 +119,9 @@ def changing(g: Gaia, pid: str) -> list[Changing]:
         prod, dev = _place(g, now, "prod", d), _place(g, new, "dev", n)
         try:
             there = [{c.name.lower() for c in g.collector.describe(t).columns} for t in (prod, dev)]
-            masked = {c.lower() for c in (*d.masks, *n.masks)}
+            masks.coded(prod, d)
+            masks.coded(dev, n)
+            masked = masks.of(prod) | masks.of(dev)
             both_have = there[0] & there[1]
             cols = {c for c in cols if c.lower() in both_have - masked - {k.lower() for k in keys}}
             if not cols or not {k.lower() for k in keys} <= both_have:
@@ -129,10 +133,15 @@ def changing(g: Gaia, pid: str) -> list[Changing]:
             on = " AND ".join(f"p.{_q(k)} <=> d.{_q(k)}" for k in keys)
             if "__end_at" in both_have:
                 on += " AND p.`__END_AT` IS NULL AND d.`__END_AT` IS NULL"
-            row = g.engine.sql(
+            sql = (
                 f"SELECT COUNT(*) AS n, {counts} FROM {g.engine.table_name(prod)} AS p "
                 f"JOIN {g.engine.table_name(dev)} AS d ON {on}"
-            )[0]
+            )
+            masks.stops(sql, keys)
+            row = g.engine.sql(sql)[0]
+        except CantCompare as e:
+            out.append(Changing(name, "", 0, 0, str(e)))
+            continue
         except Exception as e:  # the release window still says which formulas changed
             log.info("couldn't compare %s with %s: %s", prod, dev, scrub_error(e, 200))
             continue
