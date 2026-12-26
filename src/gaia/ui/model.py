@@ -969,6 +969,7 @@ READ_ACTIONS = frozenset(
         "columns_like",
         "decided_rules",
         "rows_left_out",
+        "history_lost",
         "after_note",
         "matches_of",
         "answers_given",
@@ -3975,6 +3976,36 @@ class AppModel:
         from gaia.services.pipelines.release import approve_full_refresh
 
         approve_full_refresh(self.g, pid, datasets, self.actor, note=note)
+
+    def history_lost(self, pid: str, datasets: list[str], env: str) -> list[leftout.Seen]:
+        """The rows a rebuild of these tables can't bring back, to look at before anyone accepts losing them
+        (D-274). ``rows`` None: Gaia can't tell which ones, and ``why`` says why. Raises when they can't be read."""
+        from gaia.services.pipelines import release
+        from gaia.services.pipelines.draft import load_spec
+
+        spec = release.for_env(self.g, load_spec(self.g, pid), env)
+        out = []
+        for name in datasets:
+            d = spec.dataset(name)
+            if d.scd_type != 2:
+                why = (
+                    f"{name} keeps rows after its source has let them go. A rebuild only has what the source still "
+                    "holds, and Gaia can't tell beforehand which rows are missing there."
+                )
+                out.append(leftout.Seen(why, 0, None))
+                continue
+            here = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=name)
+            part = leftout.Part(
+                f"Earlier versions of rows in {name}, and rows that ended because their source no longer has them",
+                f"SELECT * FROM {self.g.engine.table_name(here)} WHERE __END_AT IS NOT NULL",
+                asset=d.target or here.asset_id,
+            )
+            try:
+                out.append(self._left_out(part, "pipeline", pid))
+            except leftout.CantShow as e:  # nobody accepts losing what nobody could look at
+                said = str(e).replace("This leaves rows out", f"A rebuild loses rows of {name}", 1)
+                raise leftout.CantShow(said) from e
+        return out
 
     def can_approve_history_loss(self) -> bool:
         return bool(self.roles() & {Role.OWNER, Role.ADMIN})

@@ -13,7 +13,7 @@ import streamlit as st
 from gaia.domain.config import is_group
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
-from gaia.services.leftout import TAKES_OUT
+from gaia.services.leftout import TAKES_OUT, Seen
 from gaia.services.pipelines.draft import LANDING
 from gaia.services.review import approvable_together
 from gaia.ui import asks, check_words, connect, desk, job_status, leaving, need, redraw
@@ -1633,9 +1633,9 @@ def _release(m: AppModel, d: dict[str, Any], pid: str) -> None:
     )
 
 
-def _running(m: AppModel, d: dict[str, Any], pid: str) -> str:
-    """The run somebody started that has no result yet, in words. Empty when there is none."""
-    r = next((r for r in d["requests"] if r["kind"] == "run" and r["status"] == "pending"), None)
+def _running(m: AppModel, d: dict[str, Any], pid: str, kind: str = "run") -> str:
+    """The run or rebuild somebody started that has no result yet, in words. Empty when there is none."""
+    r = next((r for r in d["requests"] if r["kind"] == kind and r["status"] == "pending"), None)
     if r is None:
         return ""
     at = job_state.when(r["requested_at"])
@@ -1645,8 +1645,10 @@ def _running(m: AppModel, d: dict[str, Any], pid: str) -> str:
         job_status.state(m, "gaia-pipe-act", {"pipeline": pid}).busy
         or items.now() - (at or items.now()) < LATE
     ):
-        return f"Running since {since}, started by {who}"
-    return f"{'You' if who == 'you' else who} asked for a run at {since}, and it hasn't started"
+        doing = "Rebuilding" if kind == "full_refresh" else "Running"
+        return f"{doing} since {since}, started by {who}"
+    what = "a rebuild" if kind == "full_refresh" else "a run"
+    return f"{'You' if who == 'you' else who} asked for {what} at {since}, and it hasn't started"
 
 
 def _first_run(m: AppModel, d: dict[str, Any], pid: str) -> None:
@@ -1712,8 +1714,13 @@ def pipes_watch(m: AppModel, pls: list[dict[str, Any]], pid: str | None) -> None
             meta("Nothing is deployed yet.")
         elif not (m.can_run_jobs() or m.can_approve_history_loss()):
             meta("An engineer does this.")
-        elif st.button("Rebuild a table", key=f"rebuild_{pid}", width="stretch"):
-            _rebuild(m, pid, d)
+        else:
+            if now := _running(m, d, pid, "full_refresh"):
+                text(f"{e(now)}. How it ended shows in the list of runs.")
+                job_status.watch(m, {"gaia-pipe-act": {"pipeline": pid}})
+            if st.button("Rebuild a table", key=f"rebuild_{pid}", width="stretch"):
+                st.session_state.pop(f"fr_seen_{pid}", None)
+                _rebuild(m, pid, d)
     if d["runs"]:
         with st.expander(f"Runs of {_area(d['row'])} ({len(d['runs'])})"):
             _runs(d["runs"])
@@ -1811,10 +1818,11 @@ def _edited(m: AppModel, d: dict[str, Any], pid: str) -> None:
 @st.dialog("Rebuild from the start", width="large")
 def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
     rows = _tables(d)
+    title(str(d["row"].get("name") or pid))
     text(
         "Gaia never does this on its own. Tables that keep history lose anything the sources no longer hold, so "
         + (
-            "accept that first, with the button that shows when you pick one."
+            "look at those rows and accept that first, when you pick one."
             if m.alone()
             else "they also need the business owner's approval, from a second person."
         )
@@ -1836,6 +1844,13 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
     )
     note = st.text_input("Why", key=f"fr_note_{pid}")
     losing = sorted(set(pick) & locked)
+    seen = _history(m, pid, losing, str(env)) if losing and env and m.can_approve_history_loss() else None
+    if seen is not None:
+        if any(p.rows is None or p.total for p in seen):
+            title("What this loses")
+            leaving.rows_of([p for p in seen if p.rows is None or p.total])
+        else:
+            text("These tables hold no earlier versions today, so nothing is lost.")
     row = st.container(horizontal=True)
     if m.can_run_jobs() and need.button(
         "Rebuild",
@@ -1854,8 +1869,7 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
             "Asked for. It starts in a minute.",
         )
     if (
-        losing
-        and m.can_approve_history_loss()
+        seen is not None  # shown above
         and need.button(
             f"Accept losing history in {_count(len(losing), 'table')}",
             key=f"fr_owner_{pid}",
@@ -1869,6 +1883,19 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
             st.error(ui._err(x))
         else:
             ui._done(f"Recorded. {'You' if m.alone() else 'A second person'} can run the rebuild now.")
+
+
+def _history(m: AppModel, pid: str, losing: list[str], env: str) -> list[Seen] | None:
+    """The rows a rebuild loses, read once per choice: the window is drawn again on every click in it."""
+    key, ss = f"fr_seen_{pid}", st.session_state
+    if ss.get(key, (None,))[0] != (env, losing):
+        with st.spinner("Reading the rows this would lose\u2026"):
+            try:
+                ss[key] = ((env, losing), m.history_lost(pid, losing, env))
+            except Exception as x:
+                st.error(ui._err(x))
+                return None
+    return list(ss[key][1])
 
 
 def _runs(runs: list[dict[str, Any]]) -> None:
