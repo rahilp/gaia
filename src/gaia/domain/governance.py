@@ -360,14 +360,18 @@ def _not_them(cant: list[str], what: str) -> str:
     )
 
 
+CHECKING_WHO = "Gaia is still checking who sees real values."
+
+
 def sees_words(groups: Any, exempt: Any = (), blind: Collection[str] = ()) -> str:
     """The one sentence every screen uses for who sees real values under a mask."""
     see, cant = viewers(groups, exempt, blind)
-    said = f"{_names(see)} {_see(see)} real values." if see else "Nobody sees real values."
+    said = f"{_cap(_people(see))} {_see(see)} real values." if see else "Nobody sees real values."
     return f"{said} {_not_them(cant, 'masked values')}" if cant else said
 
 
-def summary(control: Control, blind: Collection[str] = ()) -> str:
+def summary(control: Control, blind: Collection[str] = (), checking: bool = False) -> str:
+    """``checking``: Gaia doesn't know yet who runs its jobs, so "nobody sees it" can't be said."""
     p = control.params
     if control.operation == "remove":
         if control.kind in ("mask", "row_filter"):
@@ -378,17 +382,19 @@ def summary(control: Control, blind: Collection[str] = ()) -> str:
         return "Access policies that look for this tag stop covering the column."
     if control.kind == "mask":
         see, cant = viewers(p.get("clear_groups"), p.get("exempt"), blind)
-        first = (
-            f"{sees_words(see)} {'Everyone else' if see else 'Everyone'} sees {STRATEGIES[p['strategy']]}."
-        )
+        said = CHECKING_WHO if checking and not see else sees_words(see)
+        else_ = "Everyone else" if see or checking else "Everyone"
+        first = f"{said} {else_} sees {STRATEGIES[p['strategy']]}."
         return f"{first} {_not_them(cant, 'the masked value')}" if cant else first
     if control.kind == "row_filter":
         see, cant = viewers(p.get("full_access_groups"), p.get("exempt"), blind)
         ruled, off = _rules(p, blind)
-        parts = [f"{r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in ruled]
-        full = f"{_names(see)} {_see(see)} every row" if see else ""
+        parts = [
+            f"people in {r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in ruled
+        ]
+        full = f"{_people(see)} {_see(see)} every row" if see else ""
         said = "; ".join(x for x in [full, *parts] if x)
-        said = f"{said}. Everyone else sees no rows." if said else "Nobody sees any rows."
+        said = f"{_cap(said)}. Everyone else sees no rows." if said else "Nobody sees any rows."
         cant = list(dict.fromkeys([*cant, *off]))
         return f"{said} {_not_them(cant, 'no rows')}" if cant else said
     if control.kind == "grant":
@@ -412,9 +418,21 @@ def _names(groups: Any) -> str:
 
 
 def _see(groups: Any) -> str:
-    """One person sees; a group, or more than one, see."""
+    """One person sees; the people in a group, or more than one, see."""
     g = [str(x) for x in groups or []]
     return "sees" if len(g) == 1 and "@" in g[0] else "see"
+
+
+def _people(groups: Any) -> str:
+    """Who sees something, to start a sentence with: "People in member-care and ana@x.example"."""
+    g = [str(x) for x in groups or []]
+    teams, people = [x for x in g if "@" not in x], [x for x in g if "@" in x]
+    return _names([*([f"people in {_names(teams)}"] if teams else []), *people])
+
+
+def _cap(said: str) -> str:
+    """Starts a sentence, but an email address stays as it is written."""
+    return f"P{said[1:]}" if said.startswith("people in ") else said
 
 
 # -- what each side sees (D-176) ---------------------------------------------------------------------------
@@ -492,18 +510,28 @@ def masked_sample(strategy: str, value: str, data_type: str) -> str:
     return out[:n] if n else out
 
 
+def short_sample(strategy: str, value: str, data_type: str) -> str:
+    """``masked_sample`` for people to look at: a code is 64 characters long, and its start is enough."""
+    out = masked_sample(strategy, value, data_type)
+    return f"{out[:10]}…" if strategy == "hash" and len(out) > 12 else out
+
+
 def _who(groups: Any) -> str:
     g = [str(x) for x in groups or []]
-    if len(g) < 3:
-        return " and ".join(g)
+    if len(g) < 4:
+        return _names(g)
     return f"{g[0]}, {g[1]} and {len(g) - 2} more"
 
 
 def who_sees(
-    control: Control, live: dict[str, Any], category: str | None = None, blind: Collection[str] = ()
+    control: Control,
+    live: dict[str, Any],
+    category: str | None = None,
+    blind: Collection[str] = (),
+    checking: bool = False,
 ) -> list[dict[str, str]]:
     """Two sides of a change: who, what they get, and a line about it. ``live``: ``before()`` of the table.
-    ``blind``: groups that a mask or filter can't recognise, see ``viewers``."""
+    ``blind``: groups that a mask or filter can't recognise, see ``viewers``. ``checking``: as in ``summary``."""
     p, applying = control.params, control.operation == "apply"
 
     def side(who: str, value: str, text: str) -> dict[str, str]:
@@ -513,7 +541,7 @@ def who_sees(
         dtype = str(live.get("type") or "string")
         real = sample_value(category, dtype, control.column_name)
         how = str(p.get("strategy") or "redact")
-        hidden = masked_sample(how, real, dtype)
+        hidden = short_sample(how, real, dtype)
         note = {"redact": "The value is hidden", "null": "The value is left empty"}.get(
             how, STRATEGIES.get(how, "")
         )
@@ -534,6 +562,8 @@ def who_sees(
                 "The real value, as today",
             )
             if clear
+            else side("Gaia is still checking who sees", real, "The real value")
+            if checking
             else side(
                 "Nobody sees",
                 real,
@@ -541,7 +571,11 @@ def who_sees(
                 if cant
                 else "No group is set to see the real value",
             ),
-            side("Everyone else sees" if clear else "Everyone sees", hidden or "(empty)", note + also),
+            side(
+                "Everyone else sees" if clear or checking else "Everyone sees",
+                hidden or "(empty)",
+                note + also,
+            ),
         ]
     if control.kind == "row_filter":
         if not applying:

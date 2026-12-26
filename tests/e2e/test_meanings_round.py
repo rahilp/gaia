@@ -409,3 +409,51 @@ def test_an_approved_key_opens_from_its_table(g, admin) -> None:
     assert admin.table_description(k["asset_id"])["key_id"] == k["key_id"]
     admin.retire_item("table_key", admin.table_description(k["asset_id"])["key_id"], "Not the key.")
     assert admin.table_description(k["asset_id"])["key_id"] is None
+
+
+def test_keep_in_sync_counts_what_waits_and_what_is_not_published(g, admin) -> None:
+    """The step said that 2 changed when nothing was left, and that the catalog matches while items weren't in it."""
+    from gaia.ui import steps
+
+    def told() -> str:
+        return next(s.status for s in admin.steps("core") if s.key == "sync")
+
+    row = next(r for r in admin.waiting(["column_meaning"]) if r["status"] == "proposed")
+    iid = str(row["meaning_id"])
+    admin.approve("column_meaning", iid)
+    before = {k: len(v) for k, v in admin.to_catalog().items()}
+    g.store.update("gaia_column_meanings", {"status": "approved"}, {"meaning_id": iid, "is_current": True})
+    said = steps.not_there_yet(admin)
+    assert said.startswith("What Gaia published is unchanged. ") and "in the catalog yet" in said
+    assert f"{before['waiting'] + 1} approved item" in said
+    g.store.update("gaia_column_meanings", {"status": "published"}, {"meaning_id": iid, "is_current": True})
+    if not before["waiting"] and not before["failed"]:
+        assert steps.not_there_yet(admin) == ""
+    g.publisher.set_column_comment(
+        AssetRef.parse(row["asset_id"]), str(row["column_name"]), "Somebody else's words."
+    )
+    detect_drift(g)
+    n = len(admin.outside_changes())
+    assert n and str(n) in told()
+    for ev in admin.outside_changes():  # answered: nothing is left to count
+        admin.reject(str(ev["entity_type"]), str(ev["entity_id"]), "The approved text is right")
+    assert not admin.outside_changes() and "changed" not in told()
+
+
+def test_a_table_without_an_approved_name_says_which_one_waits(g, admin) -> None:
+    row = admin.name_draft(MSTR)
+    assert row and row["business_name"]
+    admin.approve("table_meaning", MSTR)
+    assert admin.name_draft(MSTR) is None
+
+
+def test_a_rejected_change_says_that_the_approved_one_stays(g, admin) -> None:
+    from gaia.ui import screens
+
+    row = next(r for r in admin.waiting(["column_meaning"]) if r["status"] == "proposed")
+    iid = str(row["meaning_id"])
+    admin.reject("column_meaning", iid, "Wrong")
+    assert screens.back_in_use(admin, "column_meaning", iid) == ""
+    admin.reopen_item("column_meaning", iid)
+    admin.approve("column_meaning", iid)
+    assert "stays in use" in screens.back_in_use(admin, "column_meaning", iid)

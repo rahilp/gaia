@@ -18,6 +18,7 @@ from gaia.services.snapshot import Read, read
 NOW = {"is_current": True}
 NEWEST = "started_at DESC"
 OPEN = ["open", "acknowledged"]
+SAID = ("gaia_column_meanings", "gaia_table_descriptions", "gaia_table_keys")  # what the catalog should say
 NEWEST_RESULTS: dict[str, Any] = {"column": "evaluated_at", "newest_per": ("asset_id", "rule_id")}
 
 
@@ -61,10 +62,12 @@ def home(installed: Iterable[str]) -> list[Read]:
         read("gaia_runs", order_by=NEWEST, limit=10),
         last_run("gaia-core-discover"),
         read("gaia_drift_events", {"status": "open"}),
+        read("gaia_drift_events", {"status": "open"}, order_by="detected_at DESC"),
         read("gaia_genie_spaces"),
         *(read(t.table, NOW) for t in ITEM_TYPES.values() if t.module.value in on and t.name != "pipeline"),
         *(read("gaia_install", {"module": m}) for m in sorted(on)),
     ]
+    out += [read(t, {**NOW, "status": ["approved", "published"]}) for t in SAID]
     if "quality" in on:
         out += [
             read("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]}),
@@ -119,6 +122,7 @@ def screen(title: str, installed: Iterable[str]) -> list[Read]:
             read("gaia_assets", {"in_scope": True}),
             read("gaia_column_meanings", NOW),
             read("gaia_drift_events", {"status": "open"}),
+            read("gaia_drift_events", {"status": "open"}, order_by="detected_at DESC"),
         ],
         "To review": [
             read("gaia_assets", {"in_scope": True}),

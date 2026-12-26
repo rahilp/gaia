@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Mapping, Sequence
+from difflib import SequenceMatcher
 from typing import Any
 
 from gaia.adapters.base import Row
@@ -30,7 +31,7 @@ log = logging.getLogger(__name__)
 TABLE = "gaia_dq_origins"
 UPSTREAM, HERE, PARTLY, UNKNOWN = "upstream", "here", "partly", "unknown"
 MAX_HOPS = 4
-MAX_SOURCES = 3  # upstream columns looked at per step
+MAX_SOURCES = 6  # upstream columns looked at per step
 MAX_VALUES = 1000  # different bad values looked for upstream
 MAX_GROUPS = 20
 MAX_COLUMNS = 6
@@ -124,6 +125,8 @@ def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict
             log.info("no lineage for %s: %s", at, scrub_error(e, 200))
             edges, out["no_lineage"] = [], True
         edges = [e for e in edges if e.source_asset.lower() not in seen]
+        # lineage also lists the columns a load sorts or joins by; the one with a name like this one is its source
+        edges.sort(key=lambda e: -SequenceMatcher(None, e.source_column.lower(), column.lower()).ratio())
         if not edges:
             break
         found, looked = None, 0
@@ -155,7 +158,7 @@ def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict
             if share > 0 and (found is None or share > found[0]):
                 found = (share, edge.source_asset, edge.source_column)
         if found is None:
-            if looked and not unread:
+            if looked and not unread and looked == len(edges):  # it isn't there only when all were looked at
                 out["verdict"] = HERE if at == aid else UPSTREAM
                 out["before"] = out["steps"][-1]["asset"]
             break
@@ -378,6 +381,10 @@ def answered(g: Gaia, row: Row, rest: list[dict[str, Any]]) -> None:
 
 
 # For the person who can fix it ------------------------------------------------------------------------------
+# whoever copies the message may not see the rows, the owner of the data may
+SEE_THEM = "The rows are in Gaia, under Data quality, Fix what fails."
+
+
 def with_rows(
     note: str,
     rows: Sequence[Mapping[str, Any]],
@@ -412,9 +419,23 @@ def with_rows(
     return "\n".join(out)
 
 
-def note(row: Row, rule: str, values: Sequence[Mapping[str, Any]] = (), advice: str = "") -> str:
+def note(
+    row: Row,
+    rule: str,
+    values: Sequence[Mapping[str, Any]] = (),
+    advice: str = "",
+    *,
+    table: str = "",
+    late: str = "",
+    expected: str = "",
+) -> str:
     """A message to copy and send to whoever owns the place where it started. Gaia sends nothing. ``advice``: what
-    Gaia would look at first."""
+    Gaia would look at first. ``table``: its name for people. ``late``: what a freshness rule found, in words."""
+    if late:
+        out = ["Hi,", "", f"{late}. {expected}".strip(), "", f"The table is {row['asset_id']}."]
+        return "\n".join(
+            [*out, "", "Could you check whether its last load ran, and tell me when new data is in?"]
+        )
     d = items.loads(row["detail_json"], {})
     n = int(row["rows_failed"] or 0)
     where = f"{row['started_at_asset']}" + (
@@ -424,12 +445,15 @@ def note(row: Row, rule: str, values: Sequence[Mapping[str, Any]] = (), advice: 
     out = [
         "Hi,",
         "",
-        f"{n:,} {'row' if n == 1 else 'rows'} in {row['asset_id']} {'breaks' if n == 1 else 'break'} this rule: {rule}",
+        f"{n:,} {'row' if n == 1 else 'rows'} in {table or row['asset_id']} {'breaks' if n == 1 else 'break'} this rule: {rule}",
         "",
-        *([] if row["summary"] == NOT_ONE_COLUMN else [str(row["summary"])]),
+        # that Gaia can't look further back is no help to them
+        *([] if row.get("verdict") == UNKNOWN else [str(row["summary"])]),
         *([advice] if advice else []),
         *d.get("facts", []),
-        "",
+    ]
+    out += [
+        *([] if out[-1] == "" else [""]),
         f"Could you correct it where the data comes from: {where}{system}?",
     ]
     shown: dict[tuple[Any, Any], int] = {}  # hidden digits make many values look the same: one line for them

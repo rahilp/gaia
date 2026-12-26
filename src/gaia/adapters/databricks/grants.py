@@ -391,7 +391,7 @@ def quarantine_section(cfg: GaiaConfig, tables: Iterable[Any] | None) -> list[st
             f"-- {t.fq_name}: failing rows of {t.of}; kept {t.retention_days} days. Readers of "
             f"{'.'.join(str(t.fq_name).split('.')[:2])} also read it.",
             f"GRANT SELECT ON TABLE {fq} TO {_viewer_group(cfg)};",
-            f"ALTER TABLE {fq} SET TAGS ('gaia_phi' = 'true');",
+            f"ALTER TABLE {fq} SET TAGS ('gaia_sensitive' = 'true');",
         ]
     return out
 

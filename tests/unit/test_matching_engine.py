@@ -414,3 +414,34 @@ def test_a_question_names_one_of_the_things():
         "BUS": "BUS",
     }
     assert {k: one_of(k) for k in said} == said
+
+
+def test_a_table_of_something_else_that_names_each_thing_once_is_no_list_of_them():
+    """Seen live: 170 incidents of 170 trips. Gaia wanted to match trips with incidents, because no trip was in the
+    list of incidents twice."""
+    from types import SimpleNamespace
+
+    from gaia.services.matching.fromdata import is_list, mark_named
+
+    keys = {"c.s.incidents": [["incident_id"]], "c.o.trips": [["trip_id"]], "c.b.accounts": [["id"]]}
+    t: Any = SimpleNamespace(ratio=lambda aid, c: 1.0, known_keys=lambda aid: keys.get(aid, []))
+
+    def entry(table: str, by: str) -> dict[str, Any]:
+        return {"table": table, "by": [by], "list": True}
+
+    def found() -> list[dict[str, Any]]:
+        return [
+            {"name": "trips", "tables": [entry("c.o.trips", "trip_id"), entry("c.s.incidents", "trip_id")]},
+            {"name": "incidents", "tables": [entry("c.s.incidents", "incident_id")]},
+            # its own number is not what another thing is known by, so it may well be a list of customers
+            {"name": "customers", "tables": [entry("c.a.customers", "no"), entry("c.b.accounts", "tax_no")]},
+        ]
+
+    now = found()
+    mark_named(t, now)
+    assert [[x["list"] for x in thing["tables"]] for thing in now] == [[True, False], [True], [True, True]]
+    assert not is_list(t, now[0]["tables"][1]) and is_list(t, now[1]["tables"][0])
+    keys["c.s.incidents"] = [["trip_id"]]  # one row for each trip, by its own key
+    now = found()
+    mark_named(t, now)
+    assert now[0]["tables"][1]["list"]

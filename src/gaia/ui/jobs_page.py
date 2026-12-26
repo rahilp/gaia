@@ -10,10 +10,10 @@ from typing import Any
 import streamlit as st
 
 from gaia.services.job_state import FAILED, QUEUED, RUNNING, STOPPED, JobState, ended_ids, when
-from gaia.ui import desk, job_status
+from gaia.ui import desk, job_status, layout
 from gaia.ui import screens as ui
 from gaia.ui.browse import _recent, panel_head
-from gaia.ui.model import MODULE_SCREEN, REVIEW_STEP, REVIEW_WORDS, AppModel
+from gaia.ui.model import AUDIT_JOBS, MODULE_SCREEN, REVIEW_STEP, REVIEW_WORDS, AppModel
 
 e = html.escape
 
@@ -45,28 +45,31 @@ def page() -> None:
         st.session_state["set_page"] = "schedules"
         st.switch_page(ui._pages()["Settings"])
     goal = ui._from_goal("Run")
-    if goal.get("job"):
+    if goal.get("job") and not goal.get("failed"):
         name = ui.JOB_TITLES.get(str(goal["job"]), str(goal["job"]))
         st.info(f"Next for your goal: **{name}**. Press Run now on it below.")
     jobs = [j for j in m.runnable_jobs() if not j.per_pipeline]
     ui._run()["job_states"] = {(k, ()): s for k, s in m.job_states([j.job for j in jobs]).items()}
     left, right = st.columns([2.6, 1], gap="medium")
+    recent = m.recent_runs()  # read once: the two lists on this page then say the same about a run
     with left:
-        _now(m)
+        _now(m, recent)
         _groups(m, jobs, str(goal.get("job") or ""))
     with right:
-        _recent(m)
+        _recent(m, recent)
+    if goal.get("failed"):  # from Home's line about it: open at that job, not at the top
+        layout.bring_into_view(_row_key(str(goal["job"]), on=True))
     job_status.watch(m, {j.job: None for j in m.runnable_jobs()})
 
 
 # Now --------------------------------------------------------------------------------------------------------
-def _now(m: AppModel) -> None:
+def _now(m: AppModel, recent: list[dict[str, Any]]) -> None:
     """Every run that is queued or running, each with its own Cancel, and this person's own drafting."""
     from datetime import UTC, datetime
 
     runs, recorded = m.active_jobs(), {str(r.get("platform_run_id") or ""): r for r in m.running_runs()}
     rows: list[tuple[JobState, str, dict[str, Any] | None]] = []
-    over = ended_ids(m.recent_runs())  # finished, though the platform still lists it
+    over = ended_ids(recent)  # finished, though the platform still lists it
     for r in runs or []:
         if str(r["run_id"]) in over:
             continue
@@ -83,7 +86,10 @@ def _now(m: AppModel) -> None:
         if known is not None and known.run_id == s.run_id:  # it also knows whether the run has begun
             s = replace(s, begun=known.begun, began=known.began)
         about = str(p.get("asset") or "")
-        rows.append((s, about, recorded.pop(s.run_id, None)))
+        row = recorded.pop(s.run_id, None)
+        if row is not None and s.state == QUEUED:  # it writes its record when it begins, as Recent runs shows
+            s = replace(s, state=RUNNING, at=when(row.get("started_at")) or s.at)
+        rows.append((s, about, row))
     late = datetime.now(UTC) - m.run_timeout()
     for r in recorded.values():  # Gaia's own records: all there is when the platform can't say
         at = when(r.get("started_at"))
@@ -160,10 +166,12 @@ def _now_row(m: AppModel, i: int, s: JobState, about: str, row: dict[str, Any] |
 def _groups(m: AppModel, jobs: list[Any], want: str) -> None:
     names = {**ui.MODULE_LABEL, "core": "Meanings"}
     waiting = m.waiting_by_type()
-    for mod in dict.fromkeys(j.module for j in jobs):
+    names["audit"] = "Audit log"
+    part = {j.job: "audit" if j.job in AUDIT_JOBS else j.module for j in jobs}
+    for mod in dict.fromkeys(part.values()):
         with st.container(key=f"panel_rows_jobs_{mod}"):
             panel_head(f"jobs_{mod}", names.get(mod, mod))
-            for j in (j for j in jobs if j.module == mod):
+            for j in (j for j in jobs if part[j.job] == mod):
                 _job_row(m, j, waiting, on=j.job == want)
 
 
@@ -180,12 +188,16 @@ def _needs(m: AppModel, job: str, s: JobState, waiting: dict[str, int]) -> tuple
     return "", ""
 
 
+def _row_key(job: str, *, on: bool) -> str:
+    return f"prow_{'on_' if on else ''}job_{job}"
+
+
 def _job_row(m: AppModel, j: Any, waiting: dict[str, int], *, on: bool) -> None:
     s = job_status.state(m, j.job)
     alone, says = job_status.by_itself(m, j.job), job_status.sentence(m, s)
     needs, step = _needs(m, j.job, s, waiting)
     screen = MODULE_SCREEN[j.module]
-    with st.container(key=f"prow_{'on_' if on else ''}job_{j.job}"):
+    with st.container(key=_row_key(j.job, on=on)):
         with st.container(
             key=f"jobline_{j.job}",
             horizontal=True,

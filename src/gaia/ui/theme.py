@@ -233,7 +233,8 @@ CSS = f"""
   [class*="st-key-rc_"] {{ padding: 14px 20px !important; }}
   /* a panel of rows: a heading, then rows with a line between them */
   [class*="st-key-panel_rows_"] {{ padding: 0 !important; gap: 0; overflow: hidden; }}
-  :is(.st-key-foot_failing, .st-key-foot_scores) {{ padding: 0 20px 14px; }}
+  :is(.st-key-foot_failing, .st-key-foot_scores, .st-key-bar_failing) {{ padding: 0 20px 14px; }}
+  [class*="st-key-panel_rows_"] [class*="st-key-working_"] {{ padding: 0 20px 14px; }}
   [class*="st-key-panelhead_"] {{ padding: 14px 20px; min-height: 65px; }}
   [class*="st-key-prow_"] {{ padding: 14px 20px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-note_job_"] {{ padding: 0 20px 14px; }}
@@ -834,6 +835,11 @@ def review_css() -> str:
   .st-key-typerow button:is([data-testid$="Active"], [data-selected="true"]) p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
+  [class*="st-key-decide2_names_"] {{ flex-wrap: wrap; }}
+  [class*="st-key-decide2_names_"] > div:has([data-testid="stButton"]) {{ flex: 1 1 100%; min-width: 100%; }}
+  [class*="st-key-decide2_"] [data-testid="stButton"] button {{ height: auto; }}
+  [class*="st-key-decide2_"] [data-testid="stButton"] button :is(p, span, [data-testid="stMarkdownContainer"]) {{ white-space: normal;
+    overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }}
   @media (max-width: 768px) {{ [class*="st-key-decide2_"] {{ flex-wrap: wrap !important; }} [class*="st-key-decide2_"] button {{ width: auto; }} }}
   @container page (min-width: 901px) {{
     [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }}
@@ -952,6 +958,11 @@ def review_css() -> str:
   .rowrule {{ display: grid; grid-template-columns: 1fr 200px; gap: 20px; align-items: start; font-size: 13px; color: {MUTED}; }}
   .rowrule b {{ font-size: 14px; font-weight: 600; color: {INK}; margin-right: 8px; }}
   .rowrule p {{ color: {BODY}; margin: 5px 0 6px; font-size: 13px; }}
+  @keyframes fresh-in {{ from {{ visibility: hidden; }} to {{ visibility: visible; }} }}
+  [class*="st-key-fresh_"] {{ position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 1000; background: {OK_BG};
+    width: fit-content !important; max-width: calc(100vw - 32px);
+    border-radius: 12px; padding: 8px 18px; box-shadow: 0 4px 16px rgba(0,0,0,.14); animation: fresh-in 0s .9s both; }}
+  .fold summary {{ cursor: pointer; font-size: 12px; color: {MUTED}; width: fit-content; }}
   .rowjob {{ display: grid; grid-template-columns: 1fr 170px; gap: 16px; align-items: center; font-size: 13px; color: {MUTED}; }}
   [class*="st-key-jobline_"] {{ flex-wrap: nowrap !important; }}
   [class*="st-key-jobline_"] > :first-child {{ min-width: 0; flex: 1 1 0 !important; }}

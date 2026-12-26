@@ -28,6 +28,61 @@ def test_tables_get_a_reviewable_business_name(gaia_local) -> None:
     assert cur["business_name"] == "Gym Members" and cur["status"] == "approved"
 
 
+def test_a_name_that_is_taken_is_told_apart(gaia_local) -> None:
+    """Gaia was 90% sure of a fifth table called Customers."""
+    g = gaia_local
+    run_core(g)
+    cust = "gaia_demo.erp.cust"
+    g.store.update("gaia_table_meanings", {"business_name": "Members"}, {"asset_id": cust})
+    job_infer(g, force=True, assets=[MBR])
+    cur = items.get_current(g.store, "table_meaning", MBR)
+    assert cur["business_name"] == "Members (CRM)" and float(cur["confidence"]) <= 0.8
+    assert "erp.cust is called Members too" in cur["evidence_json"]
+    m = AppModel(g, ADMIN)
+    assert m.tables_called(MBR, "members") == ([cust], "members (CRM)")
+    assert m.tables_called(MBR, "Gym members") == ([], "Gym members")
+
+
+def _names_list() -> None:
+    from gaia.ui import screens, workbench
+
+    screens._run().clear()
+    workbench.review(screens._model(), ["table_meaning"], "t")
+
+
+def test_the_name_is_changed_on_its_card(gaia_local, monkeypatch) -> None:
+    """The card asked whether the name is right, and only the description could be changed."""
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    g = gaia_local
+    run_core(g)
+    g.store.update("gaia_table_meanings", {"business_name": "Members"}, {"asset_id": "gaia_demo.erp.cust"})
+    g.store.update("gaia_table_meanings", {"confidence": 0.8}, {"asset_id": MBR})  # so it is asked by itself
+
+    def get():
+        return g
+
+    get.clear = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setattr(screens, "_gaia", get)
+    at = AppTest.from_function(_names_list, default_timeout=180)
+    at.session_state["act_as"] = ENGINEER.groups[0]
+    at.session_state["t_sel"] = MBR + "table_meaning"
+    at.run()
+    assert not at.exception, at.exception
+    name = next(x for x in at.text_input if x.label == "Name")
+    assert name.value == "Members"
+    assert "erp.cust has this name too" in " ".join(x.value for x in at.markdown)
+    next(b for b in at.button if b.label == "Use “Members (CRM)”").click().run()
+    assert next(x for x in at.text_input if x.label == "Name").value == "Members (CRM)"
+    next(x for x in at.text_input if x.label == "Name").set_value("Gym Members").run()
+    next(b for b in at.button if b.label == "Save and approve").click().run()
+    assert not at.exception, at.exception
+    cur = items.get_current(g.store, "table_meaning", MBR)
+    assert cur["business_name"] == "Gym Members" and cur["status"] == "approved"
+
+
 def test_tables_described_before_the_upgrade_get_named_once(gaia_local) -> None:
     g = gaia_local
     run_core(g)

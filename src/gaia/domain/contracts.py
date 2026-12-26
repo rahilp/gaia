@@ -120,7 +120,7 @@ class KPIDifferencesResponse(BaseModel):
 
 
 class IncidentExplanation(BaseModel):
-    """Output of ``dq_incident_explain.v1``."""
+    """Output of ``dq_incident_explain.v2``."""
 
     summary: str
     likely_cause: str
@@ -147,10 +147,11 @@ class KPIFormulaResponse(BaseModel):
 
 
 class KPIDraftResponse(BaseModel):
-    """Output of ``kpi_draft.v1``: a person's words as one KPI on one table, or a question."""
+    """Output of ``kpi_draft.v2``: a person's words as one KPI on one table, or a question."""
 
     expression_sql: WrittenSql | None = None  # None when the table can't answer it
     definition: str = ""
+    unit: str | None = None  # what the number is counted in
     dimensions: list[str] = Field(default_factory=list)
     question: str | None = None
 
@@ -219,6 +220,23 @@ class RowFiltersResponse(BaseModel):
 
     KEEP_VALID: ClassVar[str] = "filters"
     filters: list[ProposedRowFilter] = Field(default_factory=list)
+
+
+class PurposeCondition(BaseModel):
+    words: str  # the person's own words
+    covered_by: str | None = None  # the id of a filter that leaves these rows out already
+    asset_id: str | None = None
+    filter_sql: WrittenSql | None = None  # rows to keep; None when no column can answer it
+    description: str = ""
+    reason: str = ""
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class PurposeConditionsResponse(BaseModel):
+    """Output of ``purpose_conditions.v1``: which rows count, as the purpose of a table says it."""
+
+    KEEP_VALID: ClassVar[str] = "conditions"
+    conditions: list[PurposeCondition] = Field(default_factory=list)
 
 
 class RowFilterDraftResponse(BaseModel):

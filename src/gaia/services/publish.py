@@ -144,6 +144,14 @@ def _pipeline_datasets(g: Gaia, asset_id: str) -> list[dict[str, Any]]:
     ]
 
 
+# what makes a table or view of Gaia's anew: a mapping, a match list, the view with corrected data
+REBUILDS = (
+    ("write_target", "map_artifact"),
+    ("write_target", "match_set"),
+    ("write_corrected_view", "asset"),
+)
+
+
 def _rebuilt_at(g: Gaia, asset_id: str) -> str:
     """When Gaia last made this table anew, "" when it never did. A load that merges or appends rows leaves the
     comments and keys as they are, so what is gone after one was taken off by somebody."""
@@ -153,8 +161,10 @@ def _rebuilt_at(g: Gaia, asset_id: str) -> str:
     return max(
         (
             canonical_time(w["at"]) or ""
-            for w in earlier_writes(g.store, "write_target", "map_artifact", asset_id)
-            if w["outcome"] != "failed" and w["target"].get("mode") in ("table", "view")
+            for op, made_by in REBUILDS
+            for w in earlier_writes(g.store, op, made_by, asset_id)
+            if w["outcome"] != "failed"
+            and (w["target"].get("mode") or w["target"].get("kind")) in ("table", "view")
         ),
         default="",
     )

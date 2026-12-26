@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, get_args
 
@@ -23,7 +23,7 @@ from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import REGISTRY, render
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
-from gaia.services.mapping import blanks, copies
+from gaia.services.mapping import affected, blanks, copies, picks
 from gaia.services.mapping.candidates import (
     SAME_NAME_SAID,
     Candidate,
@@ -671,6 +671,8 @@ def doubt(t: TargetColumn, d: MappingDecision, val: dict[str, Any], cands: list[
         )
     if val.get("sample_rows") and val.get("null_rate") == 1.0:
         return f"{t.name} would be empty in all {val['sample_rows']:,} rows Gaia tried. Is this the right source?"
+    if val.get("one_of_many"):
+        return str(val["one_of_many"])
     if val.get("blank_amounts"):
         return str(val["blank_amounts"])
     if t.required and val.get("sample_rows") and float(val.get("null_rate") or 0) >= 0.2:
@@ -870,7 +872,7 @@ def _mark_all(g: Gaia, project: Project, status: Status, reason: str, stats: Map
 def propose_project(
     g: Gaia, gateway: Gateway, project: Project, stats: MapStats, run_id: str | None = None
 ) -> None:
-    from gaia.services.mapping import impact
+    from gaia.services.mapping import conditions, impact
 
     stats.projects += 1
     drop_left_columns(g, project, "gaia:map-propose")
@@ -892,6 +894,7 @@ def propose_project(
         propose_union(g, gateway, project, systems, stats, run_id)
     else:
         propose_branch(g, gateway, project, stats, cands, sources)
+    conditions.follow_up(g, gateway, project, stats)
     impact.record(g, project)
 
 
@@ -918,6 +921,7 @@ def propose_branch(
         else branch_list(g, project) or driving_source(project, cands, candidate_edges(g, project))
     )
     owner = reviewer_for(g, driving)
+    before = affected.plan_now(g, project) if affected.approved_over_rows(g, project) else None
     edges, unjoined = plan(g, project, driving)
     collapse_join_keys(cands, edges, driving)
     edges = fix_edges(g, gateway, project, edges, stats)
@@ -1015,12 +1019,86 @@ def propose_branch(
     }
     open_ = {k: a for k, a in attempts.items() if k not in decided}
     repair(gateway, g.llm_backend.name, open_, fix_context, known_refs, run, stats)
+    picks.settle(g, project, driving, joins, attempts, decided, source_columns(g, project))
+    if before is not None:
+
+        def count_again(name: str, d: MappingDecision) -> Attempt:
+            return Attempt(*run(name, d), "rule:join-plan")
+
+        _counts_other_rows(g, project, driving, joins, before, attempts, targets, count_again)
     for k, a in attempts.items():
         t = targets[k]
         write_attempt(g, project, t, a, cands.get(t.name, []), owner, stats)
     if shape:
         shape_rows(g, gateway, project, driving, owner, stats)
     return driving
+
+
+def _counts_other_rows(
+    g: Gaia,
+    project: Project,
+    driving: str,
+    joins: list[dict[str, Any]],
+    before: affected.Plan,
+    attempts: dict[str, Attempt],
+    targets: dict[str, TargetColumn],
+    count_again: Callable[[str, MappingDecision], Attempt],
+) -> None:
+    """Approved counts and totals that the new joins give another meaning. Each is asked about again, with SQL that
+    keeps its approved numbers when there is one, and each new join says it before anyone approves it."""
+    key_sql, _ = picks.key_of(project, driving, joins, attempts)
+    after = affected.Plan(driving, joins, list(key_sql.values()), before.filters) if key_sql else None
+    found = affected.changed(g, project, before, after)
+    if not found or after is None:
+        return
+    for name, (c, row, sql) in found.items():
+        t, first = targets[name], attempts[name].decision
+        nothing = MappingDecision(
+            target_column=t.name, transform_type="unmapped", rationale="", confidence=0.0
+        )
+        tries = [first, counted_beside(g, project, driving, t, nothing, joins)]
+        keeps = None
+        for d in tries:
+            if d.transform_type == "unmapped" or not d.transform_expr:
+                continue
+            a = count_again(name, d)
+            new = str(a.val.get("expr") or "")
+            if a.val.get("compiled") and affected.compare(g, project, before, after, sql, new)[0] == 0:
+                keeps = a
+                break
+        a = keeps or count_again(
+            name,
+            first.model_copy(
+                update={
+                    "source_refs": items.loads(row.get("source_refs_json"), []) or first.source_refs,
+                    "transform_type": "derive",
+                    "transform_expr": sql,
+                }
+            ),
+        )
+        what = (
+            f"the approved SQL would give another value in {c.differ:,} of {c.total:,} rows of {project.entity}"
+            if c.differ is not None
+            else "the approved SQL can't be worked out any more"
+        )
+        a.decision = a.decision.model_copy(
+            update={
+                "confidence": 0.8 if keeps else 0.4,
+                "rationale": "Gaia now starts from other rows or joins them another way, so what was approved here "
+                "would mean something else.",
+                "question_for_owner": f"You approved {t.name}, and the new joins change its rows: {what}. "
+                + (
+                    "Gaia recommends this SQL instead, which keeps the numbers you approved. Is that what you want?"
+                    if keeps
+                    else f"What should {t.name} hold now?"
+                ),
+            }
+        )
+        attempts[name] = a
+        affected.reopen(g, row)
+    for j in joins:
+        if j["status"] in items.WAITING:
+            affected.put_on_join(g, project, j, [c for c, _, _ in found.values()], asked=True)
 
 
 def shape_rows(

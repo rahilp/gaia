@@ -7,10 +7,12 @@ from __future__ import annotations
 import io
 from typing import Any
 
+from gaia.domain.assets import AssetRef
 from gaia.domain.nested import parts_of
 from gaia.services import business_rules, items
 from gaia.services.container import Gaia
 from gaia.services.mapping.copies import is_copies
+from gaia.services.mapping.filters import only_blanks
 from gaia.services.mapping.project import load_project
 from gaia.services.mapping.target import target_object, write_mode
 
@@ -124,6 +126,9 @@ def document(g: Gaia, project_name: str) -> dict[str, list[dict[str, Any]]]:
         {
             "Table": f["asset_id"],
             "Keeps rows where": "one of each exact copy" if is_copies(f) else f["filter_sql"],
+            "What it does": f"Every row of {AssetRef.parse(main).table} stays; the joined values are left blank"
+            if (main := only_blanks(g, p, f))
+            else "Leaves the rows out",
             "Why": f.get("description") or "",
             "Rows left out": f.get("rows_removed"),
             "Of rows": f.get("rows_total"),

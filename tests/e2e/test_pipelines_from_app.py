@@ -322,8 +322,13 @@ def test_a_check_someone_retires_leaves_the_code(app) -> None:
 
 
 def test_a_rebuild_with_code_nobody_approved_is_refused_at_once(app) -> None:
+    """A newer version that waits doesn't stop a rebuild of the approved one that runs."""
     g, _ = app
     m = AppModel(g, ADMIN)
     assert m.pipeline(PID)["artifact"]["status"] == "proposed"
+    assert release.running_code(g, PID, "dev")["status"] == "approved"
+    refs = items.loads(m.pipeline(PID)["row"]["deployed_json"], {})
+    refs["dev"]["code_hash"] = m.pipeline(PID)["artifact"]["code_hash"]  # what runs is what nobody approved
+    g.store.update("gaia_pipelines", {"deployed_json": items.dumps(refs)}, {"pipeline_id": PID})
     with pytest.raises(release.ReleaseError, match="approves it before"):
         requests.request(g, PID, "full_refresh", ADMIN, {"datasets": ["*"], "env": "dev"})

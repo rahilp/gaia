@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -70,6 +71,34 @@ def row_filters(ctx: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     return {"filters": out}
+
+
+def purpose_conditions(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Sentences with "leave out" or "only": covered by a filter that shares a word, else a value they name."""
+    out: list[dict[str, Any]] = []
+    for part in re.split(r"(?<=[.;])\s+", str(ctx.get("purpose") or "")):
+        if not (hit := re.search(r"\b(leave out|without|only)\b", part, re.I)):
+            continue
+        plain = {"leave", "out", "without", "only", "rows", "use", "the", "and", "who", "are", "any"}
+        words = {w for w in re.findall(r"[a-z]+", part.lower()) if len(w) > 2} - plain
+        c: dict[str, Any] = {"words": part, "confidence": 0.8}
+        for f in ctx.get("filters") or []:
+            text = f"{f['says']} {f['keeps']}".lower()
+            if any(w[:4] in text for w in words):
+                c["covered_by"] = f["id"]
+        for s in ctx.get("sources") or []:
+            for col in s["columns"]:
+                v = next((x["value"] for x in col["top_values"] if str(x["value"]).lower() in words), None)
+                if v and "covered_by" not in c and "filter_sql" not in c:
+                    test = f"{col['name']} = '{v}'"
+                    c |= {
+                        "asset_id": s["asset_id"],
+                        "filter_sql": test if hit[1].lower() == "only" else f"NOT COALESCE({test}, FALSE)",
+                        "description": part.strip(" ."),
+                        "reason": f"{col['name']} shows it.",
+                    }
+        out.append(c)
+    return {"conditions": out}
 
 
 def row_filter_draft(ctx: dict[str, Any]) -> dict[str, Any]:

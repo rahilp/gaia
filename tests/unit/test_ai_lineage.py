@@ -103,7 +103,7 @@ def test_item_drafted_by_a_call_carries_its_id(store: Any) -> None:
         row = _meaning(store)
     audit = _creation(store, row["meaning_id"], 1)
     assert audit["ai_call_id"] == gw.last_call.call_id  # type: ignore[union-attr]
-    assert audit["prompt_template"] == "column_meanings.v4" and audit["prompt_hash"]
+    assert audit["prompt_template"] == "column_meanings.v5" and audit["prompt_hash"]
     assert ai_lineage.current() is None  # the block ended
 
 

@@ -28,6 +28,7 @@ from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
 from gaia.services.mapping import copies, reconcile, refdata
 from gaia.services.mapping.candidates import family
+from gaia.services.mapping.filters import leaves_rows
 from gaia.services.mapping.grain import approved_aggregation, coarser, rolled_up
 from gaia.services.mapping.joins import colref, current_joins
 from gaia.services.mapping.listrows import list_rows, source_columns, without_items
@@ -330,10 +331,11 @@ def branch_plan(
         except (ExprError, business_rules.RuleNotUsable) as e:
             return [f"row filter {name}: {e}"]
         tables = {alias_asset[a].lower() for a in aliases_used}  # the tables the filter reads
-        if owner != driving.lower() and tables <= {owner}:
+        if owner != driving.lower() and tables <= {owner} and not leaves_rows(f):
             # A filter on a joined table narrows that table before it is joined. Which main rows stay is then
             # decided by the join's own type, as its reviewer approved it. In the WHERE, where this stood until
-            # D-198, it left out every main row whose match it removed, whatever the join said.
+            # D-198, it left out every main row whose match it removed, whatever the join said. One that says
+            # which rows of the new table count (``leaves_rows``) goes in the WHERE: that is what it is for.
             narrowed.setdefault(owner, []).append(f"({q})")
             narrowed_names.setdefault(owner, []).append(name)
             continue

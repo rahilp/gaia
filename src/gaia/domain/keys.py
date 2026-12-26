@@ -50,6 +50,21 @@ def checks_of(row: dict[str, Any]) -> dict[str, Any]:
     return dict(_loads(row.get("checks_json"), {}))
 
 
+def broken_key(cols: list[str], profile: Any) -> bool:
+    """The profile shows that these columns can't identify a row: one has blanks, or a single one repeats.
+    Together, columns may each repeat."""
+    seen = [p for c in cols if (p := profile.column(c) if profile else None)]
+    return any(p.null_count for p in seen) or (
+        len(cols) == 1 and any(p.distinct_count < p.row_count - p.null_count for p in seen)
+    )
+
+
+def data_problem(row: dict[str, Any]) -> bool:
+    """A key that can't be approved because of the rows, not because of how it is written: it can wait."""
+    c = checks_of(row)
+    return bool(c.get("columns")) and approval_problem(row) is not None
+
+
 UNTIL_FIXED = "Set aside until the data is fixed"  # a key turned down only because of today's rows
 
 

@@ -7,7 +7,7 @@ import json
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 import streamlit as st
@@ -139,6 +139,29 @@ def _back_and_forth(assets: list[str]) -> None:
     ss["_table_drawn"] = now
 
 
+def told_apart(assets: list[str], names: dict[str, str]) -> dict[str, str]:
+    """What each table is called in a list. Tables with the same name also say the part of their full name that
+    tells them apart."""
+    out = {a: names.get(a) or a.split(".")[-1] for a in assets}
+    same: dict[str, list[str]] = {}
+    for a, name in out.items():
+        same.setdefault(name.lower(), []).append(a)
+    for group in (g for g in same.values() if len(g) > 1):
+        parts = [a.split(".") for a in group]
+        if len({len(p) for p in parts}) == 1:
+            differs = [i for i in range(len(parts[0])) if len({p[i].lower() for p in parts}) > 1]
+            # one part that is different everywhere, the schema before the table, or else all that differ
+            one = next(
+                (i for i in (1, 2, 0) if i in differs and len({p[i] for p in parts}) == len(parts)), None
+            )
+            tell = [[p[one]] if one is not None else [p[i] for i in differs] for p in parts]
+        else:
+            tell = parts
+        for a, t in zip(group, tell, strict=True):
+            out[a] += f" ({'.'.join(t)})"
+    return out
+
+
 def _table_list(
     m: AppModel, assets: list[str], aid: str, names: dict[str, str], scores: dict[str, float]
 ) -> None:
@@ -168,11 +191,12 @@ def _table_list(
                     f"{e(names.get(aid) or aid.split('.')[-1])}.",
                     unsafe_allow_html=True,
                 )
+        called = told_apart(assets, names)
         with st.container(key="scroll_tables", gap=None):
             for i, a in enumerate(found[:200]):
                 score = scores.get(a)
                 bad = " bad" if score is not None and score < LOW_SCORE else ""
-                name = names.get(a) or a.split(".")[-1]
+                name = called[a]
                 with st.container(key=f"pick_{'on_' if a == aid else ''}table_{i}"):
                     st.markdown(
                         f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span>'
@@ -184,7 +208,7 @@ def _table_list(
                         + "</div>"
                         + (
                             f'<span class="score{bad}" title="Data quality, from the last check">'
-                            f"{ui._score(score)} quality</span>"
+                            f"{ui._score(score)}</span>"
                             if score is not None
                             else ""
                         )
@@ -210,6 +234,9 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
             if m.can_run_jobs():
                 act = st.container(horizontal=True, width="content")
                 _run_for(m, act, aid, "quality" in m.installed())
+        # its name isn't approved yet: the technical one stands there, so say where to give it one
+        if draft := None if name else m.name_draft(aid):
+            _name_waits(m, aid, draft)
         ui._description_panel(m, aid)
     rows = info.get("row_count_est")
     done = sum(1 for c in cols if c.get("status") in ("approved", "published"))
@@ -256,6 +283,17 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
         with tab["Where it comes from"], st.container(key="pad_lineage"):
             # last: Databricks takes seconds to say it, and the rest of the table needn't wait
             ui._asset_lineage({"lineage": m.asset_lineage(aid)})
+
+
+def _name_waits(m: AppModel, aid: str, draft: dict[str, Any]) -> None:
+    with st.container(horizontal=True, vertical_alignment="center", key=f"name_waits_{aid}"):
+        st.markdown(
+            f"Gaia suggests the name <b>{e(str(draft['business_name']))}</b>. It waits for approval.",
+            unsafe_allow_html=True,
+            width="content",
+        )
+        if st.button("Approve or change the name", key=f"name_open_{aid}", type="tertiary"):
+            ui._open_item("table_meaning", str(draft["asset_id"]))
 
 
 def _checking(m: AppModel, aid: str) -> bool:
@@ -634,12 +672,11 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
         st.code("\n".join(ui._err(x) for x in wrong[:20]), language=None, wrap_lines=True)
 
 
-def _recent(m: AppModel) -> None:
+def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
     from gaia.services.job_state import when
     from gaia.ui import job_status
 
     ss = st.session_state
-    rows = m.recent_runs()
     with st.container(key="panel_rows_recent"):
         panel_head("recent", "Recent runs")
         if not rows:
@@ -856,9 +893,20 @@ def _whose(owner: str) -> str:
     return "Gaia" if owner.startswith(("gaia:", "ai:", "rule:")) else owner.split("@")[0]
 
 
+def formula_fold(r: Mapping[str, Any], open_: bool = False) -> str:
+    """The SQL of a business rule, folded away under its sentence: ``open_`` for the person who is asked about it.
+    Its inputs are shown as the columns they stand for."""
+    from gaia.domain.business_rules import readable
+
+    sql = readable(r.get("expression_sql"), r.get("inputs_json"))
+    if not sql:
+        return ""
+    return f'<details class="fold"{" open" if open_ else ""}><summary>Formula</summary>{mono(str(sql))}</details>'
+
+
 def _rule_status(r: dict[str, Any]) -> str:
     if r["status"] in ("proposed", "needs_owner"):
-        half = "Statement to approve" if not r.get("statement_approved_by") else "SQL to approve"
+        half = "Words to approve" if not r.get("statement_approved_by") else "Formula to approve"
         return chip(half, "mid")
     return status_chip(r["status"])
 
@@ -886,11 +934,17 @@ def rules() -> None:
         if head.button("Write a rule", key="br_write"):
             _write_rule_dialog(m)
         desk.show(m, "business_rules")
+        if saved := st.session_state.pop("br_saved", None):  # typed with its SQL
+            fresh = {saved}
+            every = sorted(every, key=lambda r: str(r["rule_id"]) != saved)
+            st.success(f"Saved {every[0]['name']}. It waits for approval, first in the list below.")
+        waits = {str(r["rule_id"]) for r in every if r["status"] in ui.WAITING}
         if (res := desk.result(m, "business_rules")) is not None:
-            ui._draft_result(res)
+            if not res.proposed or waits & {str(x) for x in res.proposed}:  # not once they're all decided
+                ui._draft_result(res)
             said = str(st.session_state.get("br_said") or "")
             if res.proposed:
-                fresh = {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
+                fresh |= {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
                 every = sorted(every, key=lambda r: str(r["rule_id"]) not in fresh)
                 st.session_state.pop("br_said", None)
             elif said:
@@ -961,7 +1015,7 @@ def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
     ):
         st.markdown(
             f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {chip("New", "hi") if new else ""} {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
-            + (mono(r["expression_sql"]) if r.get("expression_sql") else "")
+            + formula_fold(r)
             + f"</div><div>{e(kind)}<br>{used}"
             "</div></div>",
             unsafe_allow_html=True,
@@ -992,8 +1046,8 @@ def _write_rule_dialog(m: AppModel) -> None:
         placeholder="An order is large when its total is 1,000 or more.",
     )
     st.caption(
-        "Gaia finds the columns it needs and writes the SQL. The rule then waits in the list, where its business "
-        "owner approves the words and an engineer approves the SQL."
+        "Gaia finds the columns it needs and writes the formula. The rule then waits in the list, where its business "
+        "owner approves the words and an engineer approves the formula."
     )
     if need.button(
         "Draft the rule",
@@ -1007,7 +1061,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         desk.start(
             m,
             "business_rules",
-            "Writing the SQL for your rule…",
+            "Writing the formula for your rule…",
             lambda _: m.draft_business_rules("typed", words),
         )
         st.rerun()

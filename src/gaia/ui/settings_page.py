@@ -19,6 +19,7 @@ import pandas as pd
 import streamlit as st
 
 from gaia.domain.enums import Role
+from gaia.domain.evidence import canonical_time
 from gaia.services import module_setup, snapshot
 from gaia.services import schedules as sched
 from gaia.services import settings as settings_svc
@@ -30,7 +31,7 @@ from gaia.ui.build import strip
 from gaia.ui.layout import bring_into_view, button_row
 from gaia.ui.model import AppModel
 from gaia.ui.session import behind_apps_proxy
-from gaia.ui.steps import lines, meta, text, title
+from gaia.ui.steps import fill, lines, meta, text, title
 
 e = html.escape
 NEXT_RUN = "Jobs use this from their next run. Every change is in History."
@@ -693,9 +694,12 @@ def _audit(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             [
                 ("Audit log, AI calls, job runs and settings are kept for", "6 years"),
                 ("Archive folder", mono(au.archive_path) if au.archive_path else "Gaia's own archive volume"),
-                ("Last check of the log", e(m.audit_status())),
+                ("Last check of the log", e(m.audit_status(ui._near))),
             ]
         )
+        if st.button("Open the check of the log", key="au_see", type="tertiary"):
+            st.session_state["logtab"] = "Is the log intact?"
+            st.switch_page(ui._pages()["Audit"])
         d.put(
             "audit",
             auditor_group=ui._pick(
@@ -858,7 +862,9 @@ def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         strip("scope_goal", "Your goal's tables are ticked below. Nothing is saved yet.", "notestrip")
     inc, exc = ui._scope_picker(m, d.cfg, None)
     preview, note = None, ""
-    if ui._scope_changed(d.cfg, inc, exc):
+    if not ui._scope_changed(d.cfg, inc, exc):
+        ui._not_there(m, inc)
+    else:
         with st.container(key="panel_set_scope"):
             title("What changes")
             preview, note = ui._scope_preview(m, inc, exc)
@@ -867,7 +873,8 @@ def _tables(m: AppModel, s: dict[str, Any], d: Draft) -> None:
         meta(NEXT_RUN)
     journey.not_here(m)
     if go and preview is None:
-        st.toast("Nothing has changed.")
+        wrong = ui._scope_changed(d.cfg, inc, exc)
+        st.toast("Nothing was saved. Correct the patterns first." if wrong else "Nothing has changed.")
     elif go and preview is not None:
         ui._commit_scope(m, inc, exc, preview, note)
 
@@ -1379,7 +1386,7 @@ def _pipeline_fields(d: Draft) -> None:
 
 
 def _governance_fields(d: Draft) -> None:
-    g = d.cfg.governance
+    g, m = d.cfg.governance, d.m
     meta(
         "Nothing here changes a table. Each change is a proposal that someone with the security role approves."
     )
@@ -1437,6 +1444,9 @@ def _governance_fields(d: Draft) -> None:
             )
         ),
     )
+    if mode == "masks":  # a group chosen here can still see masked values: said as Governance says it
+        now = d.values["governance"]["clear_groups"] or ui._groups(d.cfg.privacy.data_viewer_group or "")
+        meta(e(m.who_really_sees(now)) + " Everyone else sees masked values.")
     meta("Which group should own which tables:")
     rules = st.data_editor(
         pd.DataFrame([r.model_dump() for r in g.owner_groups] or [{"tables": "", "group": ""}]),
@@ -1536,16 +1546,16 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "Keep a Genie space written from approved work",
             gn.enabled,
             "sch_genie",
-            "Approved descriptions, meanings, relationships, rules and certified KPIs become a Genie space "
+            "Approved descriptions, meanings, relationships, rules and official KPIs become a Genie space "
             "people can ask in plain words. Gaia rewrites it when approved work changes. No model call of "
             "Gaia's own.",
         )
         score = switch(
-            "Score it with the certified KPIs",
+            "Score it with the official KPIs",
             gn.check,
             "sch_genie_check",
-            "At most once a day, Gaia asks Genie each certified KPI and counts how many it answers the way "
-            "the certified formula does.",
+            "At most once a day, Gaia asks Genie each official KPI and counts how many it answers the way "
+            "the official formula does.",
             disabled=not keep,
         )
         d.put("genie", enabled=keep, **({"check": score} if keep else {}))
@@ -1633,7 +1643,7 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             }
         )
         meta(
-            f"Last applied {e(ui._near(last[0].get('event_at')))}."
+            f"A schedule was last changed in Databricks {e(ui._near(last[0].get('event_at')))}."
             + (f" Couldn't change: {e(', '.join(failed))}." if failed else "")
         )
 
@@ -1822,11 +1832,22 @@ def _roles(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             for cell, head in zip(st.columns(grid), ("Name", "Can do", ""), strict=True):
                 cell.markdown(head)
         cap = int(ss.get("people_cap", SHOW))
+        try:
+            listed = {x.lower() for x in ui._option_list("principals")}
+        except Exception:
+            listed = set()
+        # only the names the list doesn't have are looked up one by one
+        nobody = m.not_in_databricks(x["name"] for x in rows[:cap] if x["name"].lower() not in listed)
         for i, x in enumerate(rows[:cap]):
             with st.container(key=f"schrow_person_{i}"):
                 c = st.columns(grid, vertical_alignment="center")
                 c[0].markdown(
-                    f'<div class="swname">{e(x["name"])}</div><div class="gaia-meta">{e(_who(m, x))}</div>',
+                    f'<div class="swname">{e(x["name"])}</div><div class="gaia-meta">{e(_who(m, x))}</div>'
+                    + (
+                        '<div class="gaia-meta">Databricks doesn\'t know this name, so nobody can sign in with it</div>'
+                        if x["name"] in nobody
+                        else ""
+                    ),
                     unsafe_allow_html=True,
                 )
                 c[1].markdown(_held(x), unsafe_allow_html=True)
@@ -1886,6 +1907,12 @@ def _held(x: dict[str, Any]) -> str:
         if name not in by.setdefault(v["from"], []):
             by[v["from"]].append(name)
     out = _chips(own) if own else ""
+    # one line for all areas, not one each
+    owns = [x for x in by if x.endswith(AREAS)]
+    if len(owns) > 1:
+        first = by[owns[0]]
+        by = {x: n for x, n in by.items() if x not in owns}
+        by[f"Business owners: {', '.join(x.removesuffix(AREAS) for x in owns)}"] = first
     for source, names in by.items():
         out += f'<div class="gaia-meta">{e(", ".join(names))} through {e(source)}</div>'
     return out
@@ -1911,12 +1938,13 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
             "",
             f"{k}_who",
             blank="Nobody chosen yet. Type a name to find them",
-            aside="They aren't in this list: type the name yourself",
+            aside="They aren't in the list below: let me type the name",
         )
         have = next((x for x in m.users()["people"] if x["name"].lower() == name.lower()), None)
         if name and have and have["roles"]:
             st.info(f"{name} already has roles. Close this and use Change beside their name.")
             return
+    _elsewhere(m, name)
     st.markdown("**On every table**")
     want: list[tuple[str, str]] = []
     now = {r["role"] for r in held if everywhere(r["scope"])}
@@ -1952,20 +1980,6 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         want.append((extra, tables.strip()))
         if not m.matches_a_table(tables.strip()):
             st.warning(f"Gaia looks after no table that matches {tables.strip()} yet.")
-    via: dict[str, list[str]] = {}
-    for v in next((x["via"] for x in m.users()["people"] if x["name"].lower() == name.lower()), []):
-        roles_there = via.setdefault(str(v["from"]), [])
-        if (label := ROLES[Role(v["role"])][0].lower()) not in roles_there:
-            roles_there.append(label)
-    if via:  # said once, however many roles come from elsewhere
-        where = "; ".join(f"{' and '.join(names)} through {source}" for source, names in via.items())
-        areas = [x.endswith("Business owners") for x in via]
-        fix = ([] if all(areas) else ["change the group's roles, or who is in the group"]) + (
-            ["edit the area under **Business owners**"] if any(areas) else []
-        )
-        st.info(
-            f"Also {where}. Taking roles away here doesn't change that. To change it, {', and '.join(fix)}."
-        )
     before = {(r["role"], r["scope"]) for r in held}
     changed = set(want) != before and not (extra and not tables.strip())
     if name and held and not want:
@@ -2006,7 +2020,7 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         _saved(f"Saved the roles of {name}.", "per_", "people_")
     if stuck and (Role.ADMIN.value, "*") in want:
         meta(f"{e(name)} can't lose every role. {e(stuck)}")
-    elif is_admin and m.is_me(name):
+    elif is_admin and not stuck and m.is_me(name):
         meta("Taking every role takes the admin role too, and another admin has to give it back.")
     if (
         name
@@ -2016,6 +2030,28 @@ def _person_form(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         and ui._try(m.set_roles, name, [], why)
     ):
         _saved(f"{name} has no roles of their own any more.", "per_", "people_")
+
+
+def _elsewhere(m: AppModel, name: str) -> None:
+    """The roles someone has through a group or an area. Said above the ticks, which are only their own roles."""
+    via: dict[str, list[str]] = {}
+    for v in next((x["via"] for x in m.users()["people"] if x["name"].lower() == name.lower()), []):
+        roles_there = via.setdefault(str(v["from"]), [])
+        if (label := ROLES[Role(v["role"])][0].lower()) not in roles_there:
+            roles_there.append(label)
+    if via:  # said once, however many roles come from elsewhere
+        where = "; ".join(f"{' and '.join(names)} through {source}" for source, names in via.items())
+        areas = [x.endswith(AREAS) for x in via]
+        fix = ([] if all(areas) else ["change the group's roles, or who is in the group"]) + (
+            ["edit the area under **Business owners**"] if any(areas) else []
+        )
+        st.info(
+            f"The ticks below are the roles given to them by name. They also have: {where}. Taking roles away here "
+            f"doesn't change that. To change it, {', and '.join(fix)}."
+        )
+
+
+AREAS = " in Business owners"  # how the model says that a role comes from an area
 
 
 def _owners(m: AppModel, s: dict[str, Any], d: Draft) -> None:
@@ -2105,7 +2141,8 @@ STARTS = 6  # schemas without an owner that get their own button
 def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
     new = i >= len(areas)
     ss = st.session_state
-    a = (ss.get("own_start") or {}) if new else areas[i]
+    # someone has to answer the questions: the admin who sets it up, unless they choose others
+    a = (ss.get("own_start") or {"stewards": [m.actor.name]}) if new else areas[i]
     k = f"own_{'new' + str(a.get('name', '')) if new else i}"
     more = ss.get("own_more")
     if not new and more and more[0] == i:
@@ -2122,10 +2159,9 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
             help="Patterns, separated by commas.",
         )
         guess = m.catalog_owner(ui._groups(tables)) if new else ""
-        for key, x in ((f"{k}_owner", guess), (f"{k}_mail", guess if "@" in guess else "")):
-            was = ss.get(f"{key}_was", "")
-            if new and (ss.get(key, was) or "") == was:  # what someone typed, or emptied, stays
-                ss[key] = ss[f"{key}_was"] = x
+        if new:
+            fill(f"{k}_owner", guess)
+            fill(f"{k}_mail", guess if "@" in guess else "")
         owner = left.text_input(
             "Owner",
             a.get("owner", ""),
@@ -2152,6 +2188,10 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
             placeholder="People or groups in Databricks",
             help="They answer in Gaia for the owner.",
         )
+        if new and list(helpers) == [m.actor.name]:
+            meta(
+                "Gaia put you here, so the questions reach someone. Choose other people if they know this data better."
+            )
         place = i
         if len(areas) + new > 1:
             place = (
@@ -2197,7 +2237,7 @@ def _area_form(m: AppModel, areas: list[dict[str, Any]], i: int) -> None:
         st.rerun()
     if not (save or gone):
         return
-    if save and not any((name.strip(), tables.strip(), owner.strip(), mail.strip(), helpers)):
+    if save and not any((name.strip(), tables.strip(), owner.strip(), mail.strip())):
         st.error("An area needs a name, its tables, an owner and at least one helper.")
         return
     rest = [x for j, x in enumerate(areas) if j != i]
@@ -2303,13 +2343,24 @@ def _schedules_differ(m: AppModel, drift: list[dict[str, Any]]) -> None:
 def _watch_update(m: AppModel, busy: list[str]) -> None:
     """Looks again by itself until the setup jobs that run now have ended, and then draws the page again."""
 
+    redraw.listen()
+
     @st.fragment(run_every=10)
     def look() -> None:
-        now = [x for x in busy if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
-        if now != busy:
+        now = [x for x in busy if _setup_going(m, x)]
+        if now != busy and redraw.when_free("setup", "There is news on this page."):
             st.rerun(scope="app")
 
     look()
+
+
+def _setup_going(m: AppModel, module: str) -> bool:
+    """Whether its setup job runs. Where the platform doesn't say, one asked for less than half an hour ago does."""
+    last = m.last_setup_run(module) or {}
+    if last.get("state") != "started":
+        return last.get("state") in ("queued", "running")
+    at = canonical_time(last.get("at"))
+    return bool(at) and str(at) > str(canonical_time(dt.datetime.now(dt.UTC) - dt.timedelta(minutes=30)))
 
 
 def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
@@ -2323,7 +2374,7 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     todo = [r["module"] for r in rows if r["needs_update"]]
     name = {"core": "Core", **{k: v[0] for k, v in MODULES.items()}}
     versions = {str(r["installed_version"] or "") for r in rows}
-    busy = [x for x in todo if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
+    busy = [x for x in todo if _setup_going(m, x)]
     if todo and not busy and not core["needs_update"] and st.session_state.pop("update_rest", False):
         for mod in todo:  # the same press asked for these too: Core had to come first
             ui._guard(m.apply_update, mod, _said=lambda _: "")
@@ -2475,7 +2526,7 @@ SECTION = {
     "semantics": "KPIs",
     "pipelines": "Pipelines",
     "governance": "Governance",
-    "databricks": "Daily summary",
+    "databricks": "Alerts",
     "notifications": "Job failure emails",
     "ownership": "Business owners",
     "schedules": "Schedules",
@@ -2510,7 +2561,7 @@ FIELDS = {
     ("quality", "corrected_schema"): "Put corrected tables in",
     ("notifications", "failure_emails"): "Email when a job fails",
     ("genie", "enabled"): "Keep a Genie space written from approved work",
-    ("genie", "check"): "Score the Genie space with the certified KPIs",
+    ("genie", "check"): "Score the Genie space with the official KPIs",
     ("genie", "share_with"): "Groups that can ask the Genie space",
     ("genie", "per_schema"): "Genie spaces with more than one schema",
     ("genie", "title"): "Genie space name",

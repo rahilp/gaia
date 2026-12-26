@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Status
 from gaia.domain.nested import table_and_column
+from gaia.domain.pipelines import PipelineSpec
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.mapping.project import Project, load_project
 from gaia.services.mapping.reads import row_refs
-from gaia.services.pipelines.draft import load_spec
+from gaia.services.pipelines.draft import load_spec, running_spec
 from gaia.services.pipelines.harvest import HarvestStats, _incident
 from gaia.services.pipelines.release import deployed
 from gaia.services.platform_writes import platform_write
@@ -34,13 +36,21 @@ class PrecheckStats:
         return not self.blocked
 
 
-def used_columns(g: Gaia, project_ids: list[str]) -> dict[str, dict[str, str]]:
-    """asset -> {column (lower): project name} for approved mappings and joins."""
+def used_columns(g: Gaia, project_ids: list[str], *, ever: bool = False) -> dict[str, dict[str, str]]:
+    """asset -> {column (lower): project name} for approved mappings and joins. ``ever``: with older versions."""
+
+    def counts(r: dict[str, Any]) -> bool:
+        if r["project_id"] not in project_ids:
+            return False
+        old = ever and r.get("reviewed_at") and r["status"] != Status.REJECTED.value
+        return bool(old) or (bool(r["is_current"]) and r["status"] in APPROVED)
+
+    only = {} if ever else {"is_current": True}
     names = {str(r["project_id"]): str(r["name"]) for r in g.store.select("gaia_map_projects")}
     out: dict[str, dict[str, str]] = {}
     projects: dict[str, Project | None] = {}
-    for m in g.store.select("gaia_mappings", {"is_current": True}):
-        if m["project_id"] not in project_ids or m["status"] not in APPROVED:
+    for m in g.store.select("gaia_mappings", only):
+        if not counts(m):
             continue
         pid = str(m["project_id"])
         if pid not in projects:
@@ -50,13 +60,30 @@ def used_columns(g: Gaia, project_ids: list[str]) -> dict[str, dict[str, str]]:
             if asset and col:
                 out.setdefault(asset, {})[col.lower()] = names.get(str(m["project_id"]), "")
     known = _profiled(g)
-    for j in g.store.select("gaia_map_joins", {"is_current": True}):
-        if j["project_id"] not in project_ids or j["status"] not in APPROVED:
+    for j in g.store.select("gaia_map_joins", only):
+        if not counts(j):
             continue
         tokens = {t.lower() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", str(j.get("condition_sql") or ""))}
         for asset in (j["left_asset"], j["right_asset"]):
             for col in tokens & known.get(str(asset), set()):
                 out.setdefault(str(asset), {})[col] = names.get(str(j["project_id"]), "")
+    return out
+
+
+def running_columns(g: Gaia, spec: PipelineSpec) -> dict[str, dict[str, str]]:
+    """The same for a version of the pipeline that runs: the columns its own code names, among all that a mapping or
+    join of its projects was ever approved to read. A newer mapping that isn't released yet changes nothing there."""
+    code = " ".join(
+        str(x)
+        for d in spec.datasets
+        for x in (d.sql, *(f.sql for f in d.flows), *d.keys, d.sequence_by, d.delete_when)
+        if x
+    )
+    named = {t.lower() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code)}
+    out: dict[str, dict[str, str]] = {}
+    for asset, cols in used_columns(g, spec.project_ids, ever=True).items():
+        if mine := {c: p for c, p in cols.items() if c in named}:
+            out[asset] = mine
     return out
 
 
@@ -70,8 +97,14 @@ def _profiled(g: Gaia) -> dict[str, set[str]]:
 def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> PrecheckStats:
     stats = PrecheckStats()
     spec = load_spec(g, pid)
+    # what runs in each environment, not a newer version that waits: a table it adds or leaves out changes nothing yet
+    reads = {env: running_columns(g, running_spec(g, pid, env)) for env in deployed(g, pid)}
+    used: dict[str, dict[str, str]] = {} if reads else used_columns(g, spec.project_ids)
+    for one in reads.values():
+        for asset, names in one.items():
+            used.setdefault(asset, {}).update(names)
     known = _profiled(g)
-    for asset, cols in sorted(used_columns(g, spec.project_ids).items()):
+    for asset, cols in sorted(used.items()):
         try:
             now = {c.name.lower() for c in g.collector.describe(AssetRef.parse(asset)).columns}
         except Exception:
@@ -96,6 +129,8 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
         return stats
     ops = g.pipeline_ops
     for env, ref in deployed(g, pid).items():
+        if not any(c in reads[env].get(a, {}) for a, cols in stats.blocked.items() for c in cols):
+            continue
         if ops is not None:  # always paused and logged, even when the incident is already open (D-131)
             with platform_write(
                 g.store,
@@ -109,14 +144,7 @@ def precheck(g: Gaia, pid: str, *, actor: str = "gaia:pipe-precheck") -> Prechec
                 ops.set_paused(ref, True)
                 w.note(env=env, paused=True)
             stats.paused.append(env)
-    projects = sorted(
-        {
-            p
-            for a, cols in stats.blocked.items()
-            for c in cols
-            if (p := used_columns(g, spec.project_ids)[a][c])
-        }
-    )
+    projects = sorted({p for a, cols in stats.blocked.items() for c in cols if (p := used[a][c])})
     for name in projects:
         with platform_write(
             g.store,

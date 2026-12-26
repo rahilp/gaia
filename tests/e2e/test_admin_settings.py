@@ -901,3 +901,64 @@ def test_the_user_menu_leads_an_admin_to_users_and_roles(app_env) -> None:
     at.button(key="who_roles").click().run()
     assert not at.exception, at.exception
     assert at.session_state["set_page"] == "roles"
+
+
+def _places(monkeypatch, g, there: set[str], closed: set[str] = frozenset()) -> None:
+    """A workspace with these schemas, some of which this app may not open."""
+    from types import SimpleNamespace as N
+
+    from databricks.sdk.errors import NotFound, PermissionDenied
+
+    def get(x: str) -> N:
+        if x in closed:
+            raise PermissionDenied("no")
+        if x not in there:
+            raise NotFound("no such schema")
+        return N(name=x)
+
+    api = N(get=get)
+    monkeypatch.setitem(g.extras, "workspace", N(schemas=api, catalogs=api))
+    monkeypatch.setattr(AppModel, "options", lambda self, kind, arg="": sorted(there))
+
+
+def test_a_schema_that_does_not_exist_gets_no_grants(g, admin, monkeypatch) -> None:
+    _places(monkeypatch, g, {"newcat.sales"}, {"newcat.payroll"})
+    before = list(g.cfg.scope.include)
+    p = admin.scope_preview([*before, "newcat.salse.*", "newcat.payroll.*"], [])
+    assert p["not_there"] == {"newcat.salse": "newcat.sales"}
+    assert p["needs_grants"] == ["newcat.payroll"] and p["new_patterns"] == ["newcat.payroll.*"]
+    admin.save_scope([*before, "newcat.salse.*"], [])
+    assert "newcat.salse" not in admin.settings()["waiting_grants"]
+    g.extras.pop("places")
+    _places(monkeypatch, g, set(), {"newcat.salse"})  # made since, and closed to Gaia
+    assert "newcat.salse" in admin.settings()["waiting_grants"]
+
+
+def test_the_page_offers_the_schema_that_was_meant(app_env, monkeypatch) -> None:
+    gone = {"gaia_demo.cmr": "gaia_demo.crm"}
+    monkeypatch.setattr(AppModel, "not_there", lambda self, xs: {x: gone[x] for x in xs if x in gone})
+    at = _settings_app(app_env, "tables")
+    at.text_input(key="scope_pat").input("gaia_demo.cmr.orders").run()
+    at.button(key="scope_pat_add").click().run()
+    assert not at.exception, at.exception
+    assert any("There is no schema called" in w.value and "Did you mean" in w.value for w in at.warning)
+    assert not any("can't read" in i.value for i in at.info)
+    at.button(key="scope_use_gaia_demo.cmr").click().run()
+    assert not at.exception and "gaia_demo.crm.orders" in at.text_area(key="scope_adv").value
+    assert not any("There is no schema" in w.value for w in at.warning)
+
+
+def test_a_new_area_starts_with_someone_who_answers(app_env) -> None:
+    at = _settings_app(app_env, "owners")
+    at.button(key="own_add").click().run()
+    assert not at.exception, at.exception
+    helpers = next(x for x in at.multiselect if x.label == "Helpers")
+    assert helpers.value == [app_env.admin_principal()] and "Gaia put you here" in _see(at)
+
+
+def test_areas_someone_owns_are_said_in_one_line() -> None:
+    from gaia.ui.settings_page import _held
+
+    via = [{"role": "owner", "from": f"{x} in Business owners"} for x in ("Fleet", "Sales")]
+    said = _held({"roles": [], "via": [*via, {"role": "admin", "from": "admins"}]})
+    assert said.count("through") == 2 and "Business owners: Fleet, Sales" in said

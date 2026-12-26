@@ -223,7 +223,7 @@ def test_a_waiting_rule_is_edited_and_approved(g: Any) -> None:
 
 def test_an_edit_that_cannot_work_saves_nothing(g: Any) -> None:
     m, rid = AppModel(g, ADMIN), _rule(g)
-    with pytest.raises(ValueError, match="not declared"):
+    with pytest.raises(ValueError, match=r"which column \{code\}"):
         m.approve("business_rule", rid, edits={"expression_sql": "{code} = 'A'"})
     row = m.review.get("business_rule", rid)
     assert row["version"] == 1 and not row["statement_approved_by"]
@@ -253,11 +253,11 @@ def _button(at: AppTest, label: str) -> Any:
 def test_the_page_stays_on_the_rule_after_each_approval(g: Any, monkeypatch: Any) -> None:
     rid, other = _rule(g), _rule(g, "Other rule")
     at = _page(g, monkeypatch, "Review item", item=("business_rule", rid))
-    _button(at, "Approve the statement").click().run()
+    _button(at, "Approve the words").click().run()
     assert not at.exception, at.exception
     assert at.session_state["item"] == ("business_rule", rid)
-    assert "check the SQL" in at.success[0].value
-    _button(at, "Approve the SQL").click().run()
+    assert "check the formula" in at.success[0].value
+    _button(at, "Approve the formula").click().run()
     assert at.session_state["item"] == ("business_rule", rid)
     assert at.success[0].value.startswith("Approved.")
     assert items.get_current(g.store, "business_rule", other)["status"] == "needs_owner"
@@ -409,3 +409,18 @@ def test_a_number_out_of_range_is_said_and_not_saved(g: Any, monkeypatch: Any) -
     assert not at.exception, at.exception
     assert any("between 0 and 20, not 21" in x.value for x in at.markdown)
     assert AppModel(g, ADMIN).settings_history("profile") == []
+
+
+def test_a_rule_shows_its_sentence_and_folds_the_sql_away(g: Any, monkeypatch: Any) -> None:
+    rid = _rule(g)
+    at = _page(g, monkeypatch, "Business rules")
+    row = next(x.value for x in at.markdown if "rowrule" in x.value)
+    assert "Words to approve" in row and "Statement" not in row
+    assert (
+        row.index("<p>")
+        < row.index('<details class="fold"><summary>Formula</summary>')
+        < row.index(f"{STATUS.rpartition('.')[2]} IN")  # the column, not the name of the input (D-268)
+    )
+    at.button(key=f"br_open_row_{rid}").click().run()
+    fold = next(x for x in at.expander if x.label == "The formula, in SQL")
+    assert not fold.proto.expanded and fold.code

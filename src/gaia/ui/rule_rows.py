@@ -8,6 +8,7 @@ see says that it is hidden, and the line below says why. Rows that look the same
 from __future__ import annotations
 
 import html
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -20,6 +21,15 @@ HOW_MANY = "Rows with this value"
 SHAPED = ("pattern", "max_length")  # the shape of a hidden value says what is wrong with it
 
 
+def head(col: str, names: Mapping[str, str] | None) -> str:
+    """A column's heading: what people call it, with the name it has in the table behind it."""
+    raw = col.removesuffix(" becomes")
+    name = (names or {}).get(raw.lower()) or ""
+    if not name or re.sub(r"[\W_]", "", name).lower() == re.sub(r"[\W_]", "", raw).lower():
+        return col
+    return f"{name} ({raw}){col[len(raw) :]}"
+
+
 def _cell(k: str, v: Any, hidden: Mapping[str, str], shape_of: str) -> str:
     if v is None or v == "":
         return "(blank)"
@@ -30,13 +40,13 @@ def _cell(k: str, v: Any, hidden: Mapping[str, str], shape_of: str) -> str:
 
 def lines(got: Mapping[str, Any], rule: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The rows as they are shown. ``got``: samples, and which of their columns are hidden."""
-    hidden = got.get("hidden") or {}
+    hidden, names = got.get("hidden") or {}, got.get("names")
     shape_of = str(rule.get("column_name") or "").lower() if rule.get("rule_type") in SHAPED else ""
     counted = rule.get("rule_type") in ("unique", "unique_combination")
     seen: dict[tuple[tuple[str, str], ...], int] = {}
     for r in got.get("samples") or []:
         shown = tuple(
-            (HOW_MANY if counted and k == "n" else str(k), _cell(str(k), v, hidden, shape_of))
+            (HOW_MANY if counted and k == "n" else head(str(k), names), _cell(str(k), v, hidden, shape_of))
             for k, v in r.items()
         )
         seen[shown] = seen.get(shown, 0) + 1
@@ -48,8 +58,9 @@ def _names(cols: list[str]) -> str:
     return cols[0] if len(cols) == 1 else f"{', '.join(cols[:-1])} and {cols[-1]}"
 
 
-def why_hidden(hidden: Mapping[str, str]) -> str:
+def why_hidden(hidden: Mapping[str, str], names: Mapping[str, str] | None = None) -> str:
     out = []
+    hidden = {head(c, names): why for c, why in hidden.items()}
     if personal := [c for c, why in hidden.items() if why == "personal"]:
         verb = "is hidden because it looks" if len(personal) == 1 else "are hidden because they look"
         out.append(f"{_names(personal)} {verb} like personal data.")
@@ -76,7 +87,7 @@ def caption(got: Mapping[str, Any], rule: Mapping[str, Any]) -> str:
         for x in (
             said,
             "Some look the same here and differ only in what is hidden." if alike and hidden else "",
-            why_hidden(hidden),
+            why_hidden(hidden, got.get("names")),
         )
         if x
     )
@@ -94,13 +105,15 @@ def draw(got: Mapping[str, Any], rule: Mapping[str, Any], *, says: bool = True) 
         st.markdown(f'<div class="gaia-meta">{e(caption(got, rule))}</div>', unsafe_allow_html=True)
 
 
-def changed_rows(rows: list[dict[str, Any]], hidden: Mapping[str, str], total: int) -> None:
+def changed_rows(
+    rows: list[dict[str, Any]], hidden: Mapping[str, str], total: int, names: Mapping[str, str] | None = None
+) -> None:
     """Some of the rows a correction changes, so that whoever approves it knows which they are."""
     if not rows:
         return
     n = len(rows)
-    head = f"{n:,} of the {total:,} rows it changes" if total > n else "The rows it changes"
-    st.markdown(f"**{head}:**")
-    ui._own_rows([{str(k): _cell(str(k), v, hidden, "") for k, v in r.items()} for r in rows])
+    says = f"{n:,} of the {total:,} rows it changes" if total > n else "The rows it changes"
+    st.markdown(f"**{says}:**")
+    ui._own_rows([{head(str(k), names): _cell(str(k), v, hidden, "") for k, v in r.items()} for r in rows])
     if hidden:
-        st.markdown(f'<div class="gaia-meta">{e(why_hidden(hidden))}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="gaia-meta">{e(why_hidden(hidden, names))}</div>', unsafe_allow_html=True)

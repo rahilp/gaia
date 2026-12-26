@@ -107,6 +107,31 @@ def _folded(text: str) -> set[str]:
 NOT_SAID = {_ for w in STOP | WHEN for _ in _folded(w)} | {"id", "name", "number", "code", "type"}
 
 
+_ASKING = {
+    "find",
+    "many",
+    "much",
+    "often",
+    "long",
+    "most",
+    "least",
+    "number",
+    "total",
+    "make",
+    "tell",
+    "show",
+}
+_LATE = {"late", "lateness", "delay", "delayed", "overdue", "tardy", "punctual", "behind"}
+
+
+def content_words(text: str) -> set[str]:
+    """The words of a question or a KPI that say what it is about. Late, delayed and on time are about one thing."""
+    out = {w for w in _folded(text) - NOT_SAID - _ASKING if len(w) > 2}
+    if out & _LATE or re.search(r"\bon[\s_-]?time\b", text, re.I):
+        out = (out - _LATE - {"time"}) | {"late"}
+    return out
+
+
 def _best_tables(cat: Catalog, text: str) -> list[tuple[ObjRef, list[str]]]:
     """The tables whose own names or column names have the goal's words, and which words. A word few
     tables have says more than one many have. A second table only adds words the first lacks, from the same

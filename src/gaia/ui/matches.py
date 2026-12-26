@@ -24,6 +24,7 @@ from gaia.domain.matching import (
     one_of,
 )
 from gaia.domain.scrub import scrub_error
+from gaia.services.matching.check import EXAMPLES
 from gaia.services.matching.draft import FAILED, LATER, to_combine
 from gaia.services.matching.show import own_number
 from gaia.ui import handoff, job_status, need
@@ -125,6 +126,8 @@ def _state(s: dict[str, Any]) -> tuple[str, str]:
 
 
 def _said(s: dict[str, Any]) -> str:
+    if s["off"]:
+        return "These rules aren't used"
     g = s["checks"].get("groups") or {}
     if not g:
         return "Gaia is still counting."
@@ -144,15 +147,15 @@ def _sets(m: AppModel, sets: list[dict[str, Any]], *, elsewhere: bool = False) -
             )
         for s in sets:
             row, sid = s["row"], str(s["row"]["set_id"])
-            total = int(s["checks"].get("unclear") or 0)
-            ask = f"<br>{s['open']:,} for a person to decide" if s["open"] else ""
-            if ask and total > s["open"] + s["decided"]:
-                ask = f"<br>{total:,} for a person to decide, the likeliest {s['open']:,} first"
+            kept = row["status"] in WAITING and s["in_use"] is not None
+            ask = f"<br>{s['open']:,} to answer" if s["open"] else ""
+            if ask and s["unclear"] > s["open"]:
+                ask += f", the likeliest of {s['unclear']:,} unclear pairs"
             with st.container(key=f"pick_match_{sid}"):
                 st.markdown(
                     f'<div class="rowk"><b>{e(_title(row["name"]))}</b>'
                     f"<span>{e(', '.join(dict.fromkeys(x.system or ui._short(x.asset) for x in s['plan'].sources)))}</span>"
-                    f"<span>{_said(s)}{ask}</span><span>{chip(*_state(s))}</span></div>",
+                    f"<span>{_said(s)}{ask}</span><span>{chip(*_state(s))}{'<br>The approved rules stay in use' if kept else ''}</span></div>",
                     unsafe_allow_html=True,
                 )
                 if st.button(f"Open {row['name']}", key=f"match_{sid}"):
@@ -293,6 +296,7 @@ def _steps(s: dict[str, Any]) -> list[Step]:
         rules = "Waiting for you" if may else "Waiting for an owner or engineer"
     # found when the rules were counted, and not in the list: the rules of a change that was rejected replaced them
     again = not s["open"] and int(s["checks"].get("unclear") or 0) > s["decided"]
+    again = again and not s.get("off")
     pairs = f"{s['open']:,} to answer" if s["open"] else "Nothing to answer" if counted else "None yet"
     pairs = "Gaia reads them again" if again else pairs
     written = (s["in_use"] or {}).get("written_at")  # changed rules that wait don't take the table away
@@ -605,7 +609,7 @@ def _rule_lines(s: dict[str, Any], asked: Sequence[str] = ()) -> None:
             apart, off = int(c.get("set_aside") or 0), int(c.get("compared") or 0) - int(c.get("agree") or 0)
             if apart:
                 found += (
-                    f" {_count(apart, 'pair')} {'agrees' if apart == 1 else 'agree'} on this and on nothing else Gaia compares{_others(s, r)}, so Gaia "
+                    f" Also, {_count(apart, 'pair')} {'agrees' if apart == 1 else 'agree'} on this, but not on what says who they are{_others(s, r)}. Gaia "
                     f"keeps {'it' if apart == 1 else 'them'} apart until a person answers in step 2."
                 )
             if i in doubtful:
@@ -1092,7 +1096,7 @@ def _editor(m: AppModel, row: dict[str, Any], plan: MatchPlan, sid: str) -> None
 # --- step 2: the pairs -------------------------------------------------------------------------------------
 def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     sid = str(s["row"]["set_id"])
-    every = m.match_pairs(sid, "open") if s["plan"].rules else []
+    every = m.match_pairs(sid, "open") if s["plan"].rules and not s.get("off") else []
     answers = not ro and s["may"]
     rows = _guessed(s, every, f"mat_{sid}")
     tried = answers and _save_the_click(m, rows, int(st.session_state.get(f"mat_{sid}", 0)))
@@ -1108,10 +1112,11 @@ def _step_pairs(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             p = rows[at]
             pid = str(p["pair_id"])
             title(f"Are these two records the same {_one(s)}?")
-            total = int(s["checks"].get("unclear") or 0) - len(
-                _answered(m, sid, s["checks"].get("checked_at"))
+            most = (
+                f" Gaia shows the {len(every):,} likeliest of {s['unclear']:,} unclear pairs."
+                if s["unclear"] > len(every)
+                else ""
             )
-            most = f" Gaia shows the {len(every):,} likeliest of {total:,}." if total > len(every) else ""
             meta(f"Pair {at + 1:,} of {len(rows):,}.{most}")
             if answers and s["in_use"] is None:
                 meta(
@@ -1309,7 +1314,9 @@ def _all_at_once(m: AppModel, s: dict[str, Any], p: dict[str, Any], rows: list[d
 
 def _no_pairs(s: dict[str, Any], sid: str) -> None:
     title("No unclear pairs")
-    if not s["checks"].get("groups"):
+    if s.get("off"):
+        text("These rules aren't used, so nobody has to answer anything. Reopen them in step 1 to go on.")
+    elif not s["checks"].get("groups"):
         text("Gaia finds them when it checks the rules on your data.")
     else:
         text("Gaia has nothing to ask about these records. If new data brings a pair it isn't sure about, it shows here and on Home.")  # fmt: skip
@@ -1353,7 +1360,12 @@ def _other_pairs(m: AppModel, s: dict[str, Any], sid: str, answers: bool) -> Non
         pid = str(p["pair_id"])
         first = "The least convincing ones" if which == "joined" else "The newest answers"
         with said:
-            meta(f"Pair {at + 1:,} of {len(rows):,}. {first} come first.")
+            some = (
+                f" Gaia keeps only the {len(rows):,} least convincing of all the pairs the rules match."
+                if which == "joined" and len(rows) >= EXAMPLES
+                else ""
+            )
+            meta(f"Pair {at + 1:,} of {len(rows):,}. {first} come first.{some}")
     with place:
         _pair(m, s, p, ask=False)
         if which == "decided":
@@ -1361,7 +1373,7 @@ def _other_pairs(m: AppModel, s: dict[str, Any], sid: str, answers: bool) -> Non
             text(f"{e(str(p['decided_by']))} said they are {word}.")
         bar = button_row(f"mpair_{sid}_{which}")
         if answers and which == "decided" and bar.button("Take the answer back", key=f"mundo_{pid}"):
-            _answer(m, pid, "open")
+            _answer(m, pid, "open", again=p["kind"] != "ask")
         if (
             answers
             and which == "joined"
@@ -1380,9 +1392,11 @@ SAVED = {
 }
 
 
-def _answer(m: AppModel, pid: str, answer: str) -> None:
+def _answer(m: AppModel, pid: str, answer: str, again: bool = False) -> None:
+    """``again``: the rules matched this pair by themselves before a person took it apart."""
     if ui._try(m.decide_match, pid, answer):
-        st.toast(SAVED[answer], icon=":material/check:")
+        back = "The answer is taken back. The rules match these two again."
+        st.toast(back if again and answer == "open" else SAVED[answer], icon=":material/check:")
         _refresh()
 
 
@@ -1615,8 +1629,8 @@ def _step_use(m: AppModel, s: dict[str, Any], ro: bool) -> None:
             meta(f"Updated {e(ui._near(written))}.{by}")
         if n := s["undelivered"]:
             meta(
-                f"{n:,} answer{' is' if n == 1 else 's are'} not in the table yet. "
-                f"{'It goes' if n == 1 else 'They go'} in with the next update.{_will_change(_answered(m, sid, written))}"
+                f"{n:,} answer{' was' if n == 1 else 's were'} given or taken back since the table was written. "
+                f"The next update takes {'it' if n == 1 else 'them'} in.{_will_change(_answered(m, sid, written))}"
             )
         if m.can_run_jobs() and not ro:
             again: Any = (

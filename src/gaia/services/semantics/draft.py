@@ -15,6 +15,7 @@ from gaia.llm.templates import render
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache, build_packet, prompt_context
 from gaia.services.masking import Sensitivity
+from gaia.services.semantics import units
 from gaia.services.semantics.sql import check_measure, measure_columns
 
 log = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ def kpi_from_words(
     }
     for c in ctx["columns"]:
         m = meanings.get(str(c["name"]).lower()) or {}
-        c.update({k: m.get(k) for k in ("business_name", "description", "semantic_type") if m.get(k)})
+        c.update({k: m.get(k) for k in ("business_name", "description", "semantic_type", "unit") if m.get(k)})
     known = {c.lower(): c for c in measure_columns(g, asset_id)}
     tried: list[dict[str, str]] = []
     for _ in range(MAX_TRIES):
@@ -62,6 +63,7 @@ def kpi_from_words(
         return {
             "expression_sql": sql,
             "definition": resp.definition.strip() or words,
+            "unit": units.clean(resp.unit) or units.guess_for(g, asset_id, sql),
             "dimensions": [known[d.lower()] for d in resp.dimensions if d.lower() in known][:3],
             "ai_call_id": getattr(call, "call_id", None),
             "value": value_today(g, asset_id, sql) if show_value else None,

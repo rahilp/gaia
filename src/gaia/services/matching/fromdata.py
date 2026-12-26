@@ -99,6 +99,10 @@ class Tables:
         have = {p.lower(): p for p, _ in leaves(self.schemas.columns(aid) or {})}
         return [have[k.lower()] for k in keys] if all(k.lower() in have for k in keys) else []
 
+    def known_keys(self, aid: str) -> list[list[str]]:
+        """The keys the catalog declares or Gaia counted."""
+        return [k for k in (self.primary_key(aid), self._gaias_key(aid)) if k]
+
     def _gaias_key(self, aid: str) -> list[str]:
         """The primary key Gaia found and counted, which the catalog may not have yet. It can be the number a table
         shares with others, so it says which rows are apart, not which column is the table's own."""
@@ -176,13 +180,37 @@ class Tables:
 
 def is_list(t: Tables, entry: dict[str, Any]) -> bool:
     """Whether a table has one row for each of a thing: counted for the column that names the thing, and the
-    model's word when that can't be told."""
+    model's word when that can't be told. A table of something else that happens to name each thing once is none
+    (``mark_named``)."""
+    if entry.get("named"):
+        return False
     ratios = [r for c in entry.get("by") or [] if (r := t.ratio(entry["table"], c)) is not None]
     if ratios and max(ratios) >= UNIQUE:
         return True
     if len(entry.get("by") or []) == 1 and ratios and ratios[0] < 0.5:
         return False
     return bool(entry.get("list"))
+
+
+def mark_named(t: Tables, found: list[dict[str, Any]]) -> None:
+    """Mark a table that only names the things another table lists. A trip has at most one incident, so each trip is
+    in the list of incidents once, and an incident still isn't a trip: its own key says that it is an incident."""
+    for thing in found:
+        for x in thing["tables"]:
+            by = [str(c) for c in x.get("by") or []]
+            others = [y for y in thing["tables"] if y is not x and not y.get("named") and is_list(t, y)]
+            if len(by) != 1 or not others or not is_list(t, x):
+                continue
+            own = [
+                [c.lower() for c in y.get("by") or []]
+                for other in found
+                if other is not thing
+                for y in other["tables"]
+                if y["table"] == x["table"] and y.get("list")
+            ]
+            keys = [[c.lower() for c in k] for k in t.known_keys(x["table"])]
+            if [by[0].lower()] not in keys and any(k in own for k in keys):
+                x["named"], x["list"] = True, False
 
 
 REPEATS = 0.5  # distinct values per row: below it, a row is something that happened to the thing

@@ -35,6 +35,7 @@ from gaia.services.masking import Sensitivity, column_value
 from gaia.services.platform_writes import platform_write
 from gaia.services.profiling import _lit, _q
 from gaia.services.quality import origin
+from gaia.services.quality.advice import MAX_RATE
 from gaia.services.quality.compiler import RuleCompileError, compile_rule
 from gaia.services.quality.correct_sql import (
     GUARDS,
@@ -42,11 +43,12 @@ from gaia.services.quality.correct_sql import (
     STEP_WORDS,
     Correction,
     NotCorrectable,
+    changes,
     comparable,
+    day_or_time,
     fails,
     is_scalar,
     is_text,
-    layer,
     preview_sql,
     problem_with,
     select_sql,
@@ -69,6 +71,7 @@ PUBLISHER = "gaia:publisher"
 MAX_VALUES = 200  # more different bad values than this and they can't be looked at one by one
 MAX_ASKED = 60
 MAX_FILL_COLUMNS = 8
+MAX_FILL_OFFERED = 40  # columns tried when a person fills blanks by hand, one count each
 PREVIEW = 8
 SURE_CHANCE = 10.0  # how many agreements beyond chance prove that one column decides another
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
@@ -550,24 +553,22 @@ def _unique(case: _Case) -> Found:
     ), why
 
 
-MANY_WRONG = 0.05  # two columns that disagree on this share of rows: the rule is wrong, not that many rows
+MANY_WRONG = (
+    MAX_RATE  # as before the rule was approved: with more rows than this it is the rule that is wrong
+)
 OPPOSITE = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
 
 
 def _as_number(c: ColumnSchema) -> str | None:
     """A date, a time or a number as one a usual range can be worked out for. None for anything else."""
-    kind = c.data_type.lower()
-    if kind.startswith("date"):
-        return f"CAST(datediff({_q(c.name)}, DATE'1970-01-01') AS DOUBLE)"
-    if kind.startswith("timestamp"):
-        return f"CAST(unix_timestamp({_q(c.name)}) AS DOUBLE)"
-    return f"CAST({_q(c.name)} AS DOUBLE)" if kind.startswith(NUMERIC) else None
+    number = f"CAST({_q(c.name)} AS DOUBLE)" if c.data_type.lower().startswith(NUMERIC) else None
+    return day_or_time(c) or number
 
 
 def _comparison(case: _Case) -> Found:
-    """Which of two columns that contradict each other is more likely wrong, or that the rule itself is. Gaia says
-    what it would look at first and why, and corrects nothing: the data doesn't show the right value. Only counts
-    are read, never a value, so it works for hidden columns too."""
+    """Which of two columns that contradict each other is more likely wrong, or that the rule itself is. Two dates
+    that were entered the wrong way round are swapped. For the rest Gaia says what it would look at first and why:
+    the data doesn't show the right value. Only counts are read, never a value, so it works for hidden columns too."""
     p, n = case.spec.params, case.res.rows_failed
     left = case.schema.column(str(p.get("left") or case.spec.column))
     right = case.schema.column(str(p.get("right")))
@@ -595,7 +596,8 @@ def _comparison(case: _Case) -> Found:
         f"WITH t AS ({rows}), u AS (SELECT {q('a')} AS qa, {q('b')} AS qb, {q('d')} AS qd FROM t) "
         f"SELECT SUM(CASE WHEN NOT ok THEN 1 ELSE 0 END) AS f, {out('a')} AS a, {out('b')} AS b, "
         "SUM(CASE WHEN NOT ok AND same THEN 1 ELSE 0 END) AS same, "
-        "SUM(CASE WHEN NOT ok AND -d BETWEEN u.qd[0] AND u.qd[1] THEN 1 ELSE 0 END) AS swapped FROM t CROSS JOIN u"
+        "SUM(CASE WHEN NOT ok AND -d BETWEEN u.qd[0] AND u.qd[1] THEN 1 ELSE 0 END) AS swapped, "
+        "MIN(u.qd[0]) AS lo, MIN(u.qd[1]) AS hi FROM t CROSS JOIN u"
     )[0]
     f, off_a, off_b = (int(r[k] or 0) for k in ("f", "a", "b"))
     if not f:  # only blanks fail it
@@ -616,9 +618,30 @@ def _comparison(case: _Case) -> Found:
                 f"{_all(mine, f)}. {holds} Correct {col.name} where it is loaded."
             )
     if op in OPPOSITE and int(r["swapped"] or 0) >= 0.8 * f:
+        s = int(r["swapped"])
+        seen = (
+            f"The other way round, the difference between {left.name} and {right.name} is a usual one in {_all(s, f)}. "
+            f"{holds}"
+        )
+        if not (cant := _no_swap(case, left, right)):
+            near = {"with": right.name, "op": op, "near": [float(r["lo"]), float(r["hi"])]}
+            rest = (
+                f"In {_n(f - s, 'other row')} swapping them doesn't give a usual result, so Gaia can't tell which date "
+                "is wrong. Ask whoever enters these dates."
+                if f > s
+                else ""
+            )
+            return Draft(
+                Correction("swap", left.name, near, left.data_type),
+                f"Swap {left.name} and {right.name} where they are the wrong way round",
+                f"Swap {left.name} and {right.name} in {_n(s, 'row')} where the two look entered the wrong way round.",
+                seen,
+                0.85,
+                rest,
+            ), Unsure(rest) if rest else None
         return None, Unsure(
-            f"{left.name} and {right.name} are probably swapped in these rows: the other way round, the difference "
-            f"between them is a usual one in {_all(int(r['swapped']), f)}. {holds}"
+            f"{left.name} and {right.name} are probably swapped in these rows. {seen} {cant} Correct them where they "
+            "are loaded."
         )
     first, second = (right, left) if off_b > off_a else (left, right)
     return None, Unsure(
@@ -630,6 +653,21 @@ def _comparison(case: _Case) -> Found:
             f"rule is about {first.name}."
         )
     )
+
+
+def _no_swap(case: _Case, left: ColumnSchema, right: ColumnSchema) -> str:
+    """Why Gaia doesn't draft the swap of two columns itself, or ""."""
+    if day_or_time(left) is None or left.data_type.lower() != right.data_type.lower():
+        return "Gaia swaps only two dates of the same kind by itself."
+    if case.sensitive(left) or case.sensitive(right):
+        return "One of the two is hidden as personal data, so Gaia doesn't change them by itself."
+    return ""
+
+
+def swapped(row: Row) -> list[str]:
+    """The two columns a swap changes, else []."""
+    other = items.loads(row.get("params_json"), {}).get("with") if row.get("kind") == "swap" else None
+    return [str(row["column_name"]), str(other)] if other else []
 
 
 SAME_TIMES = 0.6  # of the failing rows: that many with one and the same factor is a calculation, not mistakes
@@ -735,8 +773,8 @@ def rows_of(g: Gaia, row: Row) -> list[dict[str, Any]]:
     schema = g.collector.describe(asset)
     good, _ = usable(schema, active(g, asset.asset_id))
     done = [from_row(r) for r in good if r["correction_id"] != row["correction_id"]]
-    inner, expr = layer(schema, corrected_from(schema, g.engine.table_name(asset), done), fix)
-    return rows_changed(g, schema, asset, inner, fix.column, expr)
+    inner, new = changes(schema, corrected_from(schema, g.engine.table_name(asset), done), fix)
+    return rows_changed(g, schema, asset, inner, new)
 
 
 @dataclass
@@ -784,7 +822,13 @@ def try_out(
     if fix.column:
         rows = g.engine.sql(preview_sql(schema, corrected_from(schema, table, done), fix, PREVIEW))
         changed = int(rows[0]["total"]) if rows else 0
-        hide = Sensitivity(g).verdict(asset.asset_id, schema.column(fix.column) or fix.column)
+        sens = Sensitivity(g)
+        seen = [
+            sens.verdict(asset.asset_id, schema.column(x) or x)
+            for x in (fix.column, fix.params.get("with"))
+            if x
+        ]
+        hide = next((v for v in seen if v.sensitive), seen[0])
 
         def show(v: Any) -> str | None:
             return column_value(None if v is None else str(v), str(fix.column), hide, g.cfg.privacy)
@@ -954,9 +998,7 @@ def _record(
         # and as long as the column's values may be used, or not, as before
         c = schema.column(str(res.spec.column)) if res.spec.column else None
         shown = str(c is None or not sens.verdict(asset.asset_id, c).sensitive)
-        judged = (
-            ["which column"] if res.spec.type == "column_comparison" else []
-        )  # what was said before is old
+        judged = ["swap"] if res.spec.type == "column_comparison" else []  # what was said before is old
         sign = origin.signature(res, [shown, *judged, *(fix_hash("", x) for x in done)], stats)
         if (o := old.get(res.rule_id)) and o["signature"] == sign:
             continue
@@ -1128,6 +1170,25 @@ def by_hand(rule: dict[str, Any]) -> bool:
     return bool(rule.get("column_name")) and rule.get("rule_type") in (*GUARDS, "referential", "not_null")
 
 
+def _fills(g: Gaia, schema: TableSchema, source: str, col: ColumnSchema, blank_text: bool) -> dict[str, int]:
+    """Column -> how many blanks of ``col`` it would fill, most first. A column that would fill none isn't there: rows
+    never share the value of a table's own number."""
+    v = f"(CASE WHEN trim(CAST({_q(col.name)} AS STRING)) = '' THEN NULL ELSE {_q(col.name)} END)"
+    v = v if blank_text else _q(col.name)
+    others = [c for c in schema.columns if c.name != col.name and is_scalar(c.data_type)][:MAX_FILL_OFFERED]
+    if not others:
+        return {}
+    # one read of the table for all columns: one read each kept a person waiting for a minute on a wide table
+    pairs = ", ".join(f"{i}, CAST({_q(c.name)} AS STRING)" for i, c in enumerate(others))
+    rows = g.engine.sql(
+        f"SELECT c, SUM(b) AS n FROM (SELECT c, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS b FROM "
+        f"(SELECT {v} AS v, stack({len(others)}, {pairs}) AS (c, k) FROM {source}) WHERE k IS NOT NULL "
+        f"GROUP BY c, k HAVING COUNT(v) >= 2 AND MIN(v) = MAX(v)) GROUP BY c"
+    )
+    out = {others[int(r["c"])].name: int(r["n"] or 0) for r in rows}
+    return dict(sorted(((k, n) for k, n in out.items() if n), key=lambda x: -x[1]))
+
+
 def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
     """What a person can do about a failing rule by hand: the bad values with their rows (never for personal
     data), the steps that fit, and the columns a blank could be filled from."""
@@ -1154,8 +1215,14 @@ def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:
     good, _ = usable(schema, active(g, asset.asset_id))
     source = corrected_from(schema, g.engine.table_name(asset), [from_row(r) for r in good])
     if spec.type == "not_null":
-        plain = [c.name for c in schema.columns if c.name != col.name and is_scalar(c.data_type)]
-        return {**out, "kinds": ["fill"], "columns": plain}
+        fills = _fills(g, schema, source, col, bool(spec.params.get("treat_blank_as_null")))
+        if not fills:
+            return {
+                **out,
+                "why": f"No other column shows what a blank {col.name} should be: no blank row shares a value with "
+                "rows that all agree. Use Message for the owner to ask the people who load the table.",
+            }
+        return {**out, "kinds": ["fill"], "columns": list(fills), "fills": fills}
     hidden = Sensitivity(g).verdict(asset.asset_id, col).sensitive
     kinds = ["blank"] if spec.type in GUARDS else []
     if is_text(col.data_type) and spec.type in GUARDS:
@@ -1333,7 +1400,7 @@ def propose_own(g: Gaia, rule_id: str, kind: str, params: dict[str, Any], actor:
         what = f"Fill blanks in {col.name} from other rows with the same {other}, where they all agree."
     else:
         raise ValueError(f"unknown correction {kind}")
-    layer(schema, "x", fix)  # says what is missing before anything runs
+    changes(schema, "x", fix)  # says what is missing before anything runs
     try:
         t = try_out(g, asset, schema, table, done, fix, now, rule_id)
     except (NotCorrectable, RuleCompileError):

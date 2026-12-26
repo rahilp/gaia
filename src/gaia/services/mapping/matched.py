@@ -74,6 +74,7 @@ def edge(g: Gaia, project: Project, m: Matched, asset: str) -> JoinEdge:
 
     key = m.lists[asset].key
     name = AssetRef.parse(m.table).table
+    mine = f"{colref(project.aliases()[m.table], SOURCE_TABLE)} = {text_literal(m.lists[asset].asset)}"
     return JoinEdge(
         asset,
         key[0],
@@ -81,7 +82,8 @@ def edge(g: Gaia, project: Project, m: Matched, asset: str) -> JoinEdge:
         SOURCE_KEY,
         extra_keys=[(k, SOURCE_KEY) for k in key[1:]],
         left_sql=key_sql(g, m.lists[asset]),
-        join_filter=f"{colref(project.aliases()[m.table], SOURCE_TABLE)} = {text_literal(m.lists[asset].asset)}",
+        join_filter=mine,
+        own_filter=mine,
         evidence=[f"Gaia wrote {name}: it holds the match ID of every {AssetRef.parse(asset).table} record"],
     )
 

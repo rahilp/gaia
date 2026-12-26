@@ -382,6 +382,8 @@ class ReviewService:
         """How this decision is given (D-134): an admin deciding where the owner is needed is a flagged
         override; an approval agreed outside GAIA carries who, how and the evidence."""
         _, need, roles = self._roles_ok(actor, row, item_type, "approve")
+        if str(row.get("assigned_to") or "").lower() in {p.lower() for p in actor.principals}:
+            roles = {*roles, Role.OWNER}  # it was theirs to decide: nobody was passed over
         return separation.override_for(kind, roles, need, row, on_behalf)
 
     def _rewritten(self, item_type: str, row: Row, edits: Row) -> Row:
@@ -680,7 +682,7 @@ class ReviewService:
                 [
                     f"formula written by {actor.name}",
                     f"formula before: {was}",
-                    *(["the certified formula stays in use until this one is approved"] if certified else []),
+                    *(["the official formula stays in use until this one is approved"] if certified else []),
                 ]
             ),
             "rationale": "A person changed the formula, so it is approved before it is used.",
@@ -1038,7 +1040,7 @@ class ReviewService:
             draft = before
         if item_type == "table_key":  # what the publisher needs to take off again what it put there
             draft = {**draft, **{k: row.get(k) for k in ("constraint_name", "not_null_set_json")}}
-        back = Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
+        back = self._waited_as(item_type, item_id, row, draft)
         return items.add_version(
             self.store,
             item_type,
@@ -1057,6 +1059,18 @@ class ReviewService:
             actor_type=ActorType.USER,
             action="undo",
         )
+
+    def _waited_as(self, item_type: str, item_id: str, row: Row, draft: Row) -> Status:
+        """How a decided draft waited: a question that Gaia couldn't settle comes back as that question."""
+        waiting = (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+        if draft["status"] in waiting:  # approved with edits, so the draft is a version of its own
+            return Status(draft["status"])
+        log = self.store.select("gaia_audit_log", {"entity_type": item_type, "entity_id": item_id})
+        for r in sorted(log, key=lambda r: str(r.get("event_at")), reverse=True):
+            before = items.loads(r.get("before_json"), {}) or {}
+            if str(before.get("version")) == str(draft["version"]) and before.get("status") in waiting:
+                return Status(before["status"])
+        return Status.NEEDS_OWNER if row.get("assigned_role") == Role.OWNER.value else Status.PROPOSED
 
     def reject(
         self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
@@ -1146,7 +1160,7 @@ class ReviewService:
             note = (
                 "restored the approved value after drift"
                 if outside
-                else "kept the certified formula: the change was rejected"
+                else "kept the official formula: the change was rejected"
             )
         elif waits_again:
             note = f"back for review: {actor.name} rejected the change made on top of it"

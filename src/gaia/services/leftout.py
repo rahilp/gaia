@@ -49,6 +49,7 @@ class Seen:
     rows: list[Row] | None
     query: str = ""  # gives every one of them, to run with one's own access
     masked: bool = True  # False while masking is off
+    blanks: str = ""  # as for ``Part``
     common: str = ""  # what the shown rows have in common, in words
 
 
@@ -115,6 +116,7 @@ class Part:
     sql: str
     asset: str | None = None
     project_id: str | None = None
+    blanks: str = ""  # the main table, when its rows stay and only what is joined to them is left blank
     personal: frozenset[str] = frozenset()  # columns known to be personal besides what the two above say
 
 
@@ -152,6 +154,11 @@ def signature(item_type: str, item_id: str, row: Row) -> str:
     said = [str(row.get(f) or "").strip() for f in DECIDES.get(item_type, ())]
     if item_type == "map_join":
         said[0] = said[0].lower()
+    if item_type == "map_filter":
+        from gaia.services.mapping.filters import leaves_rows
+
+        if leaves_rows(row):  # the main table's rows, and not only those of the table it reads
+            said.append("rows")
     return hashlib.sha256(json.dumps([item_type, item_id, *said]).encode()).hexdigest()
 
 
@@ -194,27 +201,38 @@ def _project_of(g: Gaia, row: Row) -> Any:
 
 def _filter(g: Gaia, row: Row) -> list[Part]:
     from gaia.services.mapping import copies
-    from gaia.services.mapping.filters import applied
-    from gaia.services.mapping.sqlbuild import read_from
+    from gaia.services.mapping.filters import applied, home, leaves_rows, main_rows_out, only_blanks
+    from gaia.services.mapping.sqlbuild import ExprError, read_from
 
     asset = str(row["asset_id"])
     if copies.is_copies(row):
         table = g.engine.table_name(read_from(g, _project_of(g, row), asset))
         why = f"Extra copies of rows in {AssetRef.parse(asset).table}. One of each stays"
         return [Part(why, copies.extra_sql(g, asset, table), asset)]
-    cond, table, alias = applied(g, _project_of(g, row), asset, str(row["filter_sql"]))
+    project, name = _project_of(g, row), AssetRef.parse(asset).table
+    if leaves_rows(row) and home(g, project, asset)[1].lower() != asset.lower():
+        try:
+            main, _, sql = main_rows_out(g, project, asset, str(row["filter_sql"]))
+        except ExprError as e:
+            raise CantShow(
+                f"Gaia can't work out which rows this leaves out until a join reaches {name}. Settle that join first."
+            ) from e
+        return [Part(f"Rows of {AssetRef.parse(main).table} this filter leaves out", sql, main)]
+    cond, table, alias = applied(g, project, asset, str(row["filter_sql"]))
+    stay = only_blanks(g, project, row)
     return [
         Part(
-            f"Rows of {AssetRef.parse(asset).table} this filter leaves out",
+            f"Rows of {name} " + ("this filter doesn't use" if stay else "this filter leaves out"),
             f"SELECT {alias}.* FROM {table} AS {alias} WHERE NOT COALESCE(({cond}), FALSE)",
             asset,
+            blanks=AssetRef.parse(stay).table if stay else "",
         )
     ]
 
 
 def _join(g: Gaia, row: Row) -> list[Part]:
     from gaia.services.mapping.sqlbuild import _fix as stored_fix
-    from gaia.services.mapping.sqlbuild import checked, one_row_per_key, read_from
+    from gaia.services.mapping.sqlbuild import checked, filters_first, one_row_per_key, read_from
 
     project = _project_of(g, row)
     aliases = {k.lower(): v for k, v in project.aliases().items()}
@@ -246,6 +264,8 @@ def _join(g: Gaia, row: Row) -> list[Part]:
         keys = [str(rc) for _, rc in items.loads(row.get("keys_json"), []) or []]
         by = stored_fix(row).get("order_by")
         columns = g.collector.describe(AssetRef.parse(right)).columns
+        if keep and filters_first(row):  # among the rows it does look at
+            rname = f"(SELECT * FROM {rname} AS {ra} WHERE {keep})"
         rest = one_row_per_key(rname, keys, str(by) if by else None, columns, others=True)
         cols = ", ".join(_q(c.name) for c in columns)
         there = " AND ".join(f"{_q(k)} IS NOT NULL" for k in keys) or "TRUE"
@@ -276,6 +296,21 @@ def _code(g: Gaia, row: Row) -> list[Part]:
     if isinstance(plan, list):
         raise CantShow(f"Gaia can't work out the rows this code leaves out: {plan[0]}.")
     return of_plan(plan)
+
+
+BY_CODE = ("rows not used, because", "which is required")  # a repeat of a key, a blank the table refuses
+
+
+def by_code(g: Gaia, art: Row, *, keys_too: bool = False) -> list[Part]:
+    """What a mapping's code leaves out besides its filters and joins: repeats of a key and blanks that are refused.
+    Every reason, also one that left nothing out when the code was written: today can be different. ``keys_too``:
+    also rows without a key, which in a pipeline are up to its checks, and in a SQL job are not."""
+    words = (*BY_CODE, NO_KEY) if keys_too else BY_CODE
+    return [
+        Part(str(p["why"]), str(p["sql"]), p.get("asset"), str(art["project_id"]))
+        for p in _report(art).get("left_out") or []
+        if p.get("sql") and any(w in str(p["why"]).lower() for w in words)
+    ]
 
 
 NO_KEY = "which identifies a row of"

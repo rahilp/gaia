@@ -58,5 +58,8 @@ def bring_into_view(key: str, *, phone_only: bool = False) -> None:
         f"/* {time.time()} */ if ({json.dumps(not phone_only)} || window.innerWidth <= 768) setTimeout(() => {{"
         f"const el = document.querySelector({json.dumps('.st-key-' + key)}); if (!el) return;"
         "const at = el.getBoundingClientRect(); if (at.top >= 60 && at.bottom <= window.innerHeight) return;"
-        "el.scrollIntoView({block: 'start', behavior: 'smooth'}); }, 250);",
+        "el.scrollIntoView({block: 'start', behavior: 'smooth'});"
+        # a page that is still being drawn stops a smooth scroll: then go there at once
+        "setTimeout(() => { if (Math.abs(el.getBoundingClientRect().top - at.top) < 5) "
+        "el.scrollIntoView({block: 'start'}); }, 900); }, 250);",
     )

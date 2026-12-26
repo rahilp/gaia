@@ -42,9 +42,8 @@ def table_description(ctx: dict[str, Any]) -> dict[str, Any]:
     source = SOURCES.get(schema, UPPER_WORDS.get(schema, ""))
     first = f"One row per {_singular(name)}{f' in the {source}' if source else ''}"
     first += f", identified by {' and '.join(key_labels)}." if key_labels else "."
-    rows = ctx.get("row_count")
     second = f" {name} with {', '.join(others)}" if others else f" {name}"
-    second += f", about {int(rows):,} rows." if rows else "."
+    second += "."
     notes = ctx.get("quality_notes") or []
     third = f" Note: {notes[0]}." if notes else ""
     drafts = sum(1 for c in cols if c.get("meaning_status") != "approved")

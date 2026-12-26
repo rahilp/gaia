@@ -6,6 +6,7 @@ running its button is off and the page says why, so nobody starts it twice.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import time
 from collections.abc import Mapping
@@ -15,12 +16,15 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+from gaia.services import autopilot
 from gaia.services.job_state import CANCELLED, DONE, FAILED, NEVER, NEVER_BEGAN, QUEUED, RUNNING, JobState
+from gaia.ui import desk, redraw
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
 e = html.escape
 OFF = "Schedule is off"
+AUDIT_FOUND = "Is the log intact?"  # the tab of the Audit page that lists what a check found
 WAIT_SECONDS = 45  # how often a page with a run that waits draws itself again
 WATCH_SECONDS = 8  # how often a page with a job going looks whether it is done
 CHIP = {
@@ -186,6 +190,12 @@ def went_wrong(m: AppModel, s: JobState) -> None:
     if s.row is not None and s.row.get("error"):
         st.markdown(f'<div class="gaia-meta">{e(ui.why_failed(s.row, m))}</div>', unsafe_allow_html=True)
         full = str(s.row["error"])
+        if autopilot.diagnose(full).kind == "audit":
+            if m.can_audit() and st.button("Open Audit", key=f"wrong_audit_{s.job}", type="primary"):
+                st.session_state["logtab"] = AUDIT_FOUND
+                st.switch_page(ui._pages()["Audit"])
+            if (at := full.find("Audit check failed")) >= 0:  # not a fault, so no traceback
+                full = full[at:]
     else:
         st.markdown(
             f'<div class="gaia-meta">{e(s.detail) if s.detail == NEVER_BEGAN else "It stopped before Gaia could record why. You can start it again."}</div>',
@@ -193,7 +203,7 @@ def went_wrong(m: AppModel, s: JobState) -> None:
         )
         full = "" if s.detail == NEVER_BEGAN else s.detail
     if full:
-        with st.expander("The full error"):
+        with st.expander("What the check wrote" if full.startswith("Audit check") else "The full error"):
             st.code(ui._err(full)[-1500:], language=None, wrap_lines=True)
 
 
@@ -233,11 +243,14 @@ def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:
     was = m.job_signature(jobs)
     waits = any(s.state == RUNNING and s.waits for s in ui._run().get("job_states", {}).values())
     drawn = time.monotonic()
+    key = "job_" + hashlib.md5(repr(sorted(jobs.items())).encode(), usedforsecurity=False).hexdigest()[:8]
+    redraw.listen()
 
     @st.fragment(run_every=WATCH_SECONDS)
     def look() -> None:
         # the platform doesn't say when a run that waits begins, so the page looks at Gaia's own record now and then
-        if m.job_signature(jobs) != was or (waits and time.monotonic() - drawn > WAIT_SECONDS):
+        news = m.job_signature(jobs) != was or (waits and time.monotonic() - drawn > WAIT_SECONDS)
+        if news and redraw.when_free(key, "There is news on this page.", wait=desk.asked(m)):
             ui._run().clear()
             st.rerun()
 

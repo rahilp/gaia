@@ -20,7 +20,7 @@ from gaia.llm.backends.fake import FakeBackend
 from gaia.llm.backends.fake_heuristics import DEFAULT_RESPONDERS
 from gaia.services import items
 from gaia.services.job_state import RUNNING, JobState
-from gaia.services.matching import sets
+from gaia.services.matching import sets, writer
 from gaia.services.review import PermissionDenied
 from gaia.ui.model import AppModel
 
@@ -281,6 +281,45 @@ def _published(g):
     return m, sid, target
 
 
+def test_a_key_stays_when_gaia_writes_the_matches_again(g):
+    """Replacing the table takes its key off. Gaia declares it again and asks nobody."""
+    from gaia.services import table_keys as tk
+    from gaia.services.drift import detect_drift
+
+    m, sid, target = _published(g)
+    job_profile(g, assets=[target])
+    tk.propose_keys(g, asset_ids=[target], force=True)
+    (key,) = [
+        k
+        for k in g.store.select(tk.TABLE, {"asset_id": target, "is_current": True})
+        if k["kind"] == tk.PRIMARY
+    ]
+    m.approve("table_key", key["key_id"])
+    job_publish(g)
+
+    def there() -> bool:
+        now = items.get_current(g.store, "table_key", key["key_id"])
+        return now["status"] == "published" and tk.live_columns(g, now) == ["record_id"]
+
+    assert there()
+    writer.write(g, items.get_current(g.store, "match_set", sid))
+    assert there()
+
+    # a run that stopped before it put the key back: the check for outside changes does it
+    old, writer_put_back = key["constraint_name"], "gaia.services.publish.put_back_texts"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(writer_put_back, lambda *_: 0)
+        writer.write(g, items.get_current(g.store, "match_set", sid))
+        g.publisher.platform.drop_constraint(target, old)
+    detect_drift(g)
+    assert there()
+
+    # taken off by somebody afterwards: that is asked about
+    g.publisher.platform.drop_constraint(target, old)
+    detect_drift(g)
+    assert items.get_current(g.store, "table_key", key["key_id"])["status"] == "proposed"
+
+
 def test_answers_that_are_not_in_the_table_are_counted(g, monkeypatch):
     m, sid, target = _published(g)
     x = m.match_pairs(sid, "joined")[0]
@@ -513,6 +552,33 @@ def test_other_pairs_are_read_only_when_someone_looks(g, page):
     after = {r["entity_id"] for r in g.store.select("gaia_access_log", {"entity_type": "match_pair"})}
     assert after - before == {p["pair_id"]} and "Look at other pairs" in [x.label for x in page.expander]
     assert "Which pairs" not in [x.label for x in page.segmented_control]
+
+
+def test_rules_that_were_turned_down_leave_nothing_to_answer(g, page):
+    """Seen live: "170 to answer" after the only rules were rejected."""
+    sid, m = page.session_state["match_set"], AppModel(g, ADMIN)
+    page.session_state[f"wizard_match_{sid}"] = 1
+    assert m.matches()["sets"][0]["open"] == 1
+    m.reject("match_set", sid, "an incident is no trip")
+    (s,) = m.matches()["sets"]
+    assert (s["open"], s["unclear"], s["off"]) == (0, 0, True)
+    page.run()
+    assert "nobody has to answer" in _says(page) and "Are these two records" not in _says(page)
+    assert ">Nothing to answer<" in _says(page) and "Same" not in [b.label for b in page.button]
+
+
+def test_taking_back_an_answer_says_what_the_pair_goes_back_to(g, page, monkeypatch):
+    from gaia.ui import matches
+
+    said: list[str] = []
+    monkeypatch.setattr(matches.st, "toast", lambda text, **_: said.append(text))
+    monkeypatch.setattr(matches, "_refresh", lambda: None)
+    sid, m = page.session_state["match_set"], AppModel(g, ADMIN)
+    pair = m.match_pairs(sid, "joined")[0]["pair_id"]
+    matches._answer(m, pair, "different")
+    matches._answer(m, pair, "open", again=True)
+    assert said[-1] == "The answer is taken back. The rules match these two again."
+    assert pair in {p["pair_id"] for p in m.match_pairs(sid, "joined")}
 
 
 def _doubt(g, sid: str, off: bool = False) -> None:
