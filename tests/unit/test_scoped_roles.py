@@ -294,3 +294,162 @@ def test_who_can_answer_a_question(work) -> None:
     assert "vera@x" in who and POS_ENG.name in who
     assert "aud@x" not in who and m.actor.name not in who
     assert not m.can_answer("aud@x") and not m.shut_out("aud@x") and not m.can_answer("nobody@x")
+
+
+def _rows(monkeypatch: Any, row: dict[str, Any]) -> None:
+    from gaia.services import leftout
+
+    monkeypatch.setattr(leftout, "look", lambda g, part: (1, [dict(row)]))
+
+
+def test_rows_of_a_new_table_need_the_role_on_everything_it_is_made_of(work, monkeypatch) -> None:
+    from gaia.services.leftout import CantShow, Part
+    from gaia.ui.model import AppModel
+
+    for who, role, scope in (
+        ("sees@x", "data_viewer", "*"),
+        ("gold@x", "data_viewer", "gaia_demo.gold.*"),
+        ("erp@x", "data_viewer", "gaia_demo.erp.*"),
+    ):
+        roles.grant(work.store, who, role, scope, actor="installer@x", reason="reads")
+    _rows(monkeypatch, {"id": "1", "_gaia_failed_rules": "x"})
+    of_both = Part("Rows gone", "SELECT 1", None, "both")
+    aside = Part("Rows set aside", "SELECT 1")
+    beside = Part("Rows of pos_txn", "SELECT 1", POS, beside=(("tier", MSTR, "TIER"),))
+    asks = [
+        (of_both, "pipeline", "pl:both"),
+        (of_both, "map_artifact", "a1"),
+        (of_both, "pipeline_expectation", "c1"),
+        (aside, "pipeline", "pl:both"),
+        (aside, "pipeline", "pl:gone"),
+        (beside, "map_filter", "f1"),
+    ]
+
+    def seen(who: str) -> list[bool]:
+        m, out = AppModel(work, Actor(name=who), session_id="s"), []
+        for ask in asks:
+            try:
+                out.append(bool(m._left_out(*ask).rows))
+            except CantShow as e:
+                assert "you may not see them" in str(e)
+                out.append(False)
+        return out
+
+    assert seen(work.admin_principal()) == seen("sees@x") == [True] * 6
+    assert seen(POS_ENG.name) == seen("erp@x") == [False] * 6
+    # a role on the tables filled covers the rows in them, as it does for the work on them
+    assert seen("gold@x") == [True, True, True, True, False, False]
+    m = AppModel(work, POS_ENG, session_id="s")
+    assert m._left_out(Part("Rows set aside", "SELECT 1"), "pipeline", "pl:ours").rows
+    # a mapping the pipeline no longer loads can still have rows in its tables
+    row = work.store.select("gaia_pipelines", {"pipeline_id": "pl:both"})[0]
+    work.store.update("gaia_pipelines", {"is_current": False}, {"pipeline_id": "pl:both"})
+    new = {**row, "version": 2, "is_current": True, "project_ids_json": items.dumps(["ours"])}
+    work.store.insert("gaia_pipelines", [new])
+    with pytest.raises(CantShow):
+        m._left_out(aside, "pipeline", "pl:both")
+
+
+def test_rows_of_a_new_table_stay_masked_when_its_mapping_changed(work, monkeypatch) -> None:
+    from gaia.services.leftout import Part
+    from gaia.ui.model import AppModel
+
+    def meaning(n: int, asset: str, col: str, pii: str) -> dict[str, Any]:
+        row = {"meaning_id": f"m{n}", "version": 1, "is_current": True, "asset_id": asset, "column_name": col}
+        row |= {"business_name": col, "pii": pii, "status": "approved", "semantic_type": "other"}
+        return items.existing(work.store, "gaia_column_meanings", row)
+
+    def mapping(v: int, now: bool, col: str, ref: str, status: str = "approved") -> dict[str, Any]:
+        row = {"mapping_id": f"both:{col}", "version": v, "is_current": now, "project_id": "both"}
+        row |= {"target_column": col, "transform_type": "direct", "source_refs_json": items.dumps([ref])}
+        row |= {"transform_expr": ref.rsplit(".", 1)[1], "status": status}
+        row |= {"reviewed_at": items.now() if status != "proposed" else None}
+        return items.existing(work.store, "gaia_mappings", row)
+
+    work.store.insert(
+        "gaia_column_meanings", [meaning(1, MSTR, "REF_TXT", "likely"), meaning(2, POS, "KIND", "none")]
+    )
+    work.store.insert(
+        "gaia_mappings",
+        [
+            mapping(1, False, "remark", f"{MSTR}.REF_TXT"),
+            mapping(2, True, "remark", f"{POS}.KIND"),
+            mapping(1, False, "kind", f"{MSTR}.REF_TXT", "rejected"),
+            mapping(2, True, "kind", f"{POS}.KIND"),
+        ],
+    )
+    _rows(monkeypatch, {"remark": "Anna Berg called", "kind": "SALE", "old_col": "Anna", "_gaia_x": "seen"})
+    m = AppModel(work, Actor(name=work.admin_principal()), session_id="s")
+    for part, kind, iid in (
+        (Part("Rows gone", "SELECT 1", None, "both"), "pipeline", "pl:both"),
+        (Part("Rows that fail", "SELECT 1", None, "both"), "pipeline_expectation", "c1"),
+        (Part("Rows set aside", "SELECT 1"), "pipeline", "pl:both"),
+    ):
+        (row,) = m._left_out(part, kind, iid).rows
+        assert "Anna" not in str(row)  # the version before read a personal column; nobody knows old_col
+        assert row["kind"] == "SALE" and row["_gaia_x"] == "seen"
+
+
+def test_joins_and_filters_of_a_mapping_need_the_role_on_its_tables(work, monkeypatch) -> None:
+    from gaia.services.mapping import filters, joins
+    from gaia.ui.model import AppModel
+
+    did: list[str] = []
+    monkeypatch.setattr(joins, "add_join", lambda g, p, *a: did.append(p.project_id) or {})
+    monkeypatch.setattr(filters, "set_no_match", lambda g, p, *a: did.append(p.project_id) or {})
+    for pid in ("ours", "both"):
+        row = {"filter_id": f"f:{pid}", "project_id": pid, "asset_id": POS, "filter_sql": "1 = 1"}
+        row |= {"version": 1, "is_current": True, "status": "proposed"}
+        work.store.insert("gaia_map_filters", [items.existing(work.store, "gaia_map_filters", row)])
+    m = AppModel(work, POS_ENG, session_id="s")
+    for no in (
+        lambda: m.add_join("both", POS, MSTR, [("ID", "ID")]),
+        lambda: m.set_no_match("f:both", True),
+    ):
+        with pytest.raises(PermissionError, match=r"gaia_demo\.pos\.\* only.*also uses gaia_demo\.crm"):
+            no()
+    assert did == []
+    m.add_join("ours", POS, POS, [("ID", "ID")])
+    m.set_no_match("f:ours", True)
+    assert did == ["ours", "ours"]
+
+
+def test_another_role_for_some_tables_takes_nothing_from_security(work) -> None:
+    from gaia.ui.model import AppModel
+
+    job_setup(work, "governance")
+    sam = Actor(name="sam@x")
+    roles.grant(work.store, sam.name, "security", "*", actor="installer@x", reason="security")
+    roles.grant(work.store, sam.name, "engineer", "gaia_demo.pos.*", actor="installer@x", reason="POS")
+    m = AppModel(work, sam, session_id="s")
+    assert m.may_start("gaia-gov-scan") and m.start_job("gaia-gov-scan")
+    assert work.started == [("gaia-gov-scan", None)]
+    assert not m.may_start("gaia-core-discover")
+    assert not AppModel(work, POS_ENG, session_id="s").may_start("gaia-gov-scan")
+
+
+def test_undo_puts_back_a_kpi_without_a_unit_or_a_meaning(work, monkeypatch) -> None:
+    import gaia.services.semantics.decide as decide
+    from gaia.ui.model import AppModel
+
+    job_setup(work, "semantics")
+    monkeypatch.setattr(decide, "check_measure", lambda g, a, sql: sql)
+    monkeypatch.setattr(decide, "checked_formula", lambda g, a, sql: sql)
+    monkeypatch.setattr(decide, "clean_dimensions", lambda g, a, dims: [])
+    monkeypatch.setattr(decide, "_as_published", lambda g, rv, new: new)
+    admin = Actor(name=work.admin_principal())
+    row = {"kpi_id": "k1", "name": "Total", "source_asset": POS, "expression_sql": "SUM(AMT)", "unit": None}
+    row |= {"dimensions_json": "[]", "business_definition": "", "status": "approved", "reviewer": admin.name}
+    row |= {"proposed_by": "user:x", "proposed_at": items.now(), "reviewed_at": items.now()}
+    row |= {"confidence": 1.0, "evidence_json": "[]"}
+    row = items.existing(work.store, "gaia_kpis", row)
+    items.add_version(work.store, "kpi", None, row, actor="x", actor_type="user", action="add")
+    m = AppModel(work, admin, session_id="s")
+    for edits in (
+        {"unit": "EUR", "business_definition": "wrong"},
+        {"expression_sql": "COUNT(*)", "unit": "x"},
+    ):
+        saved = m.change_item("kpi", "k1", edits)
+        back = m.undo_kpi_change("k1", int(saved["version"]))
+        assert back["expression_sql"] == "SUM(AMT)" and back["status"] == "approved"
+        assert back["unit"] is None and not back["business_definition"]

@@ -47,12 +47,17 @@ def of_pipeline(g: Gaia, pid: str) -> list[tuple[list[str], list[str]]]:
     if pid.startswith("src:"):
         row = items.get_current(g.store, "source_system", pid) or {}
         return [(lands_in(str(row.get("lands_in") or "")), [])]
-    row = next(iter(g.store.select("gaia_pipelines", {"pipeline_id": pid, "is_current": True})), {})
-    out = [of_project(g, str(x)) for x in items.loads(row.get("project_ids_json"), []) or []]
+    out = [of_project(g, x) for x in projects_of(g, pid)]
     if not out:
         here = g.store.select("gaia_pipeline_sources", {"pipeline_id": pid, "is_current": True})
         out = [([str(r["asset_id"]) for r in here], [])]
     return out
+
+
+def projects_of(g: Gaia, pid: str, *, ever: bool = False) -> list[str]:
+    """The mappings a pipeline loads. ``ever``: also those of its earlier versions, whose rows can still be there."""
+    rows = g.store.select("gaia_pipelines", {"pipeline_id": pid, **({} if ever else {"is_current": True})})
+    return list(dict.fromkeys(str(x) for r in rows for x in items.loads(r.get("project_ids_json"), []) or []))
 
 
 def lands_in(schema: str) -> list[str]:

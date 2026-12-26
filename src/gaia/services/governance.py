@@ -749,13 +749,28 @@ def follow_choices(g: Gaia, actor: str, control_ids: Iterable[str] | None = None
     changes: list[tuple[Row | None, Row]] = []
     for row in rows:
         try:
-            if new := _as_chosen(g, row, str(row["control_id"]) in placed_ones, sens):
+            if new := _as_chosen(g, row, placed_ones.get(str(row["control_id"])), sens):
                 changes.append((row, new))
         except Exception as e:  # approval holds this one back, see ``behind``
             log.warning("couldn't bring %s up to date: %s", row["title"], scrub_error(e))
     kind = ActorType.SERVICE if actor == SCANNER else ActorType.USER
     saved = items.add_versions(g.store, ITEM, changes, actor=actor, actor_type=kind, action="follow_settings")
     return sum(saved)
+
+
+FOLLOWS = "Your settings changed who sees real values."
+_UNTIL, _AFTER = "real values here until then", "them after it"
+
+
+def _who_changes(old: Control, now: list[str]) -> list[str]:
+    """What the approver reads when ``now`` are to see the real values, and the mask in place names others."""
+    was = list(old.params.get("clear_groups") or [])
+    gone, new = [x for x in was if x not in now], [x for x in now if x not in was]
+    return [
+        f"Now: {gov.summary(old)}",
+        *([f"{' and '.join(gone)} still {_sees(gone)} {_UNTIL}"] if gone else []),
+        *([f"{' and '.join(new)} {_sees(new)} {_AFTER}"] if new else []),
+    ]
 
 
 def follow_in_place(g: Gaia, actor: str) -> list[Row]:
@@ -779,11 +794,6 @@ def follow_in_place(g: Gaia, actor: str) -> list[Row]:
                 c, st, others = placed(g, c)
                 if _problem_anywhere(g, c, st, others):
                     continue  # the next check of the tables says what is wrong
-            gone, new = [x for x in was if x not in now], [x for x in now if x not in was]
-            says = [
-                *([f"{' and '.join(gone)} still {_sees(gone)} real values here until then"] if gone else []),
-                *([f"{' and '.join(new)} {_sees(new)} them after it"] if new else []),
-            ]
             out.append(
                 _write(
                     g,
@@ -792,8 +802,8 @@ def follow_in_place(g: Gaia, actor: str) -> list[Row]:
                     actor=actor,
                     actor_type=ActorType.USER,
                     proposed_by=SCANNER,
-                    rationale="Your settings changed who sees real values.",
-                    evidence=[f"Now: {gov.summary(old)}", *says],
+                    rationale=FOLLOWS,
+                    evidence=_who_changes(old, now),
                     confidence=0.9,
                     action="follow_settings",
                     previous=row,
@@ -848,13 +858,22 @@ def _chosen_way(g: Gaia, c: Control, row: Row, sens: Sensitivity) -> str | None:
     return gov.default_strategy(kind, dtype, g.cfg.governance.mask_styles)
 
 
-def _as_chosen(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> Row | None:
-    params = _chosen_params(g, row, live, sens)
+def _as_chosen(g: Gaia, row: Row, live: Row | None, sens: Sensitivity) -> Row | None:
+    """The waiting change with the choices of step 1, None when it has them. ``live``: the version on the table. A
+    change that only followed those choices ends when they are again what is on the table."""
+    params = _chosen_params(g, row, live is not None, sens)
     if params is None:
         return None
+    follows = live is not None and row.get("rationale") == FOLLOWS and row["status"] in items.WAITING
+    if live is not None and follows and _same_mask(params, control_of(live).params):
+        return {**live, "review_note": "Still in place. Your settings name the same people again."}
     was = control_of(row)
     c = was.model_copy(update={"params": params})
     out = {**row, "params_json": items.dumps(params), "summary": gov.summary(c), "publish_error": None}
+    if live is not None and follows:
+        said = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
+        rest = [x for x in said if not x.startswith("Now: ") and not x.endswith((_UNTIL, _AFTER))]
+        out["evidence_json"] = items.dumps([*rest, *_who_changes(control_of(live), params["clear_groups"])])
     if unchecked(row):  # the job still has to read the table, and adds the statements then
         return out
     seen = items.loads(row.get("before_json"), {}) or {}
@@ -868,6 +887,11 @@ def _as_chosen(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> Row | None:
         old = items.loads(row.get("impact_json"), {}) or {}
         out["impact_json"] = items.dumps({**old, "warnings": _warnings(g, c, st)})
     return out
+
+
+def _same_mask(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    who = "clear_groups"
+    return {**a, who: set(a.get(who) or [])} == {**b, who: set(b.get(who) or [])}
 
 
 def _state_seen(c: Control, asset_id: str, seen: dict[str, Any]) -> TableState:
