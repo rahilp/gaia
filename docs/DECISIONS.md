@@ -491,3 +491,9 @@ Work that the app does for a person is kept outside the Gaia object, so saving a
 
 ### D-307 A KPI has a unit, and one word for being approved (2026-12-26)
 The unit is drafted with the formula from the units of its columns, and shown beside the number. "Official" is the only word people see for an approved KPI. A rule of the form "when A then B" holds for rows where A is false.
+
+### D-308 A waiting mask follows the people chosen in Governance at once (2026-12-26)
+Saving step 1 rebuilds the waiting masks and row filters from the table as it was last read. Approving or applying one that is behind is refused, refreshed and said. Applying still reads the table again. A mask in force keeps its function's place until a change to it is approved.
+
+### D-309 Undo gives a draft back as it was, and typed text survives leaving a page (2026-12-26)
+Undo restores the status a draft waited with, so a question comes back with its answers. What a person typed in a form is held until it is saved or cleared.
