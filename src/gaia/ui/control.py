@@ -13,7 +13,7 @@ import streamlit as st
 from gaia.domain.evidence import canonical_time
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
-from gaia.services.leftout import TAKES_OUT, Seen
+from gaia.services.leftout import TAKES_OUT
 from gaia.services.mapping.copies import is_copies
 from gaia.services.pipelines.draft import COMPARED, LANDING
 from gaia.services.review import approvable_together
@@ -2273,6 +2273,7 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
             if m.alone()
             else "they also need the business owner's approval, from a second person."
         )
+        + " The rows that checks keep aside are read again too."
     )
     locked = {str(r["dataset"]) for r in rows if not r.get("resettable")}
     pick = st.multiselect(
@@ -2284,19 +2285,24 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
     )
     note = st.text_input("Why", key=f"fr_note_{pid}")
     losing = sorted(set(pick) & locked)
-    seen = _history(m, pid, losing, str(env)) if losing and env and m.can_approve_history_loss() else None
-    if seen is not None:
-        if any(p.rows is None or p.total for p in seen):
-            title("What this loses")
-            leaving.rows_of([p for p in seen if p.rows is None or p.total])
-        else:
-            text("These tables hold no earlier versions today, so nothing is lost.")
+    found = _loses(m, pid, sorted(pick), str(env)) if pick and env else []
+    seen = [p for x in found or [] for p in x["seen"]]
+    if seen:
+        title("What this loses")
+        leaving.rows_of(seen)
+    for x in found or []:
+        if x["said"]:
+            text(e(x["said"]))
     row = st.container(horizontal=True)
     if m.can_run_jobs() and need.button(
-        "Rebuild",
+        "Rebuild and lose these rows"
+        if any(p.total for p in seen)
+        else "Rebuild anyway"
+        if seen
+        else "Rebuild",
         key=f"fr_run_{pid}",
         type="primary",
-        needs=pick and note.strip(),
+        needs=found and note.strip(),
         say="Pick the tables and say why.",
         on=row,
     ):
@@ -2305,11 +2311,24 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
             m,
             pid,
             "full_refresh",
-            {"datasets": pick, "env": env, "note": note},
+            {
+                "datasets": pick,
+                "env": env,
+                "note": note,
+                "rows_shown": {
+                    x["dataset"]: None if x["unread"] else sum(p.total for p in x["seen"])
+                    for x in found or []
+                },
+            },
             "Asked for. It starts in a minute.",
         )
     if (
-        seen is not None  # shown above
+        losing
+        and found
+        and m.can_approve_history_loss()
+        and not any(
+            x["unread"] for x in found if x["dataset"] in locked
+        )  # nobody accepts what nobody looked at
         and need.button(
             f"Accept losing history in {_count(len(losing), 'table')}",
             key=f"fr_owner_{pid}",
@@ -2325,13 +2344,13 @@ def _rebuild(m: AppModel, pid: str, d: dict[str, Any]) -> None:
             ui._done(f"Recorded. {'You' if m.alone() else 'A second person'} can run the rebuild now.")
 
 
-def _history(m: AppModel, pid: str, losing: list[str], env: str) -> list[Seen] | None:
-    """The rows a rebuild loses, read once per choice: the window is drawn again on every click in it."""
+def _loses(m: AppModel, pid: str, pick: list[str], env: str) -> list[dict[str, Any]] | None:
+    """What a rebuild of these tables loses, read once per choice: the window is drawn again on every click in it."""
     key, ss = f"fr_seen_{pid}", st.session_state
-    if ss.get(key, (None,))[0] != (env, losing):
-        with st.spinner("Reading the rows this would lose\u2026"):
+    if ss.get(key, (None,))[0] != (env, pick):
+        with st.spinner("Comparing the table with its source\u2026"):
             try:
-                ss[key] = ((env, losing), m.history_lost(pid, losing, env))
+                ss[key] = ((env, pick), m.rebuild_loses(pid, pick, env))
             except Exception as x:
                 st.error(ui._err(x))
                 return None

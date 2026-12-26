@@ -215,6 +215,8 @@ class Publisher(Protocol):
 
     def set_column_tags(self, asset: AssetRef, column: str, tags: dict[str, str]) -> None: ...
 
+    def unset_column_tags(self, asset: AssetRef, column: str, tags: list[str]) -> None: ...
+
     def get_column_tags(self, asset: AssetRef, column: str) -> dict[str, str]: ...
 
     # Primary and foreign keys (D-166): informational constraints, never RELY
@@ -285,6 +287,10 @@ class PipelineOps(Protocol):
     def validate(self, ref: DeployedRef) -> ValidationResult: ...  # validate-only update
 
     def start_update(self, ref: DeployedRef, full_refresh: list[str] | None = None) -> str: ...
+
+    def files(self, path: str) -> list[str]:
+        """The files in a volume folder and its folders, by their path below it. Raises when it can't be read."""
+        ...
 
     def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus: ...
 

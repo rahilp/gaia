@@ -158,6 +158,28 @@ class PipelineSpec(BaseModel):
             visit(d.name, ())
         return out
 
+    def checked_for(self, name: str) -> list[Dataset]:
+        """The datasets whose failing rows are kept aside for this table: itself, or the private views it is filled
+        from, which carry the checks of a table filled by AUTO CDC."""
+        by = {d.name: d for d in self.datasets}
+        out, todo, seen = [], [name], set()
+        while todo:
+            n = todo.pop()
+            d = by.get(n)
+            if n in seen or d is None or (n != name and d.kind != "temp_view"):
+                continue
+            seen.add(n)
+            todo += d.upstreams()
+            if any(e.action == "quarantine" for e in d.expectations):
+                out.append(d)
+        return out
+
+    def with_asides(self, names: list[str]) -> list[str]:
+        """These tables, and the ones that keep their failing rows aside. A rebuild takes both: it reads every row
+        again, so an old failing row would stay listed, or be there twice."""
+        aside = [d.quarantine_name() for n in names for d in self.checked_for(n)]
+        return list(dict.fromkeys([*names, *aside]))
+
     def published(self) -> list[Dataset]:
         return [d for d in self.datasets if d.kind != "temp_view"]
 

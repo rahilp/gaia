@@ -169,7 +169,11 @@ class LocalPipelineOps:
         uid = uuid.uuid4().hex[:12]
         run = _Run(self, ref, spec, uid)
         status = UpdateStatus(update_id=uid, state="RUNNING", started_at=_now(), full_refresh=full)
-        run.event("create_update", message=f"update {uid} started", details={"full_refresh_selection": full})
+        run.event(
+            "create_update",
+            message=f"update {uid} started",
+            details={"full_refresh_selection": spec.with_asides(full)},
+        )
         try:
             for name in full:
                 self._reset(ref, spec, spec.dataset(name))
@@ -186,6 +190,10 @@ class LocalPipelineOps:
             run.event("update_progress", message="update completed", details={"state": "COMPLETED"})
         run.flush(status)
         return uid
+
+    def files(self, path: str) -> list[str]:
+        d = self.volume_dir(path)
+        return [str(f.relative_to(d)) for f in sorted(d.rglob("*")) if f.is_file()]
 
     def update_status(self, ref: DeployedRef, update_id: str) -> UpdateStatus:
         rows = json.loads(self._file(ref, "updates.json").read_text() or "{}")
@@ -223,7 +231,7 @@ class LocalPipelineOps:
             if up.kind == "temp_view":
                 shutil.rmtree(self.checkpoint(ref, n), ignore_errors=True)
                 todo += up.upstreams()
-        for name in (d.name, d.quarantine_name()):
+        for name in dict.fromkeys([*spec.with_asides([d.name]), d.quarantine_name()]):
             asset = self.asset(spec, name)
             if self.engine.table_exists(asset):
                 self.spark.sql(f"DROP TABLE IF EXISTS {self.engine.table_name(asset)}")

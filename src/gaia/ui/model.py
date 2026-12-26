@@ -1071,7 +1071,7 @@ READ_ACTIONS = frozenset(
         "columns_like",
         "decided_rules",
         "rows_left_out",
-        "history_lost",
+        "rebuild_loses",
         "after_note",
         "rule_matches",
         "rule_sql",
@@ -5168,34 +5168,49 @@ class AppModel:
 
         approve_full_refresh(self.g, pid, datasets, self.actor, note=note)
 
-    def history_lost(self, pid: str, datasets: list[str], env: str) -> list[leftout.Seen]:
-        """The rows a rebuild of these tables can't bring back, to look at before anyone accepts losing them
-        (D-274). ``rows`` None: Gaia can't tell which ones, and ``why`` says why. Raises when they can't be read."""
-        from gaia.services.pipelines import release
+    def rebuild_loses(self, pid: str, datasets: list[str], env: str) -> list[Row]:
+        """For each of these tables, the rows a rebuild can't bring back, to look at before anyone asks for it or
+        accepts losing them (D-274): ``seen``, or ``said`` when nothing would be lost. ``unread``: there are such
+        rows, or can be, and this person couldn't look at them."""
+        from gaia.services.pipelines import rebuild, release
         from gaia.services.pipelines.draft import running_spec
 
         spec = release.for_env(self.g, running_spec(self.g, pid, env), env)
         out = []
-        for name in datasets:
-            d = spec.dataset(name)
-            if d.scd_type != 2:
+        for x in rebuild.losses(self.g, spec, datasets, env):
+            seen, unread = [], bool(x.why_not)
+            if x.why_not:
                 why = (
-                    f"{name} keeps rows after its source has let them go. A rebuild only has what the source still "
-                    "holds, and Gaia can't tell beforehand which rows are missing there."
+                    f"Gaia can't compare {x.dataset} with its source, so it can't tell which rows a rebuild would lose: "
+                    f"{x.why_not.rstrip('. ')}. {rebuild.NOT_WITHOUT_A_COPY}"
                 )
-                out.append(leftout.Seen(why, 0, None))
-                continue
-            here = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=name)
-            part = leftout.Part(
-                f"Earlier versions of rows in {name}, and rows that ended because their source no longer has them",
-                f"SELECT * FROM {self.g.engine.table_name(here)} WHERE __END_AT IS NOT NULL",
-                asset=d.target or here.asset_id,
-            )
-            try:
-                out.append(self._left_out(part, "pipeline", pid))
-            except leftout.CantShow as e:  # nobody accepts losing what nobody could look at
-                said = str(e).replace("This leaves rows out", f"A rebuild loses rows of {name}", 1)
-                raise leftout.CantShow(said) from e
+                seen.append(leftout.Seen(why, 0, None))
+            for part in x.parts:
+                try:
+                    got = self._left_out(part, "pipeline", pid)
+                except leftout.CantShow as e:
+                    unread = True
+                    said = str(e).replace(
+                        "This leaves rows out", f"A rebuild can lose rows of {x.dataset}", 1
+                    )
+                    got = leftout.Seen(
+                        said.replace("has to approve it", "has to look first")
+                        + f" {rebuild.NOT_WITHOUT_A_COPY}",
+                        0,
+                        None,
+                    )
+                if got.rows is None or got.total:
+                    seen.append(got)
+            said = ""
+            if x.again:
+                said = (
+                    f"{x.dataset}: every load makes the whole table again, so a rebuild loses nothing more."
+                )
+            elif not seen:
+                said = f"{x.dataset}: a rebuild loses no rows." + (
+                    f" Gaia compared it with its source by {x.compared}." if x.parts and x.compared else ""
+                )
+            out.append({"dataset": x.dataset, "seen": seen, "said": said, "unread": unread})
         return out
 
     def can_approve_history_loss(self) -> bool:

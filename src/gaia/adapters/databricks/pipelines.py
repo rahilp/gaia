@@ -311,8 +311,21 @@ class DatabricksPipelineOps:
             blocked = [n for n in names if not spec.dataset(n).resettable()]
             if blocked:
                 raise FullRefreshRefused(f"full refresh isn't allowed for {', '.join(blocked)}")
-            return str(self.w.pipelines.start_update(ref.platform_id, full_refresh_selection=names).update_id)
+            tables = spec.with_asides(names)  # by plain name, like the code of the pipeline has them
+            return str(
+                self.w.pipelines.start_update(ref.platform_id, full_refresh_selection=tables).update_id
+            )
         return str(self.w.pipelines.start_update(ref.platform_id).update_id)
+
+    def files(self, path: str) -> list[str]:
+        out, todo = [], [path.rstrip("/")]
+        while todo:
+            for e in self.w.files.list_directory_contents(todo.pop()):
+                if e.is_directory:
+                    todo.append(str(e.path).rstrip("/"))
+                else:
+                    out.append(str(e.path).removeprefix(path.rstrip("/") + "/"))
+        return out
 
     def _errors(self, ref: DeployedRef, update_id: str) -> list[str]:
         return _said_once(
