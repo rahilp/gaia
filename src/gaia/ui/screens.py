@@ -82,11 +82,19 @@ from gaia.ui.session import (
 from gaia.ui.theme import CHART_COLORS
 
 
+@st.cache_resource(show_spinner=False)
+def _desk() -> desk.Desk:
+    """What the app is working on for people. It outlives ``_gaia``: when an admin saves a setting Gaia is built
+    again, and what somebody else was waiting for went with the old one, without a result or an error."""
+    return desk.Desk()
+
+
 @st.cache_resource(show_spinner="Connecting to Gaia...")
 def _gaia() -> Any:
     from gaia.services import app_logs
 
     g = build_app_gaia(config_from_env())
+    g.extras["desk"] = _desk()
     with contextlib.suppress(Exception):  # JSON logs to stderr and gaia_app_logs (D-148); never stops the app
         app_logs.configure(g, process="app")
     return g
@@ -2146,7 +2154,7 @@ RETIRE_EFFECT = {
 EXCEPTION_LABEL = {
     "admin_override": "Admin decided for the owner",
     "on_behalf": "Recorded for someone else",
-    "self_certified": "Defined and certified by one person",
+    "self_certified": "Defined and made official by one person",
     "self_promotion": "Reviewed and promoted by one person",
     "self_grant": "Gave themselves a role",
     "self_approval": "Approved their own work",
@@ -2736,7 +2744,7 @@ def _item_details(
             from gaia.ui import build
 
             got = build.kpi_day(m, [row], "item").get(item_id)
-            build.kpi_numbers_said(got)
+            build.kpi_numbers_said(m, got, str(row["source_asset"]), "item")
     if item_type == "kpi" and not ro and (used := m.kpi_uses([row]).get(item_id)):
         st.markdown(f"**Used:** {html.escape(used)}")
     if item_type == "dq_correction":
@@ -2925,6 +2933,8 @@ def _approved_words(row: Any, changed: bool, name: str = "") -> str:
         if changed and row.get("rule_type") and row.get("params_json"):  # the sentence it was saved with
             name = rule_words.said(row).rstrip(".")
     said = "Approved with your changes" if changed else "Approved"
+    if isinstance(row, dict) and row.get("kpi_id") and name:  # one word for it, here and in the library
+        return f"{said}: {name} is official now."
     return f"{said}: {name}." if name else f"{said}."
 
 
@@ -2979,9 +2989,9 @@ def _rule_next(m: AppModel, rule_id: str) -> str:
     if ap["pending"] and row["status"] in ("proposed", "needs_owner"):
         if ap["pending"] == "sql":
             return "The words are approved. " + (
-                "Next, check the SQL and approve it here."
+                "Next, check the formula and approve it here."
                 if ap["can_approve"]
-                else "Someone else approves the SQL next."
+                else "Someone else approves the formula next."
             )
         return "Your changes are saved. The words changed, so the business owner approves them first."
     if _item_back(rule_id) or st.session_state.get("item_from") not in (None, "Review queue", "Review item"):
@@ -3144,7 +3154,7 @@ def _decide(
     st.divider()
     on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
     if item_type == "business_rule":
-        yes = "Approve the SQL" if row.get("statement_approved_by") else "Approve the statement"
+        yes = "Approve the formula" if row.get("statement_approved_by") else "Approve the words"
     better = (advice or {}).get("edits") if not changed else None
     if (
         better
@@ -3739,16 +3749,16 @@ def _rule_halves(r: dict[str, Any], yours: str | None = None, alone: bool = Fals
     return "  \n".join(
         [
             half(
-                "Statement",
+                "Words",
                 r.get("statement_approved_by"),
                 r.get("statement_approved_at"),
                 "you" if yours == "statement" else "the business owner",
             ),
             half(
-                "SQL",
+                "Formula",
                 r.get("sql_approved_by"),
                 r.get("sql_approved_at"),
-                "you" if yours == "sql" else "you, after the statement" if yours and alone else "an engineer",
+                "you" if yours == "sql" else "you, after the words" if yours and alone else "an engineer",
             ),
         ]
     )
@@ -3780,15 +3790,16 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
     )
     st.markdown(f"> {r['statement']}")
     if r.get("expression_sql"):
-        st.code(str(r["expression_sql"]), language="sql", wrap_lines=True)
-    inputs = json.loads(r.get("inputs_json") or "[]")
-    if inputs:
-        _table(
-            _df(inputs, ["name", "term", "column"]).rename(
-                columns={"name": "Input", "term": "Business term", "column": "Column"}
-            ),
-            hide_index=True,
-        )
+        # the sentence is for everyone; the SQL opens by itself only for the person who is asked to approve it
+        with st.expander("The formula, in SQL", expanded=ap["pending"] == "sql" and ap["can_approve"]):
+            st.code(str(r["expression_sql"]), language="sql", wrap_lines=True)
+            if inputs := json.loads(r.get("inputs_json") or "[]"):
+                _table(
+                    _df(inputs, ["name", "term", "column"]).rename(
+                        columns={"name": "Input", "term": "Business term", "column": "Column"}
+                    ),
+                    hide_index=True,
+                )
     st.caption(
         f"{RULE_TYPE.get(str(r['rule_type']), r['rule_type'])} · from {_rule_from(r)}"
         + (f" · owner {r['owner']}" if r.get("owner") else "")
@@ -3830,7 +3841,7 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
         if ap["can_approve"]:
             if ask := asks.ask_for("business_rule", r):
                 st.markdown(asks.head(ask) + asks.outcome(ask), unsafe_allow_html=True)
-            label = "Approve the statement" if ap["pending"] == "statement" else "Approve the SQL"
+            label = "Approve the words" if ap["pending"] == "statement" else "Approve the formula"
             if (
                 st.button(label, key=f"br_ok_{rid}", type="primary")
                 and _guard(m.approve, "business_rule", rid) is not None
@@ -3839,10 +3850,10 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                 now = m.review.get("business_rule", rid) or {}
                 if m.rule_approvals({**r, **now})["can_approve"]:  # the same person may go on with the SQL
                     st.session_state["br_reopen"] = rid
-                    st.toast("The statement is approved. Now check the SQL.", icon=":material/check_circle:")
+                    st.toast("The words are approved. Now check the formula.", icon=":material/check_circle:")
                 else:
                     said = (
-                        "waits for an engineer to approve its SQL"
+                        "waits for an engineer to approve its formula"
                         if now.get("status") not in APPROVED_NOW
                         else "is approved"
                     )
@@ -3852,7 +3863,7 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             st.caption(
                 "Waiting for the business owner or a helper."
                 if ap["pending"] == "statement"
-                else "Waiting for someone else to approve the SQL, because you approved the statement."
+                else "Waiting for someone else to approve the formula, because you approved the words."
                 if ap["own_first"]
                 else "Waiting for an engineer."
             )
@@ -3874,7 +3885,7 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
                         _shut()
                         _run().clear()
                         st.session_state["br_reopen"] = rid
-                        st.toast("Saved as a new version. Its words are approved first, then its SQL.")
+                        st.toast("Saved as a new version. Its words are approved first, then its formula.")
                         st.rerun()
         if m.review.may(m.actor, r, "business_rule", "retire"):
             with st.popover("Retire it"):
@@ -4753,12 +4764,11 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
     elif t == "business_rule":
         title = e(str(r.get("name") or ""))
         sub = [e(RULE_TYPE.get(str(r.get("rule_type")), str(r.get("rule_type") or "")).split(" (")[0])]
-        if r.get("expression_sql"):
-            sub.append(_raw(r["expression_sql"]))
-        body = e(str(r.get("statement") or ""))
-        meta.append(
-            "Needs the statement approved" if not r.get("statement_approved_by") else "Needs the SQL approved"
-        )
+        from gaia.ui.browse import formula_fold
+
+        agreed = bool(r.get("statement_approved_by"))
+        body = e(str(r.get("statement") or "")) + formula_fold(r.get("expression_sql"), agreed)
+        meta.append("Needs the formula approved" if agreed else "Needs the words approved")
     elif t == "kpi":
         title = e(str(r.get("name") or ""))
         sub = [e(table)] if table else []
@@ -5378,7 +5388,7 @@ def _review_list(
     going = desk.going(m, f"approve_{key}")
     day: dict[str, dict[str, str]] = {}
     if kpis := [r for r in rows[start : start + page_size] if r["item_type"] == "kpi"]:
-        from gaia.ui.build import kpi_day
+        from gaia.ui.build import kpi_day, kpi_numbers_said
 
         day = kpi_day(
             m, kpis, f"wait_{key}", say=key.startswith("queue")
@@ -5394,8 +5404,7 @@ def _review_list(
                 c[0].markdown(f'<div class="gaia-meta">{html.escape(alone)}</div>', unsafe_allow_html=True)
             if t == "kpi" and (now := day.get(str(r["kpi_id"]))):
                 c[0].markdown(f"**{md_plain(now['says'])}**")
-                if now["copies"]:
-                    c[0].warning(now["copies"], icon=":material/content_copy:")
+                kpi_numbers_said(m, now, str(r["source_asset"]), f"{key}_{iid}", c[0])
             act = c[1].container(
                 horizontal=True, gap="small", horizontal_alignment="right", key=f"rcact_{key}_{iid}"
             )
@@ -5526,13 +5535,17 @@ def _wizard(
     right: Any = None,
     open_: frozenset[str] = frozenset(),
     moves: bool = True,
+    rest: str | None = None,
 ) -> None:
     """The steps in one slim bar, each a button, and the open one below it. ``right``: where "Next" goes, the
     end of the page's title. ``open_``: steps that draw their own panels; the others get one (D-176).
-    ``moves``: whether there is a Back button too, for a page that has one of its own."""
+    ``moves``: whether there is a Back button too, for a page that has one of its own. ``rest``: the step the page opens
+    on when none but the last is still open."""
     _just_started()
     key = f"wizard_{module}"
     first_open = next((i for i, s in enumerate(steps) if not s.done), len(steps) - 1)
+    if rest and first_open == len(steps) - 1:
+        first_open = [s.key for s in steps].index(rest)
     idx = min(int(st.session_state.get(key, first_open)), len(steps) - 1)
 
     def go(to: int) -> None:
@@ -6100,9 +6113,20 @@ def kpi_library() -> None:
     )
     _from_goal("KPI library", "semantics")
     lib = m.kpi_library()
+    steps = m.steps("semantics")
+    # publishing goes by itself: with nothing to decide, the page is the list of KPIs and the form for a new one
+    rest = None if lib["publishing"]["failed"] or lib["publishing"]["blocked"] else "library"
+    if (
+        m.kpi_tables()
+        and not m.read_only()
+        and head.button("Add your own KPI", key="kpi_add_own", icon=":material/add:")
+    ):
+        st.session_state["wizard_semantics"] = [s.key for s in steps].index("library")
+        st.session_state["kpi_add_here"] = True
+        st.rerun()
     _wizard(
         "semantics",
-        m.steps("semantics"),
+        steps,
         {
             "find": lambda: build.kpi_find(m, lib),
             "choose": lambda: build.kpi_choose(m, lib),
@@ -6111,6 +6135,7 @@ def kpi_library() -> None:
         },
         right=head,
         open_=frozenset({"find", "choose", "library", "publish"}),
+        rest=rest,
     )
 
 
@@ -6528,6 +6553,12 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         sql = st.text_input(
             "Calculation", str(k["expression_sql"]), help="An aggregate over the table, like SUM(AMT)."
         )
+        unit = st.text_input(
+            "Unit",
+            m.kpi_unit(k),
+            placeholder="minutes, USD, %, orders",
+            help="What the number is counted in.",
+        )
         picked = st.multiselect(
             "Break it down by",
             list(cols),
@@ -6544,9 +6575,10 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         st.session_state.pop(asks, None)
         old = str(k.get("business_definition") or "").strip()
         if sql.strip() != str(k["expression_sql"]).strip() and definition.strip() == old:
-            st.session_state[asks] = (sql, picked, definition, note, m.kpi_words(str(k["source_asset"]), sql))
+            said = m.kpi_words(str(k["source_asset"]), sql)
+            st.session_state[asks] = (sql, picked, definition, note, unit, said)
     if held := st.session_state.get(asks):  # the formula was changed and what it means wasn't
-        sql, picked, definition, note, said = held
+        sql, picked, definition, note, unit, said = held
         st.warning(
             "You changed the formula, and the definition still describes the one before."
             + (f" Gaia suggests: “{said}”" if said else " Change it above, or save it as it is."),
@@ -6556,7 +6588,7 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         new = bool(said) and bar.button("Save with these words", type="primary", key=f"{asks}_new")
         saved = new or bar.button("Save with the old words", key=f"{asks}_old")
         definition = said if new else definition
-    if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note)) is not None:
+    if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note, unit)) is not None:
         st.session_state.pop(asks, None)
         _formula_waits(row)
         if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
@@ -6590,10 +6622,10 @@ def _kpi_repair(m: AppModel, k: dict[str, Any]) -> None:
                     icon=":material/warning:",
                 )
         elif fix.get("same_number"):
-            st.caption("Tested: it publishes and gives the same number as the certified calculation.")
+            st.caption("Tested: it publishes and gives the same number as the official calculation.")
         else:
             st.warning(
-                "It publishes, but the certified calculation no longer runs, so Gaia couldn't compare the "
+                "It publishes, but the official calculation no longer runs, so Gaia couldn't compare the "
                 "numbers. Check that it means the same.",
                 icon=":material/warning:",
             )

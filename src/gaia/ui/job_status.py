@@ -6,6 +6,7 @@ running its button is off and the page says why, so nobody starts it twice.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import time
 from collections.abc import Mapping
@@ -17,6 +18,7 @@ import streamlit as st
 
 from gaia.services import autopilot
 from gaia.services.job_state import CANCELLED, DONE, FAILED, NEVER, NEVER_BEGAN, QUEUED, RUNNING, JobState
+from gaia.ui import desk, redraw
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
@@ -241,13 +243,16 @@ def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:
     was = m.job_signature(jobs)
     waits = any(s.state == RUNNING and s.waits for s in ui._run().get("job_states", {}).values())
     drawn = time.monotonic()
+    redraw.listen()
 
     @st.fragment(run_every=WATCH_SECONDS)
     def look() -> None:
         # the platform doesn't say when a run that waits begins, so the page looks at Gaia's own record now and then
         if m.job_signature(jobs) != was or (waits and time.monotonic() - drawn > WAIT_SECONDS):
-            ui._run().clear()
-            st.rerun()
+            key = hashlib.md5(repr(sorted(jobs)).encode(), usedforsecurity=False).hexdigest()[:8]
+            if redraw.when_free(f"job_{key}", "There is news on this page.", wait=desk.asked(m)):
+                ui._run().clear()
+                st.rerun()
 
     look()
 

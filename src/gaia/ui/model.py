@@ -519,7 +519,7 @@ def publish_reason(error: str) -> str:
     if "PERMISSION" in error.upper() or "PRIVILEGE" in error.upper():
         return f"Gaia isn't allowed to create the metric view ({text}). An admin needs to run the grants in Settings → Grants."
     if error.startswith("metric view returns"):
-        return f"The published view gives a different number than the certified calculation: {error}."
+        return f"The published view gives a different number than the official calculation: {error}."
     return text[:300]
 
 
@@ -1243,6 +1243,10 @@ READ_ACTIONS = frozenset(
         "kpi_value",
         "kpis_today",
         "kpis_about",
+        "kpi_unit",
+        "kpi_waits",
+        "kpi_copies_next",
+        "kpi_table_key",
         "kpi_copies",
         "kpi_uses",
         "kpi_like",
@@ -2173,7 +2177,7 @@ class AppModel:
                 "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None, match_step=0)  # fmt: skip
         for s in seen["sets"]:
             if s["open"] and s["may"] and s["in_use"]:
-                every = int(s["checks"].get("unclear") or 0) - s["decided"]
+                every = int(s["unclear"])  # what Match records says too
                 add(3, f"Decide {_n(s['open'], 'unclear pair')} for {s['row']['name']}",
                     "Gaia can't tell whether these are the same. Someone who knows them can."
                     + (f" These are the likeliest of {every:,}. The rest come after them." if every > s["open"] else ""),
@@ -2187,7 +2191,8 @@ class AppModel:
 
         if not sets.installed(self.g):
             return {"sets": [], "things": [], "silent": [], "looked": False}
-        counts = Counter((str(r["set_id"]), str(r["status"])) for r in self.g.store.select(sets.PAIRS))
+        kept = self.g.store.select(sets.PAIRS)
+        counts = Counter((str(r["set_id"]), str(r["status"])) for r in kept)
         out = []
         things = self.g.store.select(sets.THINGS, order_by="name")
         news = {
@@ -2199,6 +2204,8 @@ class AppModel:
                 continue  # Gaia took its own draft back: it is under "Nothing to match", with the reason
             sid, plan = str(row["set_id"]), sets.plan_of(row)
             use = sets.in_use(self.g, row)
+            mine = [r for r in kept if str(r["set_id"]) == sid]
+            off = use is None and row["status"] in (Status.REJECTED.value, Status.RETIRED.value)
             out.append(
                 {
                     "row": row,
@@ -2208,8 +2215,10 @@ class AppModel:
                     "news": news.get(sid) or "",
                     "written": _loads((use or {}).get("written_json"), {}) or {},
                     "undelivered": sets.undelivered(self.g, row),
-                    "open": counts[sid, sets.OPEN],
+                    "off": off,  # turned down, so its pairs are nobody's work
+                    "open": 0 if off else counts[sid, sets.OPEN],
                     "decided": counts[sid, sets.SAME] + counts[sid, sets.DIFFERENT],
+                    "unclear": 0 if off else sets.unclear(row, mine),
                     "may": sets.may_decide(self.review, self.actor, [s.asset for s in plan.sources]),
                 }
             )
@@ -2991,7 +3000,15 @@ class AppModel:
             return "nothing. No row counts for this formula, so check it before you approve."
         if isinstance(v, bool | str) or not isinstance(v, int | float | Decimal):
             return "no number. Check the formula before you approve."
-        return say(v, str(row.get("name") or ""), sql)
+        return say(v, str(row.get("name") or ""), sql, self.kpi_unit(row))
+
+    def kpi_unit(self, row: Row) -> str:
+        """What a KPI's number is counted in: as it was approved, else as its formula and its columns say."""
+        from gaia.services.semantics import units
+
+        if row.get("unit") is not None:
+            return str(row["unit"])
+        return units.guess_for(self.g, str(row["source_asset"]), str(row["expression_sql"]))
 
     def _kpi_hidden(self, asset: str, sql: str) -> str:
         """Why this person isn't shown what a formula comes to, or nothing. An amount added up from a private column
@@ -3077,7 +3094,7 @@ class AppModel:
                     kept.clear()
                 kept[key] = (time.monotonic(), seen)
             for kid, r in open_.items():
-                name, sql = str(r.get("name") or ""), formulas[kid]
+                name, sql, unit = str(r.get("name") or ""), formulas[kid], self.kpi_unit(r)
                 v = seen["values"].get(kid)
                 if kid in seen["why"]:
                     says = f"Gaia couldn't work it out. {seen['why'][kid]}"
@@ -3086,14 +3103,40 @@ class AppModel:
                 elif isinstance(v, bool | str) or not isinstance(v, int | float | Decimal):
                     says = "Today it gives no number"
                 else:
-                    says = f"Today {today.say(v, name, sql)}"
-                out[kid] = {"says": says, "copies": today.copies_said(self.g, asset, seen, kid, name, sql)}
+                    says = f"Today {today.say(v, name, sql, unit)}"
+                out[kid] = {
+                    "says": says,
+                    "copies": today.copies_said(self.g, asset, seen, kid, name, sql, unit),
+                }
         return out
 
-    def kpi_copies(self, asset: str, sql: str, name: str = "") -> str:
+    def kpi_copies(self, asset: str, sql: str, name: str = "", unit: str | None = None) -> str:
         """What exact copies of rows do to a formula that isn't saved yet."""
-        row = {"kpi_id": "new", "name": name, "source_asset": asset, "expression_sql": sql}
+        row = {"kpi_id": "new", "name": name, "source_asset": asset, "expression_sql": sql, "unit": unit}
         return self.kpis_today([row])["new"]["copies"]
+
+    def kpi_waits(self, kpi_id: str) -> bool:
+        row = items.get_current(self.g.store, "kpi", kpi_id)
+        return row is not None and row["status"] in WAITING
+
+    def kpi_copies_next(self, asset: str) -> tuple[str, str]:
+        """Where the extra copies in a KPI's table are settled (``today.copies_next``)."""
+        from gaia.services.semantics.today import copies_next
+
+        step, about = copies_next(self.g, asset)
+        if step == "use" and not any(str(k["source_asset"]) == asset for k in self._official_kpis()):
+            return "", ""  # nothing uses the table yet, so there is nothing to change over
+        return step, about
+
+    def kpi_table_key(self, asset: str) -> str:
+        """The columns that identify a row of a table, as far as Gaia knows."""
+        if not self.g.store.table_exists("gaia_table_keys"):
+            return ""
+        rows = self.g.store.select(
+            "gaia_table_keys", {"asset_id": asset, "kind": "primary", "is_current": True}
+        )
+        rows = [r for r in rows if r["status"] not in ("rejected", "retired")]
+        return " and ".join(str(c) for c in _loads(rows[0]["columns_json"], [])) if rows else ""
 
     def kpi_uses(self, rows: list[Row]) -> dict[str, str]:
         """KPI -> where it is used: its metric view, and who worked with this calculation when Gaia found it."""
@@ -4137,6 +4180,7 @@ class AppModel:
                 [d.get("expr", d) if isinstance(d, dict) else d for d in items.loads(dims, []) or []],
                 str(edits.get("business_definition", k.get("business_definition") or "")),
                 note or "",
+                edits.get("unit"),
             )
         if item_type == "business_rule":
             edits = self._sql_for_the_words(item_id, edits)
@@ -6946,7 +6990,13 @@ class AppModel:
         return accept_fix(self.g, self.review, kpi_id, self.actor, note)
 
     def fix_kpi(
-        self, kpi_id: str, expression_sql: str, dimensions: list[str], definition: str, note: str = ""
+        self,
+        kpi_id: str,
+        expression_sql: str,
+        dimensions: list[str],
+        definition: str,
+        note: str = "",
+        unit: str | None = None,
     ) -> Row:
         from gaia.services.semantics.decide import fix_kpi
 
@@ -6959,6 +7009,7 @@ class AppModel:
             dimensions=dimensions,
             definition=definition,
             note=note,
+            unit=unit,
         )
         return self._own_formula_too(row, note)
 
@@ -7193,7 +7244,7 @@ class AppModel:
                 words.strip()[:500],
                 show_value=self.can_view_values(asset),
             )
-            got["copies"] = self.kpi_copies(asset, got["expression_sql"], name.strip())
+            got["copies"] = self.kpi_copies(asset, got["expression_sql"], name.strip(), got["unit"])
             return got
         except BudgetExceeded as e:
             raise ValueError(
@@ -7225,6 +7276,7 @@ class AppModel:
         dimensions: list[str],
         *,
         by_gaia: bool = False,
+        unit: str | None = None,
     ) -> Row:
         """``by_gaia``: the formula is the one Gaia wrote from this person's words, unchanged."""
         from gaia.services.semantics.decide import define_kpi
@@ -7245,6 +7297,7 @@ class AppModel:
             definition=definition,
             dimensions=dimensions,
             by_gaia=by_gaia,
+            unit=unit,
         )
 
     def certify(
@@ -8026,7 +8079,7 @@ class AppModel:
                     "library",
                     "KPI library",
                     certified > 0 and kpi["waiting"] == 0,
-                    f"{certified} certified" + (f", {kpi['waiting']} waiting" if kpi["waiting"] else ""),
+                    f"{certified} official" + (f", {kpi['waiting']} waiting" if kpi["waiting"] else ""),
                 ),
                 Step(
                     "publish",

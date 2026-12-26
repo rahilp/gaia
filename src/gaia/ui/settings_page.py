@@ -1545,16 +1545,16 @@ def _schedules(m: AppModel, s: dict[str, Any], d: Draft) -> None:
             "Keep a Genie space written from approved work",
             gn.enabled,
             "sch_genie",
-            "Approved descriptions, meanings, relationships, rules and certified KPIs become a Genie space "
+            "Approved descriptions, meanings, relationships, rules and official KPIs become a Genie space "
             "people can ask in plain words. Gaia rewrites it when approved work changes. No model call of "
             "Gaia's own.",
         )
         score = switch(
-            "Score it with the certified KPIs",
+            "Score it with the official KPIs",
             gn.check,
             "sch_genie_check",
-            "At most once a day, Gaia asks Genie each certified KPI and counts how many it answers the way "
-            "the certified formula does.",
+            "At most once a day, Gaia asks Genie each official KPI and counts how many it answers the way "
+            "the official formula does.",
             disabled=not keep,
         )
         d.put("genie", enabled=keep, **({"check": score} if keep else {}))
@@ -2342,10 +2342,12 @@ def _schedules_differ(m: AppModel, drift: list[dict[str, Any]]) -> None:
 def _watch_update(m: AppModel, busy: list[str]) -> None:
     """Looks again by itself until the setup jobs that run now have ended, and then draws the page again."""
 
+    redraw.listen()
+
     @st.fragment(run_every=10)
     def look() -> None:
         now = [x for x in busy if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
-        if now != busy:
+        if now != busy and redraw.when_free("setup", "There is news on this page."):
             st.rerun(scope="app")
 
     look()
@@ -2549,7 +2551,7 @@ FIELDS = {
     ("quality", "corrected_schema"): "Put corrected tables in",
     ("notifications", "failure_emails"): "Email when a job fails",
     ("genie", "enabled"): "Keep a Genie space written from approved work",
-    ("genie", "check"): "Score the Genie space with the certified KPIs",
+    ("genie", "check"): "Score the Genie space with the official KPIs",
     ("genie", "share_with"): "Groups that can ask the Genie space",
     ("genie", "per_schema"): "Genie spaces with more than one schema",
     ("genie", "title"): "Genie space name",

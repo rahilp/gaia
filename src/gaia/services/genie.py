@@ -277,7 +277,7 @@ def _build(g: Gaia, ok: _Approved, pool: set[str], key: str, title: str) -> Buil
         space["benchmarks"] = {"questions": sorted(benchmarks, key=lambda x: x["id"])}
     description = (
         f"Written by Gaia from approved work: {len(chosen)} table{'' if len(chosen) == 1 else 's'}"
-        + (f" and {len(kpis)} certified KPI{'' if len(kpis) == 1 else 's'}" if kpis else "")
+        + (f" and {len(kpis)} official KPI{'' if len(kpis) == 1 else 's'}" if kpis else "")
         + ". Gaia rewrites it when approved work changes, so edits made here are replaced."
     )
     return Built(

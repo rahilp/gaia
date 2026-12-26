@@ -147,10 +147,11 @@ class KPIFormulaResponse(BaseModel):
 
 
 class KPIDraftResponse(BaseModel):
-    """Output of ``kpi_draft.v1``: a person's words as one KPI on one table, or a question."""
+    """Output of ``kpi_draft.v2``: a person's words as one KPI on one table, or a question."""
 
     expression_sql: WrittenSql | None = None  # None when the table can't answer it
     definition: str = ""
+    unit: str | None = None  # what the number is counted in
     dimensions: list[str] = Field(default_factory=list)
     question: str | None = None
 

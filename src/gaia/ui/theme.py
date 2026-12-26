@@ -952,6 +952,10 @@ def review_css() -> str:
   .rowrule {{ display: grid; grid-template-columns: 1fr 200px; gap: 20px; align-items: start; font-size: 13px; color: {MUTED}; }}
   .rowrule b {{ font-size: 14px; font-weight: 600; color: {INK}; margin-right: 8px; }}
   .rowrule p {{ color: {BODY}; margin: 5px 0 6px; font-size: 13px; }}
+  @keyframes fresh-in {{ from {{ visibility: hidden; }} to {{ visibility: visible; }} }}
+  [class*="st-key-fresh_"] {{ position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 1000; background: {OK_BG};
+    border-radius: 12px; padding: 8px 18px; box-shadow: 0 4px 16px rgba(0,0,0,.14); animation: fresh-in 0s .9s both; }}
+  .fold summary {{ cursor: pointer; font-size: 12px; color: {MUTED}; width: fit-content; }}
   .rowjob {{ display: grid; grid-template-columns: 1fr 170px; gap: 16px; align-items: center; font-size: 13px; color: {MUTED}; }}
   [class*="st-key-jobline_"] {{ flex-wrap: nowrap !important; }}
   [class*="st-key-jobline_"] > :first-child {{ min-width: 0; flex: 1 1 0 !important; }}

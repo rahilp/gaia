@@ -532,7 +532,7 @@ def yours(r: Mapping[str, Any]) -> str:
     """Said in place of the buttons to the person who wrote it, when someone else has to approve it (D-227)."""
     if r.get("statement_approved_by"):
         return (
-            '<div class="gaia-meta">You approved the words, so someone else checks the SQL: '
+            '<div class="gaia-meta">You approved the words, so someone else checks the formula: '
             f"{e(str(r.get('assigned_to') or 'an engineer'))}, or a Gaia admin.</div>"
         )
     who = str(r.get("assigned_to") or "the table's owner")

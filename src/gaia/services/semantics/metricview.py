@@ -35,7 +35,7 @@ DRIFT_QUESTION = "Someone changed this KPI in the metric view outside Gaia. Keep
 GONE_QUESTION = "This KPI isn't in its metric view any more, and Gaia didn't take it out. Put it back?"
 STAGING_SUFFIX = "__gaia_check"  # transient view a new definition is checked on before replace (D-129)
 log = logging.getLogger(__name__)
-_CERT = re.compile(r"\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")
+_CERT = re.compile(r"(?:\s*Unit: [^\n]{1,40}\.)?\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")
 
 
 class NotPublishable(RuntimeError):
@@ -160,7 +160,8 @@ def taken(g: Gaia, view: AssetRef, source_asset: str) -> str | None:
 
 def measure_comment(kpi: Row) -> str:
     certified = str(kpi.get("certified_at") or items.now())[:10]
-    return f"{kpi['business_definition']} Certified {certified}. Owner: {kpi['owner']}."
+    unit = f" Unit: {kpi['unit']}." if kpi.get("unit") else ""
+    return f"{kpi['business_definition']}{unit} Certified {certified}. Owner: {kpi['owner']}."
 
 
 def measure_entry(kpi: Row) -> dict[str, str]:

@@ -25,6 +25,7 @@ from gaia.services.quality.correct_sql import comparable
 from gaia.services.semantics.sql import formula_error, read_from
 
 log = logging.getLogger(__name__)
+PERCENT = "%"
 _SHARE = frozenset({"rate", "share", "percent", "percentage", "ratio"})
 
 
@@ -88,22 +89,24 @@ def numbers(g: Gaia, asset: str, formulas: Mapping[str, str]) -> dict[str, Any]:
 
 
 # --- in words ---------------------------------------------------------------------------------------------------
-def _bare(n: Any) -> Any:
+def bare(n: Any) -> Any:
     while isinstance(n, exp.Paren | exp.Cast | exp.TryCast | exp.Round | exp.Nullif | exp.Coalesce):
         n = n.this
     return n
 
 
-def _one_or_nothing(n: Any) -> bool:
-    """CASE WHEN … THEN 1 ELSE 0 END, or the same with IF."""
-    n = _bare(n)
+def one_or_nothing(n: Any) -> bool:
+    """CASE WHEN … THEN 1 ELSE 0 END, the same with IF, or just 1 for each row."""
+    n = bare(n)
+    if isinstance(n, exp.Literal):
+        return n.name in ("1", "1.0")
     if isinstance(n, exp.If):
         ends = [n.args.get("true"), n.args.get("false")]
     elif isinstance(n, exp.Case):
         ends = [*(x.args.get("true") for x in n.args.get("ifs") or []), n.args.get("default")]
     else:
         return False
-    said = [_bare(x) for x in ends if x is not None]
+    said = [bare(x) for x in ends if x is not None]
     return all(
         isinstance(x, exp.Null) or (isinstance(x, exp.Literal) and x.name in ("0", "1", "0.0", "1.0"))
         for x in said
@@ -112,13 +115,13 @@ def _one_or_nothing(n: Any) -> bool:
 
 def _counts(n: Any) -> str:
     """ "rows" or "things" for a count of rows or of different values, else nothing."""
-    n = _bare(n)
+    n = bare(n)
     if isinstance(n, exp.Mul):  # 1.0 * COUNT(…), written to get a fraction
-        ones = [x for x in (n.this, n.expression) if _bare(x).name in ("1", "1.0")]
-        n = _bare(n.expression if ones and ones[0] is n.this else n.this) if ones else n
+        ones = [x for x in (n.this, n.expression) if bare(x).name in ("1", "1.0")]
+        n = bare(n.expression if ones and ones[0] is n.this else n.this) if ones else n
     if isinstance(n, exp.Filter):
         n = n.this
-    if isinstance(n, exp.CountIf) or (isinstance(n, exp.Sum) and _one_or_nothing(n.this)):
+    if isinstance(n, exp.CountIf) or (isinstance(n, exp.Sum) and one_or_nothing(n.this)):
         return "rows"
     if isinstance(n, exp.Count):
         return "things" if isinstance(n.this, exp.Distinct) else "rows"
@@ -128,60 +131,103 @@ def _counts(n: Any) -> str:
 def is_share(sql: str) -> bool:
     """Whether a formula divides a part of the rows by all of them, so its number is a percentage."""
     try:
-        tree = _bare(sqlglot.parse_one(sql, dialect="databricks"))
+        tree = bare(sqlglot.parse_one(sql, dialect="databricks"))
     except Exception:
         return False
     if isinstance(tree, exp.Avg):
-        return _one_or_nothing(tree.this)
+        return one_or_nothing(tree.this)
     if not isinstance(tree, exp.Div):
         return False
     top, under = _counts(tree.this), _counts(tree.expression)
     if top == under == "things":  # members by shop isn't a share, active members of all members is
-        a, b = ({c.name.lower() for c in _bare(x).find_all(exp.Column)} for x in (tree.this, tree.expression))
+        a, b = ({c.name.lower() for c in bare(x).find_all(exp.Column)} for x in (tree.this, tree.expression))
         return bool(b) and b <= a
     return bool(top) and under == "rows"
 
 
-def say(value: Any, name: str = "", sql: str = "") -> str:
-    """A KPI's number for people: a share as a percentage, others with the digits that matter."""
+def is_fraction(sql: str) -> bool:
+    """Whether a formula divides and doesn't multiply by 100 itself, so that 0.12 is 12%."""
+    try:
+        tree = bare(sqlglot.parse_one(sql, dialect="databricks"))
+    except Exception:
+        return False
+    hundred = any(x.name in ("100", "100.0") for x in tree.find_all(exp.Literal))
+    return is_share(sql) or (isinstance(tree, exp.Div) and not hundred)
+
+
+def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:
+    """A KPI's number for people: a share as a percentage, others with the digits that matter and what they are
+    counted in."""
     v = float(value)
-    if 0 <= v <= 1 and (_SHARE & set(re.findall(r"[a-z]+", name.lower())) or (sql and is_share(sql))):
+    part = 0 <= v <= 1 and bool(_SHARE & set(re.findall(r"[a-z]+", name.lower())))
+    if unit in ("", PERCENT) and (
+        part or (0 <= v <= 1 and sql and is_share(sql)) or (unit and is_fraction(sql))
+    ):
         return f"{v:.1%}"
-    if abs(v) < 1 and v:
-        return f"{v:,.4g}"
-    return f"{v:,.2f}".rstrip("0").rstrip(".")
+    said = f"{v:,.4g}" if abs(v) < 1 and v else f"{v:,.2f}".rstrip("0").rstrip(".")
+    if unit in ("$", "€", "£"):
+        return f"-{unit}{said[1:]}" if said.startswith("-") else f"{unit}{said}"
+    return f"{said}{unit}" if unit == PERCENT else f"{said} {unit}".rstrip()
 
 
-def _leave_out(g: Gaia, asset: str) -> str:
-    """What a person does so that the copies no longer count, from where this table stands."""
-    found = []
-    if g.store.table_exists("gaia_dq_corrections"):
-        found = g.store.select(
-            "gaia_dq_corrections", {"asset_id": asset, "kind": "drop_copies", "is_current": True}
-        )
-    states = {str(r["status"]) for r in found}
-    use = "then choose Use the corrected data for this table's KPIs there"
-    if states & {"approved", "published"}:
-        return "Under Data quality, choose Use the corrected data for this table's KPIs"
-    if states & {"proposed", "needs_owner"}:
-        return f"Under Data quality, approve the correction that drops exact copies, {use}"
-    return (
-        "Under Data quality, approve or add the rule that the ID of this table is unique. When it fails, Gaia drafts the "
-        f"correction that drops the copies. Approve it, {use}"
-    )
+COPIES_NEXT = {
+    "use": "The correction that drops them is approved. Now this table's KPIs have to use the corrected data",
+    "approve": "The correction that drops them is ready. Approve it, and this table's KPIs can use the corrected data",
+    "again": "Someone turned down the correction that drops them. Open it to bring it back",
+    "rule": "Approve the rule that says the ID of this table is unique first. Gaia then drafts the correction that drops "
+    "the copies",
+    "run": "Gaia drafts the correction that drops them when it next checks this table",
+    "draft": "The table first needs a rule that says its ID is unique. Gaia then drafts the correction that drops the "
+    "copies",
+}
 
 
-def copies_said(g: Gaia, asset: str, seen: Mapping[str, Any], key: str, name: str = "", sql: str = "") -> str:
+def copies_next(g: Gaia, asset: str) -> tuple[str, str]:
+    """What is next so that the copies no longer count, one of ``COPIES_NEXT``, and the correction or rule it is
+    about."""
+
+    def rows(table: str, **where: Any) -> list[Row]:
+        if not g.store.table_exists(table):
+            return []
+        return g.store.select(table, {"asset_id": asset, "is_current": True, **where})
+
+    found = {
+        str(r["status"]): str(r["correction_id"]) for r in rows("gaia_dq_corrections", kind="drop_copies")
+    }
+    rules = {
+        str(r["status"]): str(r["rule_id"])
+        for r in rows("gaia_dq_rules", rule_type=["unique", "unique_combination"])
+    }
+    for step, states, of in (
+        ("use", ("approved", "published"), found),
+        ("approve", ("proposed", "needs_owner"), found),
+        ("again", ("rejected", "retired"), found),
+        ("run", ("approved", "published"), rules),
+        ("rule", ("proposed", "needs_owner"), rules),
+    ):
+        if hit := next((of[x] for x in states if x in of), None):
+            return step, hit
+    return "draft", ""
+
+
+def copies_said(
+    g: Gaia, asset: str, seen: Mapping[str, Any], key: str, name: str = "", sql: str = "", unit: str = ""
+) -> str:
     """What exact copies do to this KPI's number and what to do about them. Empty when they change nothing."""
     n, before, after = int(seen.get("copies") or 0), seen["values"].get(key), seen["without"].get(key)
-    if not n or before is None or after is None or say(before, name, sql) == say(after, name, sql):
+    if (
+        not n
+        or before is None
+        or after is None
+        or say(before, name, sql, unit) == say(after, name, sql, unit)
+    ):
         return ""
     table = AssetRef.parse(asset).table
     are = "row is an exact copy" if n == 1 else "rows are exact copies"
     return (
         f"{n:,} of the {int(seen['rows'] or 0):,} {are} of another row in {table}, so {'it counts' if n == 1 else 'they count'} "
-        f"twice. Without {'it' if n == 1 else 'them'} this KPI is {say(after, name, sql)}, not {say(before, name, sql)}. "
-        f"Gaia recommends leaving the extra copies out. {_leave_out(g, asset)}."
+        f"twice. Without {'it' if n == 1 else 'them'} this KPI is {say(after, name, sql, unit)}, not {say(before, name, sql, unit)}. "
+        f"Gaia recommends leaving the extra copies out. {COPIES_NEXT[copies_next(g, asset)[0]]}."
     )
 
 
@@ -199,7 +245,7 @@ def kind_of(name: str, sql: str = "") -> str:
     if said & {"average", "avg", "mean", "per"}:
         return KIND_AVERAGE
     try:
-        tree = _bare(sqlglot.parse_one(sql, dialect="databricks")) if sql else None
+        tree = bare(sqlglot.parse_one(sql, dialect="databricks")) if sql else None
     except Exception:
         tree = None
     return KIND_AVERAGE if isinstance(tree, exp.Avg | exp.Div) else KIND_TOTAL

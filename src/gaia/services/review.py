@@ -682,7 +682,7 @@ class ReviewService:
                 [
                     f"formula written by {actor.name}",
                     f"formula before: {was}",
-                    *(["the certified formula stays in use until this one is approved"] if certified else []),
+                    *(["the official formula stays in use until this one is approved"] if certified else []),
                 ]
             ),
             "rationale": "A person changed the formula, so it is approved before it is used.",
@@ -1148,7 +1148,7 @@ class ReviewService:
             note = (
                 "restored the approved value after drift"
                 if outside
-                else "kept the certified formula: the change was rejected"
+                else "kept the official formula: the change was rejected"
             )
         elif waits_again:
             note = f"back for review: {actor.name} rejected the change made on top of it"
