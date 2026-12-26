@@ -33,6 +33,7 @@ READS = {
     "paid": (SLIP, "AMT"),
     "shop_name": (SHOP, "SHOP_NAME"),
     "units": (LINE, "QTY"),
+    "pieces": (LINE, "QTY"),
     "receipt": (LINE, "SLIP_NO"),
     "bin_label": (BIN, "LABEL"),
 }
@@ -137,6 +138,31 @@ def test_the_advice_to_add_up_first_has_a_button_that_drafts_the_table(till):
     # its key keeps the name it has, so the table joins where slip_line did
     assert [(c.name, c.business_key) for c in new.model.columns] == [("slip_no", True), ("units", False)]
     assert m.add_up_first(units["mapping_id"])["project_id"] == made["project_id"]  # opened, not written over
+
+
+def test_the_table_that_adds_up_leaves_out_what_was_left_out_here(till):
+    """Lines a person had left out of the join were in the total, and a rejected join could give its key."""
+    from gaia.services.mapping import filters, summed
+    from gaia.services.mapping.joins import current_joins
+
+    g = till
+    p = create_project(g, "slips again", FIRST.replace("units", "pieces"), [SLIP, LINE], "eng")
+    propose(g, ["slips again"])
+    (j,) = [x for x in current_joins(g, p) if x["right_asset"] == LINE]
+    own = {"join_filter_sql": "slip_line.QTY > 1", "fix_json": "{}"}
+    g.store.update("gaia_map_joins", own, {"join_id": j["join_id"]})
+    f = filters.add_filter(g, p, LINE, "LINE_NO < 9", "No extra lines", "eng")
+    g.store.update("gaia_map_filters", {"status": "approved"}, {"filter_id": f["filter_id"]})
+    (row,) = [r for r in _live(g, "gaia_mappings", p.project_id) if r["target_column"] == "pieces"]
+    advice = items.dumps({"add_up_first": {"table": LINE, "column": "QTY"}})
+    g.store.update("gaia_mappings", {"validation_json": advice}, {"mapping_id": row["mapping_id"]})
+    made = AppModel(g, ADMIN).add_up_first(row["mapping_id"])
+    drafts = _live(g, "gaia_map_filters", made["project_id"])
+    assert {r["filter_sql"] for r in drafts} >= {"slip_line.QTY > 1", "slip_line.LINE_NO < 9"}
+    assert made["filters"] == 2 and all(r["status"] in items.WAITING for r in drafts)
+    g.store.update("gaia_map_joins", {"status": "rejected"}, {"join_id": j["join_id"]})
+    with pytest.raises(ValueError, match="which column"):
+        summed.described(g, p, {**row, "validation_json": advice})
 
 
 def test_a_built_table_joins_by_what_its_key_was_made_from(till):

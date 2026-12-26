@@ -7139,15 +7139,22 @@ class AppModel:
     def add_up_first(self, mapping_id: str) -> dict[str, Any]:
         """Start the table that adds this column's value up, as Gaia recommends. One that was started before is opened
         instead of written over."""
+        from gaia.services.mapping.filters import add_filter
         from gaia.services.mapping.project import load_project
-        from gaia.services.mapping.summed import described
+        from gaia.services.mapping.summed import described, left_out
 
         row = self.review.get("mapping", mapping_id)
-        name, text, asset = described(self.g, load_project(self.g, str(row["project_id"])), row)
+        project = load_project(self.g, str(row["project_id"]))
+        name, text, asset = described(self.g, project, row)
         there = next((p for p in self.mapping_projects() if str(p["name"]).lower() == name.lower()), None)
         if there:
             return {"project_id": str(there["project_id"]), "name": str(there["name"]), "run_id": None}
-        return self.create_mapping_project(name, text, [asset])
+        same_rows = left_out(self.g, project, asset)  # read first: nothing is made when this fails
+        made = self.create_mapping_project(name, text, [asset])
+        new = load_project(self.g, made["project_id"])
+        for sql, words in same_rows:
+            add_filter(self.g, new, asset, sql, words, self.actor.name, rows=True)
+        return {**made, "filters": len(same_rows)}
 
     def add_row_filter(self, project_id: str, asset_id: str, filter_sql: str, description: str) -> Row:
         """A row filter typed by a person: measured on the source, then proposed for review."""

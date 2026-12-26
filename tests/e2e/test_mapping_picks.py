@@ -253,6 +253,48 @@ def test_a_line_stays_until_a_person_answers_it_whatever_the_model_says_next(pk)
     assert not conditions.same("receipts paid in EUR", "receipts paid in USD")
 
 
+def test_a_condition_on_a_list_is_drafted_and_one_that_fails_stops_no_other(pk, monkeypatch):
+    from gaia.services.mapping import filters
+
+    say = "purpose: Count addresses that are not on the closed list. Use only BIL addresses.\n"
+    p = create_project(pk, "listed", TARGET + say, [ADDR], "eng")
+    c = {"confidence": 0.8, "reason": "x", "asset_id": ADDR}
+    both = [
+        {**c, "words": "Count addresses that are not on the closed list", "filter_sql": "STATE <> 'NY'"},
+        {**c, "words": "Use only BIL addresses", "filter_sql": "ADDR_TYPE = 'BIL'"},
+    ]
+    g = _with(pk, lambda _c: {"conditions": both})
+    add = filters.add_filter
+
+    def fails(g_, p_, aid, sql, *a, **kw):
+        if "NY" in sql:
+            raise ValueError("That filter doesn't work: read failed.")
+        return add(g_, p_, aid, sql, *a, **kw)
+
+    def drafted() -> list[str]:
+        rows = pk.store.select("gaia_map_filters", {"project_id": p.project_id, "is_current": True})
+        return [k for k in ("NY", "BIL") if any(k in r["filter_sql"] for r in rows)]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(filters, "add_filter", fails)
+        assert not propose(g, ["listed"]).errors
+    assert drafted() == ["BIL"]
+    left = AppModel(g, ADMIN).open_conditions(p.project_id)
+    assert [x["words"] for x in left] == [both[0]["words"]] and "couldn't measure" in left[0]["why"]
+    propose(g, ["listed"])
+    assert drafted() == ["NY", "BIL"] and AppModel(g, ADMIN).open_conditions(p.project_id) == []
+
+
+def test_words_that_can_keep_rows_or_choose_them_stay_open(pk):
+    say = "purpose: Count orders whose address is not in the address list.\n"
+    p = create_project(pk, "either", TARGET + say, [ADDR], "eng")
+    c = {"words": "Count orders whose address is not in the address list", "confidence": 0.8, "reason": "x"}
+    g = _with(pk, lambda _c: {"conditions": [{**c, "asset_id": ADDR, "filter_sql": "CITY IS NULL"}]})
+    for answers in (g, _with(pk, lambda _c: {"conditions": []})):  # until a person answers it
+        propose(answers, ["either"])
+        assert [x["why"] for x in AppModel(g, ADMIN).open_conditions(p.project_id)] == [conditions.EITHER]
+
+
 def test_a_condition_that_other_filters_cover_is_not_asked_again(pk):
     from gaia.services.mapping.filters import add_filter
 
