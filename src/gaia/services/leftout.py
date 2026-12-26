@@ -34,7 +34,7 @@ DECIDES = {
     "dq_correction": ("correction_id", "fix_hash"),
     "business_rule": ("expression_sql", "inputs_json"),
 }
-LOOK_FIRST = "Look at the rows this leaves out before you approve it."
+LOOK_FIRST = "Review the rows this leaves out before you approve it."
 
 
 class CantShow(ValueError):
@@ -208,7 +208,7 @@ def parts(g: Gaia, item_type: str, row: Row) -> list[Part]:
             raise
         raise ValueError(f"That filter doesn't work: {str(e).rstrip('.')}.") from e
     except KeyError as e:
-        raise CantShow(f"Gaia can't find what this was made from: {e.args[0] if e.args else e}.") from e
+        raise CantShow(f"What this was made from couldn't be found: {e.args[0] if e.args else e}.") from e
 
 
 def look(g: Gaia, part: Part, limit: int = SHOWN) -> tuple[int, list[Row]]:
@@ -254,7 +254,7 @@ def _filter(g: Gaia, row: Row) -> list[Part]:
             cond = applied(g, project, asset, str(row["filter_sql"]))[0]
         except ExprError as e:
             raise CantShow(
-                f"Gaia can't work out which rows this leaves out until a join reaches {name}. Settle that join first."
+                f"The rows this leaves out are unknown until a join reaches {name}. Decide that join first."
             ) from e
         return [
             Part(
@@ -387,7 +387,7 @@ def _code(g: Gaia, row: Row) -> list[Part]:
 
     plan = build_plan(g, load_project(g, pid))
     if isinstance(plan, list):
-        raise CantShow(f"Gaia can't work out the rows this code leaves out: {plan[0]}.")
+        raise CantShow(f"The rows this code leaves out can't be shown: {plan[0]}.")
     return of_plan(plan)
 
 
@@ -413,7 +413,7 @@ def _before_checks(g: Gaia, art: Row) -> str:
     names = [str(c) for c in report.get("columns") or []]
     cols = ", ".join(_q(c) for c in names)
     if not cols or not report.get("select_sql"):
-        raise CantShow("Generate the mapping code again first. Then Gaia can try this check on its rows.")
+        raise CantShow("Generate the mapping code again to test this check on its rows.")
     rows = [f"SELECT {cols} FROM (\n{report['select_sql']}\n) a"]
     if parts := [p for p in _code(g, art) if NO_KEY in p.why]:
         made = {c.name for c in load_project(g, str(art["project_id"])).model.columns}
@@ -520,7 +520,7 @@ def _check(g: Gaia, row: Row) -> list[Part]:
     )
     if art is None:
         raise CantShow(
-            f"Gaia can't find the mapping that fills {name}, so it can't try this check on its rows."
+            f"The mapping that fills {name} wasn't found, so this check can't be tested on its rows."
         )
     test = sqlsafe.render(sqlsafe.parse_one(str(row["expectation_sql"])))
     said = str(row.get("description") or row.get("expectation_name") or "this check").rstrip(". ")
@@ -549,7 +549,7 @@ def _rule(g: Gaia, row: Row) -> list[Part]:
     try:
         got = rule_counts.left_out(g, row)
     except rule_counts.CantCount as e:
-        raise CantTell(f"This rule leaves rows out, and Gaia can't show which. {e}") from e
+        raise CantTell(f"This rule leaves rows out, and they can't be shown. {e}") from e
     if got is None:
         return []
     asset, sql = got

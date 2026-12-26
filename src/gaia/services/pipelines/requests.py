@@ -62,7 +62,7 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
 
         check_create(g, pid, actor)
         if any(r["kind"] == "connect" for r in pending(g, pid)):
-            raise ValueError("Somebody already asked for this. It starts in a minute.")
+            raise ValueError("Already requested. It starts in a minute.")
     if kind == "promote":
         if (items.get_current(g.store, "pipeline", pid) or {}).get("status") == "retired":
             raise ReleaseError("This pipeline was retired. Reopen it before you release it.")
@@ -75,15 +75,15 @@ def _check(g: Gaia, pid: str, kind: str, actor: Actor, params: dict[str, Any]) -
             raise ReleaseError(why)
         second_promoter(g, pid, art, actor)  # refused here, not later in the job
         if left := undecided(g, pid):
-            raise ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")
+            raise ReleaseError(f"Decide {left} first. Nothing goes to production until then.")
     if kind == "run":
         if "prod" not in deployed(g, pid):
-            raise ReleaseError("Gaia hasn't deployed this pipeline to production, so it can't start it.")
+            raise ReleaseError("This pipeline isn't in production yet, so it can't be started.")
         if any(r["kind"] == "run" for r in pending(g, pid)):
-            raise ValueError("Somebody already asked for a run. It starts in a minute.")
+            raise ValueError("A run was already requested. It starts in a minute.")
     if kind == "full_refresh":
         if not params.get("datasets"):
-            raise ValueError("Pick at least one table to refresh.")
+            raise ValueError("Choose at least one table to refresh.")
         running_code(g, pid, str(params.get("env") or "dev"))  # refused here, not later in the job
     if kind in ("restore", "keep") and not p_drift(params):
         raise ValueError("Which change? (drift_id is missing)")
@@ -166,7 +166,7 @@ def ask_release(g: Gaia, pid: str, actor: Actor, note: str = "") -> bool:
     if why := not_run_in_dev(g, pid, art):
         raise ReleaseError(why)
     if open_ask(g, pid):
-        raise ValueError("Somebody already asked. It shows on every engineer's Home.")
+        raise ValueError("Already requested. It is listed on every engineer's Home.")
     rid = items.new_id()
     params = {"code_hash": art["code_hash"], "note": note.strip()}
     g.store.insert(
@@ -251,7 +251,7 @@ def _run(g: Gaia, r: dict[str, Any]) -> str:
     kind = str(r["kind"])
     if kind == "promote":
         if left := undecided(g, pid):  # it may have been reopened since the request, or asked before D-227
-            raise release.ReleaseError(f"Decide {left} first. Nothing goes to production with that open.")
+            raise release.ReleaseError(f"Decide {left} first. Nothing goes to production until then.")
         out = release.promote(g, pid, actor, note=str(p.get("note") or ""), replaces=p.get("replaces") or ())
         return out.pr_url or " ".join(out.messages) or out.action
     if kind == "connect":

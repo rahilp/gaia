@@ -74,8 +74,8 @@ def exempt_principals(g: Gaia) -> list[str]:
     me = _job_principal(g)
     if not me:
         raise CantPropose(
-            "Gaia couldn't tell who runs its jobs, so this would hide the data from Gaia too. Deploy the "
-            'Governance jobs, or turn off "Gaia\'s jobs see real values" in Settings.'
+            "The identity that runs Gaia's jobs is unknown, so this would hide the data from Gaia "
+            'too. Deploy the Governance jobs, or turn off "Gaia\'s jobs see real values" in Settings.'
         )
     out: list[str] = []
     p = g.cfg.pipelines
@@ -137,7 +137,7 @@ def mask(g: Gaia, asset_id: str, column: str, strategy: str, groups: list[str] |
     built = pipeline_masks.find(g, asset_id)
     if built and built.is_copy(asset_id):
         raise CantPropose(
-            f"This is a copy the pipeline keeps of {built.name}. Mask {built.name}, and this is masked with it."
+            f"The pipeline keeps this copy of {built.name}. Mask {built.name} to mask this copy too."
         )
     home = {"id": built.pipeline_id, "table": built.name} if built else None
     params: dict[str, Any] = {
@@ -162,7 +162,7 @@ def row_filter(
         for r in rules
     ]
     if any(not r["values"] for r in clean):
-        raise CantPropose("Say which values each group may see.")
+        raise CantPropose("Enter which values each group may see.")
     params = {
         "column": column,
         "rules": clean,
@@ -213,7 +213,7 @@ def problem(g: Gaia, c: Control, st: TableState) -> str | None:
         if st.holds(who, priv, "TABLE"):
             return None
         if st.holds(who, priv):
-            return f"{who} gets this access from the schema or catalog, so it has to be removed there."
+            return f"{who} gets this access from the schema or catalog. Remove it there."
         return f"{who} doesn't have this access."
     if c.kind == "owner":
         if str(st.owner or "").lower() == str(c.params["owner"]).lower():
@@ -233,8 +233,8 @@ def _built_problem(g: Gaia, c: Control, kind: str) -> str | None:
     t = pipeline_masks.find(g, c.asset_id)
     if t is None or not c.params.get("pipeline"):
         return (
-            f"This is a {kind} that Gaia's pipelines don't build. Its own pipeline would take a mask off again, so "
-            "add the mask in that pipeline's code."
+            f"Another pipeline builds this {kind} and would remove the mask. Add the mask in that "
+            "pipeline's code."
         )
     return pipeline_masks.problem(g, t)
 
@@ -245,12 +245,12 @@ def not_chosen(g: Gaia, c: Control) -> str | None:
     if c.operation == "remove":
         return None
     if c.kind == "policy_tag" and not c.params.get("tag"):
-        return "Set the tag your access policies look for first (Settings → Modules → Governance)."
+        return "First set the tag your access policies use (Settings → Modules → Governance)."
     if c.kind in ("mask", "row_filter") and not g.cfg.governance.policy_schema:
         what = "mask" if c.kind == "mask" else "filter"
-        return f"Choose where {what} functions are kept first (Settings → Modules → Governance)."
+        return f"First choose where {what} functions are kept (Settings → Modules → Governance)."
     if c.kind == "mask" and not c.params.get("clear_groups"):
-        return "Choose who sees real values first (Settings → Modules → Governance)."
+        return "First choose who sees real values (Settings → Modules → Governance)."
     return None
 
 
@@ -265,11 +265,11 @@ def _mask_problem(g: Gaia, c: Control, st: TableState) -> str | None:
     if c.params.get("strategy") not in gov.strategies_for(st.column_type(c.column_name)):
         return f"This mask doesn't work on a {st.column_type(c.column_name)} column."
     if live is not None and live.function != c.function:
-        return f"The column already has a mask Gaia didn't make ({live.function}). Gaia leaves it alone."
+        return f"The column already has a mask from outside Gaia ({live.function}). It stays as it is."
     if any(p.kind == "COLUMN_MASK" for p in st.policies or []):
         return (
-            "A tag-based mask policy already covers this table. A second mask can make Databricks block the "
-            "table, so tag the column for that policy instead."
+            "A tag-based mask policy already covers this table. A second mask can make Databricks "
+            "block the table. Tag the column for that policy instead."
         )
     if st.row_filter and str(c.column_name).lower() in {x.lower() for x in st.row_filter.columns}:
         return "The table's row filter uses this column, and Databricks doesn't allow a mask on it."
@@ -291,9 +291,9 @@ def _filter_problem(g: Gaia, c: Control, st: TableState) -> str | None:
             f"Rows can't be limited by a {st.column_type(col)} column. Choose a code, like a region or site."
         )
     if not c.params.get("rules") and not c.params.get("full_access_groups"):
-        return "Add at least one group, or nobody will see any rows."
+        return "Add at least one group. Without one, nobody sees any rows."
     if live is not None and live.function != c.function:
-        return f"The table already has a row filter Gaia didn't make ({live.function}). Gaia leaves it alone."
+        return f"The table already has a row filter from outside Gaia ({live.function}). It stays as it is."
     if live is not None and [x.lower() for x in live.columns] != [col.lower()]:
         return "The table's filter uses another column. Remove that filter first."
     if any(p.kind == "ROW_FILTER" for p in st.policies or []):
@@ -385,9 +385,9 @@ def read_state(g: Gaia, asset_id: str, *, grants: bool = False) -> TableState:
 
 # -- what it changes for people ----------------------------------------------------------------------------
 STOPS = (
-    "Everyday reports and queries keep running. Three special uses of the table stop: looking at it as it was on an "
-    "earlier date (time travel), copying it with CLONE, and sharing it with another company through Delta Sharing. If "
-    "nobody uses these, nothing stops for you."
+    "Everyday reports and queries keep running. Three uses of the table stop working: "
+    "viewing it as of an earlier date (time travel), copying it with CLONE, and sharing it "
+    "through Delta Sharing."
 )
 _OLD_WARNINGS = {"Time travel, clones and Delta Sharing stop working on the table.": STOPS}
 
@@ -578,7 +578,7 @@ def propose(g: Gaia, c: Control, actor: Actor, *, reason: str) -> Row:
     from gaia.services.review import ReviewService
 
     if not reason.strip():
-        raise CantPropose("Say why. The approver reads it.")
+        raise CantPropose("Enter a reason. The approver reads it.")
     roles = ReviewService(g.store, domains=lambda: g.cfg.ownership.domains).roles_for(actor, c.asset_id)
     if not roles & PROPOSERS:
         raise access.deny(
@@ -600,7 +600,7 @@ def propose(g: Gaia, c: Control, actor: Actor, *, reason: str) -> Row:
         c = c.model_copy(update={"asset_id": row["asset_id"]})
     current = items.get_current(g.store, ITEM, c.control_id())
     if current and current["status"] == Status.APPROVED.value:
-        raise CantPropose("A change here is approved and about to be applied. Try again when it's done.")
+        raise CantPropose("An approved change here is about to be applied. Try again when it's done.")
     st: TableState | None = None
     others: list[tuple[Control, TableState]] = []
     if not deferred(g):

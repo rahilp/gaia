@@ -121,7 +121,7 @@ def resolve(req: SystemRequest) -> Connector | None:
         return None
     if req.connector:
         if req.connector not in connectors():
-            raise ConnectError([f"Gaia doesn't know the connector {req.connector}."])
+            raise ConnectError([f"Unknown connector: {req.connector}."])
         return connectors()[req.connector]
     m = match(req.system)
     if m.connector and not m.sure:
@@ -208,9 +208,7 @@ def existing(g: Gaia, lands_in: str, names: list[str]) -> set[str]:
 
 WHOLE_KINDS = ("database", "mounted")
 # the form's hint and what it answers to an empty table are the same words
-WHOLE_SCHEMA = (
-    "To copy every table in a schema, add one row for it: fill in where the schema is, and leave Table empty."
-)
+WHOLE_SCHEMA = "To copy every table in a schema, add one row with the schema and leave Table empty."
 
 
 def parse(raw: dict[str, Any]) -> SystemRequest:
@@ -224,7 +222,7 @@ def parse(raw: dict[str, Any]) -> SystemRequest:
             said.append(
                 NO_SECRETS
                 if NO_SECRETS in x["msg"]
-                else "Give the system a name of at most 60 characters."
+                else "Use a system name of at most 60 characters."
                 if where == "name"
                 else f"{where or 'The form'}: {x['msg']}"
             )
@@ -236,12 +234,12 @@ def problems(g: Gaia, req: SystemRequest, c: Connector | None) -> list[str]:
     """What a person has to fix before this can be drafted, in their words."""
     out: list[str] = []
     if not slug(req.name):
-        out.append("Give the system a name with letters or numbers in it.")
+        out.append("Enter a system name with letters or numbers.")
     if not (req.system or req.connector):
-        out.append("Say what kind of system it is.")
+        out.append("Choose what kind of system it is.")
     parts = req.lands_in.split(".")
     if len(parts) != 2 or not all(_CONNECTION.match(p) for p in parts):
-        out.append("Say where the tables land, as catalog.schema.")
+        out.append("Enter where the tables land, as catalog.schema.")
     elif req.lands_in.lower() == f"{g.cfg.state.catalog}.{g.cfg.state.schema_}".lower():
         out.append("That schema holds Gaia's own tables. Choose another one.")
     if not req.tables:
@@ -251,14 +249,15 @@ def problems(g: Gaia, req: SystemRequest, c: Connector | None) -> list[str]:
         return out + _name_problems(g, req, "database")
     if c.kind != "mounted" and not _CONNECTION.match(req.connection):
         out.append(
-            "Name the connection in Databricks that holds, or will hold, the login. Letters, numbers, - and _."
+            "Enter the connection in Databricks that holds, or will hold, the login. Use letters, "
+            "numbers, - and _."
         )
     if c.needs_jar and not re.match(r"^/Volumes/[^/]+/[^/]+/[^/]+/.+\.jar$", req.jar_path):
         out.append(f"{c.name} needs its driver file in a volume: /Volumes/catalog/schema/volume/NQjc.jar.")
     if req.method == "change_log" and not c.change_log:
-        out.append(f"Gaia sets up the change log only for SQL Server. Read {c.name} on a schedule instead.")
+        out.append(f"The change log is supported only for SQL Server. Read {c.name} on a schedule instead.")
     if not re.match(r"^\S+(\s+\S+){5,6}$", req.schedule):
-        out.append("The schedule isn't one Databricks can read.")
+        out.append("Databricks can't read this schedule.")
     for t in req.tables:
         out += [f"{_first(_label(t))}: {p}" for p in _table_problems(req, c, t)]
     return out + _name_problems(g, req, c.kind)
@@ -299,7 +298,7 @@ def _table_problems(req: SystemRequest, c: Connector, t: SourceTable) -> list[st
             try:
                 sqlsafe.checked_expression(t.deleted_when)
             except sqlsafe.UnsafeSQL as e:
-                out.append(f"Gaia can't use the deleted-row condition: {str(e).rstrip('.')}.")
+                out.append(f"The deleted-row condition can't be used: {str(e).rstrip('.')}.")
     if not t.table and t.lands_as:
         out.append("a whole schema keeps its own table names, so leave the new name empty.")
     return out
@@ -314,11 +313,9 @@ def _name_problems(g: Gaia, req: SystemRequest, kind: str) -> list[str]:
             continue
         n = landing_name(t, kind)
         if not _NAME.match(n):
-            out.append(f"{_label(t)}: type the name it should have in Databricks, in plain letters.")
+            out.append(f"{_label(t)}: enter its name in Databricks, in plain letters.")
         elif n in seen:
-            out.append(
-                f"{_label(seen[n])} and {_label(t)} would both land as {n}. Give one of them another name."
-            )
+            out.append(f"{_label(seen[n])} and {_label(t)} would both land as {n}. Rename one of them.")
         else:
             seen[n] = t
     sid = system_id(req.name)
@@ -448,21 +445,19 @@ def _warnings(g: Gaia, req: SystemRequest, c: Connector) -> list[str]:
             f"Databricks lists this connector as {word}. A workspace admin may have to turn it on first."
         )
     if c.state == "unknown":
-        out.append(
-            "Gaia couldn't tell whether this connector is still in preview. Check its page before you rely on it."
-        )
+        out.append("This connector may still be in preview. Check its page before you rely on it.")
     if c.kind in ("database", "mounted") and req.method == "schedule":
         full = [t for t in req.tables if not t.changed_by]
         if full:
             out.append(
-                f"No changed-at column was given for {_some(full)}, so every load reads the whole table again. "
-                "That's fine for small tables."
+                f"No changed-at column was given for {_some(full)}, so every load reads the whole table "
+                "again. This suits small tables."
             )
         no_key = [t for t in req.tables if t.table and not t.keys and t.keep != "add"]
         if no_key:
             out.append(
-                f"No key columns were given for {_some(no_key)}. Databricks uses the source's own key if there is "
-                "one. Without one, rows that are exactly the same become a single row."
+                f"No key columns were given for {_some(no_key)}. Databricks uses the source's own key if "
+                "there is one. Without one, identical rows become a single row."
             )
         stay = [t for t in req.tables if not t.deleted_when]
         if stay:
@@ -474,14 +469,14 @@ def _warnings(g: Gaia, req: SystemRequest, c: Connector) -> list[str]:
             out.append("Rows whose changed-at column is empty aren't loaded.")
     if req.method == "change_log":
         out.append(
-            "The change log needs a second pipeline that runs all day on classic compute, so it costs money "
-            "between loads too."
+            "The change log needs a second pipeline that runs all day on classic compute, which "
+            "costs money between loads too."
         )
     whole = [t for t in req.tables if not t.table]
     if whole:
         out.append(
-            f"{_first(_some(whole))} is copied, and so is any table added there later, including ones with "
-            "personal data."
+            f"{_first(_some(whole))} is copied in full, including any table added later, even one "
+            "with personal data."
         )
     return out + list(c.notes)
 
@@ -531,8 +526,8 @@ def _steps(g: Gaia, req: SystemRequest, c: Connector | None) -> list[dict[str, s
             make.insert(0, f"CREATE CATALOG IF NOT EXISTS {_q(cat)};")
         step(
             "Your Databricks admin",
-            f"Create the {'catalog and the schema' if missing == 'catalog' else 'schema'} the tables land in, "
-            f"{req.lands_in}. Gaia can't find it in Databricks yet.",
+            f"Create the {'catalog and the schema' if missing == 'catalog' else 'schema'} the tables "
+            f"land in, {req.lands_in}. It isn't in Databricks yet.",
             "\n".join(make),
         )
     who = _jobs_run_as(g)
@@ -563,8 +558,8 @@ def _steps(g: Gaia, req: SystemRequest, c: Connector | None) -> list[dict[str, s
         else:
             step(
                 "Your Databricks admin",
-                f"In Catalog, add a connection of type {c.name} named {req.connection} and sign in there. The login "
-                "stays in Databricks. Gaia never sees it.",
+                f"In Catalog, add a connection of type {c.name} named {req.connection} and sign in there. "
+                "The login stays in Databricks.",
             )
             grants.insert(0, f"GRANT USE CONNECTION ON CONNECTION {_q(req.connection)} TO {who};")
         step("Your Databricks admin", "Let Gaia's jobs use it.", "\n".join(grants))
@@ -592,11 +587,12 @@ def plan(g: Gaia, req: SystemRequest) -> Plan:
     if c is None:
         m = match(req.system)
         said = [
-            f"Databricks has a ready-made connector for {m.by_hand}, but Gaia doesn't draft it. An engineer sets it "
-            "up in Databricks, under Data ingestion."
+            (
+                f"Databricks has a ready-made connector for {m.by_hand}. Gaia can't draft it, so an "
+                "engineer sets it up in Databricks, under Data ingestion."
+            )
             if m.by_hand
-            else m.say
-            or "Gaia knows no ready-made connector for this system, so your data team has to bring it in."
+            else m.say or "No ready-made connector was found for this system. Your data team loads it."
         ]
         return Plan(None, {"HANDOFF.md": _handoff(req, steps, said, kind)}, steps, said, landing)
     warnings = _warnings(g, req, c)
@@ -761,7 +757,7 @@ def approved(g: Gaia, sid: str) -> dict[str, Any]:
     if row is None:
         raise KeyError(f"no system {sid}")
     if row["connector"] == TEAM:
-        raise ReleaseError("Your data team brings this system in, so there's nothing for Gaia to create.")
+        raise ReleaseError("Your data team loads this system, so there is nothing to create here.")
     if row["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value):
         raise ReleaseError("An engineer approves the setup before it's created.")
     if code_hash(items.loads(row["files_json"], {})) != row["code_hash"]:
@@ -815,9 +811,9 @@ def create(g: Gaia, sid: str, actor: Actor) -> str:
             got = ops.connection_type(row["connection_name"])
             if got is None:
                 raise release.ReleaseError(
-                    f"Databricks has no connection {row['connection_name']} that Gaia can use, so nothing was created. "
-                    "Open the setup and do its first steps: add the connection in Databricks, sign in there and "
-                    "run the grants. An admin in Databricks can do this. Then try again."
+                    f"Databricks has no connection {row['connection_name']} that Gaia can use, so nothing was "
+                    "created. A Databricks admin does the first steps of the setup: add the connection, sign "
+                    "in there and run the grants. Then try again."
                 )
             if c.type and got.upper() != c.type:
                 raise release.ReleaseError(

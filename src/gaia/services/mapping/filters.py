@@ -326,7 +326,9 @@ def _count_again(
 def set_no_match(g: Gaia, project: Project, row: dict[str, Any], stay: bool, actor: str) -> dict[str, Any]:
     """A person says what becomes of the main rows that have no match in the table this waiting filter reads."""
     if row["status"] not in items.WAITING or not leaves_rows(row):
-        raise ValueError("Only a filter that still waits can be changed here. Add a new one instead.")
+        raise ValueError(
+            "Only a filter that is waiting for review can be changed here. Add a new one instead."
+        )
     return _count_again(g, project, row, stay, f"user:{actor}", ActorType.USER)
 
 

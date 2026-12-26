@@ -277,15 +277,16 @@ def keep(g: Gaia, drift_id: str, actor: Actor, *, note: str = "") -> None:
         )
     if masks.out_of_step(g, pid, code):
         raise ReleaseError(
-            "This code isn't in step with the masks the security role approved. Restore the approved code, or "
-            "draft the pipeline again. To take a mask off, propose removing it in Governance."
+            "This code doesn't match the masks the security role approved. Restore the approved "
+            "code, or draft the pipeline again. To take a mask off, propose removing it in "
+            "Governance."
         )
     cur = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
     base = expected_artifact(g, pid, env)  # the version that was edited
     if cur and base and cur["status"] in items.WAITING and int(cur["version"]) > int(base["version"]):
         raise ReleaseError(
-            "A newer version of this code waits for a decision, and keeping the edit would take its place. Approve "
-            "or reject that version first."
+            "A newer version of this code is waiting for a decision, and keeping the edit would "
+            "replace it. Approve or reject that version first."
         )
     row = {
         **(cur or {}),

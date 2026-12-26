@@ -73,7 +73,7 @@ def _approved(g: Gaia, pid: str) -> dict[str, Any]:
     if why := _decided_since(g, pid, files):
         raise ReleaseError(why)
     if content_hash(files) != art["code_hash"]:
-        raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
+        raise ReleaseError("The stored code doesn't match the approved code. Draft and review it again.")
     return art
 
 
@@ -83,7 +83,7 @@ def running_code(g: Gaia, pid: str, env: str) -> dict[str, Any]:
     if art is None or art["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value):
         return _approved(g, pid)
     if content_hash(items.loads(art["files_json"], {})) != art["code_hash"]:
-        raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
+        raise ReleaseError("The stored code doesn't match the approved code. Draft and review it again.")
     return art
 
 
@@ -440,7 +440,11 @@ def deploy_dev(
     else:
         out.messages = [
             f"The run in dev {'was canceled' if state == 'CANCELED' else 'failed'}. "
-            + (plain_error(err) if err else "Databricks gave no reason; its pipeline page has the event log.")
+            + (
+                plain_error(err)
+                if err
+                else "Databricks gave no reason. See the event log on its pipeline page."
+            )
         ]
     _record(
         g,
@@ -1122,7 +1126,7 @@ def full_refresh(
     home = running_spec(g, pid, env)
     spec = for_env(g, home, env)
     if gone := [n for n in datasets if n != "*" and n not in {d.name for d in spec.published()}]:
-        raise ReleaseError(f"The version that runs there doesn't build {', '.join(gone)}.")
+        raise ReleaseError(f"The deployed version doesn't build {', '.join(gone)}.")
     names = [d.name for d in spec.published()] if datasets == ["*"] else datasets
     locked = [n for n in names if not spec.dataset(n).resettable()]
     open_code: dict[str, str] = {}
@@ -1149,8 +1153,10 @@ def full_refresh(
             )
         if not others:
             raise ReleaseError(
-                f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today and loses "
-                "older history. "
+                (
+                    f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today. "
+                    "Older history is lost. "
+                )
                 + (
                     "Accept that first"
                     if both
