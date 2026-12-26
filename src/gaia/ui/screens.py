@@ -6644,6 +6644,9 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         definition = said if new else definition
     if saved and (row := _guard(m.fix_kpi, kid, sql, picked, definition, note, unit)) is not None:
         st.session_state.pop(asks, None)
+        if unit and row.get("unit") is not None and unit == m.kpi_unit(k) != str(row["unit"]):
+            now = f"is now “{row['unit']}”" if row["unit"] else "is now empty"
+            st.toast(f"The unit {now}, because the formula changed. You can set another one.")
         _formula_waits(row)
         if not _waits(row) and m.g.cfg.publish.mode != "auto_on_approve" and m.can_run_jobs():
             m.start_job(PUBLISH_JOB, again=True)

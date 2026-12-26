@@ -71,7 +71,7 @@ PUBLISHER = "gaia:publisher"
 MAX_VALUES = 200  # more different bad values than this and they can't be looked at one by one
 MAX_ASKED = 60
 MAX_FILL_COLUMNS = 8
-MAX_FILL_OFFERED = 40  # columns tried when a person fills blanks by hand, one count each
+MAX_FILL_OFFERED = 40  # columns counted in one read when a person fills blanks by hand
 PREVIEW = 8
 SURE_CHANCE = 10.0  # how many agreements beyond chance prove that one column decides another
 APPROVED = (Status.APPROVED.value, Status.PUBLISHED.value)
@@ -111,7 +111,10 @@ def installed(g: Gaia) -> bool:
 
 
 def fix_hash(rule_id: str, c: Correction) -> str:
-    text = items.dumps([rule_id, c.kind, (c.column or "").lower(), c.params])
+    """What the correction does. The usual range a swap goes by comes from today's rows and moves with each load, so
+    it isn't a part of it: a person who turned the swap down turned it down for good."""
+    params = {k: v for k, v in c.params.items() if (c.kind, k) != ("swap", "near")}
+    text = items.dumps([rule_id, c.kind, (c.column or "").lower(), params])
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
@@ -892,17 +895,20 @@ def _propose(g: Gaia, row: Row, *, actor: str, actor_type: ActorType) -> bool:
     waiting = _for_rule(g, row["rule_id"], items.WAITING)
     if any(_by_person(r) for r in waiting) and not _by_person(row):
         return False
-    if same := next((r for r in waiting if r["fix_hash"] == row["fix_hash"]), None):
-        keep = ("before_failed", "after_failed", "rows_checked", "summary", "preview_json", "evidence_json")
+
+    def alike(r: Row) -> bool:  # worked out again: an earlier version made the stored hash in another way
+        return bool(fix_hash(str(r["rule_id"]), from_row(r)) == row["fix_hash"])
+
+    if same := next((r for r in waiting if alike(r)), None):
+        keep = ["before_failed", "after_failed", "rows_checked", "summary", "preview_json", "evidence_json"]
+        keep += ["params_json", "fix_hash"]  # the usual range these numbers were counted with
         g.store.update(  # today's numbers for the same draft: no decision changes
             TABLE,
             {k: row[k] for k in keep},
-            {"correction_id": same["correction_id"], "version": same["version"]},
+            {"correction_id": same["correction_id"], "version": same["version"], "status": same["status"]},
         )
         return False
-    if not _by_person(row) and any(
-        r["fix_hash"] == row["fix_hash"] for r in _for_rule(g, row["rule_id"], OFF)
-    ):
+    if not _by_person(row) and any(alike(r) for r in _for_rule(g, row["rule_id"], OFF)):
         return False
     prev = waiting[0] if waiting else None
     try:
@@ -1175,17 +1181,18 @@ def _fills(g: Gaia, schema: TableSchema, source: str, col: ColumnSchema, blank_t
     never share the value of a table's own number."""
     v = f"(CASE WHEN trim(CAST({_q(col.name)} AS STRING)) = '' THEN NULL ELSE {_q(col.name)} END)"
     v = v if blank_text else _q(col.name)
-    others = [c for c in schema.columns if c.name != col.name and is_scalar(c.data_type)][:MAX_FILL_OFFERED]
-    if not others:
-        return {}
-    # one read of the table for all columns: one read each kept a person waiting for a minute on a wide table
-    pairs = ", ".join(f"{i}, CAST({_q(c.name)} AS STRING)" for i, c in enumerate(others))
-    rows = g.engine.sql(
-        f"SELECT c, SUM(b) AS n FROM (SELECT c, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS b FROM "
-        f"(SELECT {v} AS v, stack({len(others)}, {pairs}) AS (c, k) FROM {source}) WHERE k IS NOT NULL "
-        f"GROUP BY c, k HAVING COUNT(v) >= 2 AND MIN(v) = MAX(v)) GROUP BY c"
-    )
-    out = {others[int(r["c"])].name: int(r["n"] or 0) for r in rows}
+    others = [c for c in schema.columns if c.name != col.name and is_scalar(c.data_type)]
+    out: dict[str, int] = {}
+    # one read of the table for many columns: one read each kept a person waiting for a minute on a wide table
+    for at in range(0, len(others), MAX_FILL_OFFERED):
+        some = others[at : at + MAX_FILL_OFFERED]
+        pairs = ", ".join(f"{i}, CAST({_q(c.name)} AS STRING)" for i, c in enumerate(some))
+        rows = g.engine.sql(
+            f"SELECT c, SUM(b) AS n FROM (SELECT c, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS b FROM "
+            f"(SELECT {v} AS v, stack({len(some)}, {pairs}) AS (c, k) FROM {source}) WHERE k IS NOT NULL "
+            f"GROUP BY c, k HAVING COUNT(v) >= 2 AND MIN(v) = MAX(v)) GROUP BY c"
+        )
+        out |= {some[int(r["c"])].name: int(r["n"] or 0) for r in rows}
     return dict(sorted(((k, n) for k, n in out.items() if n), key=lambda x: -x[1]))
 
 

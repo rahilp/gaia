@@ -1526,6 +1526,7 @@ class AppModel:
         self.review.mapping_edit = self._mapping_edit
         self.review.rule_check = self._rule_check
         self.review.formula_check = self._formula_check
+        self.review.unit_after = self._unit_after
         self._tried: tuple[str, Any] | None = (
             None  # the rule the last approval ran on the data, and its result
         )
@@ -1550,6 +1551,11 @@ class AppModel:
         from gaia.services.semantics.sql import checked_formula
 
         return checked_formula(self.g, str(row["source_asset"]), sql)
+
+    def _unit_after(self, row: Row, sql: str) -> Row:
+        from gaia.services.semantics.decide import unit_after
+
+        return unit_after(self.g, row, sql)
 
     def _mapping_edit(self, row: Row, sql: str) -> Row:
         from gaia.services.mapping.reads import after_edit
@@ -2563,7 +2569,8 @@ class AppModel:
             "type": item_type,
             "row": row,
             "asset": row.get(t.asset_sql) if t.asset_sql in row else None,
-            "editable": list(t.editable),
+            # a unit can't be saved before the update that adds it has run
+            "editable": [f for f in t.editable if (item_type, f) != ("kpi", "unit") or self.keeps_units()],
             "evidence": _loads(row.get("evidence_json"), []) or [],
             "history": hist,
             "bulk_allowed": item_type not in NO_BULK,
@@ -10991,10 +10998,20 @@ class AppModel:
         from gaia.services.rule_inputs import work_out
 
         mine = set(self.assets())
+        rows = [
+            r
+            for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
+            if r["asset_id"] in mine
+        ]
+        # a column whose meaning was turned down is still a column, and so is one without a meaning yet: without
+        # them a name that several tables have looked as if only one had it
+        if unread := sorted(mine - {str(r["asset_id"]) for r in rows}):
+            rows += self.g.store.select("gaia_profiles", {"asset_id": unread})
         columns = {
             f"{r['asset_id']}.{ref_of(str(r['column_name']))}": r.get("business_name")
-            for r in self.g.store.select("gaia_column_meanings", {"is_current": True})
-            if r["asset_id"] in mine and r["status"] not in ("rejected", "retired")
+            if r.get("status") not in ("rejected", "retired")
+            else None
+            for r in rows
         }
         return work_out(sql, columns, table=table, known=known)
 

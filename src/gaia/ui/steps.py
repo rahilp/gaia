@@ -792,6 +792,14 @@ def decided_rules(m: AppModel) -> None:
             _draw_foot("dr", len(found), RULES_PAGE)
 
 
+def took_back(stats: dict[str, Any]) -> str:
+    """The drafts the last check withdrew, so a rule that waited yesterday isn't gone without a word."""
+    n = int(stats.get("taken_back") or 0)
+    if not n:
+        return ""
+    return f" The last check also took back {n:,} drafted rule{' that no longer fits' if n == 1 else 's that no longer fit'} your data."
+
+
 def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
     q, names, scores = m.quality(), m.table_names(), m.table_scores()
     rules = [r for r in q["results"] if not str(r["rule_id"]).startswith("stat:")]
@@ -862,9 +870,12 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
                 m,
                 "gaia-dq-run",
                 "Run checks",
-                f"Runs the {live} approved rule{'' if live == 1 else 's'} against today's data."
-                if live
-                else "Checks run once there are approved rules.",
+                (
+                    f"Runs the {live} approved rule{'' if live == 1 else 's'} against today's data."
+                    if live
+                    else "Checks run once there are approved rules."
+                )
+                + took_back(m.last_stats("gaia-dq-run")),
                 "Run approved rules",
                 primary=True,
             )

@@ -145,6 +145,55 @@ def is_share(sql: str) -> bool:
     return bool(top) and under == "rows"
 
 
+def _in_percent(n: Any) -> bool:
+    """Whether every value this CASE or IF gives is 0 or 100, like ``one_or_nothing`` in percent."""
+    if isinstance(n, exp.Case):
+        ends = [*(x.args.get("true") for x in n.args.get("ifs") or []), n.args.get("default")]
+    else:
+        ends = [n.args.get("true"), n.args.get("false")]
+    said = [bare(x) for x in ends if x is not None]
+    return all(
+        isinstance(x, exp.Null) or (isinstance(x, exp.Literal) and x.name in ("0", "0.0", "100", "100.0"))
+        for x in said
+    )
+
+
+def _scale(x: Any) -> int:
+    """1 when this number multiplies the result of its formula by 100, -1 when it divides it by 100, else 0. The
+    100 of "weight > 100" is only what rows are compared with."""
+    if x.is_string or x.name not in ("100", "100.0", "0.01"):
+        return 0
+    n, up = x, x.parent
+    while isinstance(up, exp.Paren | exp.Cast | exp.TryCast):
+        n, up = up, up.parent
+    by = 0
+    if isinstance(up, exp.Mul) or (isinstance(up, exp.Div) and up.expression is n):
+        by = 1 if isinstance(up, exp.Mul) == (x.name != "0.01") else -1
+        n, up = up, up.parent
+    elif isinstance(up, exp.If | exp.Case) and x.name != "0.01" and n is not up.this:
+        case = up.parent if isinstance(up, exp.If) and isinstance(up.parent, exp.Case) else up
+        by, n, up = int(_in_percent(case)), case, case.parent
+    while up is not None:
+        if isinstance(up, exp.Predicate | exp.Where):
+            return 0
+        if isinstance(up, exp.Div | exp.SafeDivide) and up.expression is n:
+            by = -by
+        n, up = up, up.parent
+    return by
+
+
+def _times_hundred(tree: Any) -> bool:
+    return sum(_scale(x) for x in tree.find_all(exp.Literal)) > 0
+
+
+def in_percent(sql: str) -> bool:
+    """Whether a formula multiplies by 100 itself, so that its 0.4 is 0.4%."""
+    try:
+        return _times_hundred(sqlglot.parse_one(sql, dialect="databricks"))
+    except Exception:
+        return False
+
+
 def is_fraction(sql: str) -> bool:
     """Whether a formula divides a part by its whole and doesn't multiply by 100 itself, so that 0.12 is 12%. An
     average of percentages (a sum over a count, or weighted by what it is divided by) is in percent already."""
@@ -152,7 +201,7 @@ def is_fraction(sql: str) -> bool:
         tree = bare(sqlglot.parse_one(sql, dialect="databricks"))
     except Exception:
         return False
-    hundred = any(x.name in ("100", "100.0") for x in tree.find_all(exp.Literal))
+    hundred = _times_hundred(tree)
     if is_share(sql):
         return True
     if isinstance(tree, exp.Add | exp.Sub):  # 1 - cost / sales
@@ -179,6 +228,7 @@ def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:
     part = 0 <= v <= 1 and bool(_SHARE & set(re.findall(r"[a-z]+", name.lower())))
     if unit.startswith(f"{PERCENT} "):  # "% of sales"
         return f"{say(value, name, sql, PERCENT)}{unit[1:]}"
+    part = part and not in_percent(sql)
     if unit in ("", PERCENT) and (
         part or (0 <= v <= 1 and sql and is_share(sql)) or (unit and is_fraction(sql))
     ):

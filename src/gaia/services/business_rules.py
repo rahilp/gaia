@@ -314,6 +314,8 @@ def _changed(row: Row, edits: Row, who: str, looked: bool) -> list[str]:
     """The evidence after a change. ``looked``: the SQL was given with the new words, changed or not, so the two
     belong together."""
     from gaia.domain import own_words
+    from gaia.domain.business_rules import HOLDS_ELSEWHERE
+    from gaia.services.rule_drafting import OTHER_ROWS
 
     old = [str(x) for x in items.loads(row.get("evidence_json"), []) or []]
     wrote = own_words.WROTE.format(who=who)
@@ -322,6 +324,10 @@ def _changed(row: Row, edits: Row, who: str, looked: bool) -> list[str]:
     else:
         out = [x for x in old if x != SQL_BEHIND or "expression_sql" not in edits]
         out += [f"{who} changed this"]
+    if "expression_sql" in edits:
+        out = [x for x in out if x != OTHER_ROWS]
+        if row.get("rule_type") == "validation" and HOLDS_ELSEWHERE.fullmatch(str(edits["expression_sql"])):
+            out.append(OTHER_ROWS)
     if "statement" in edits and row.get("expression_sql") and not looked:
         out.append(SQL_BEHIND)
     out += [f"{_WAS[k]}: {row[k]}" for k in _WAS if k in edits and row.get(k)]
