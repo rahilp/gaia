@@ -973,6 +973,7 @@ WRITE_ACTIONS = frozenset(
         "fix_join",
         "add_row_filter",
         "draft_row_filter",
+        "settle_condition",
         "save_ref_values",
         "import_target_yaml",
         "create_mapping_project",
@@ -1244,6 +1245,9 @@ READ_ACTIONS = frozenset(
         "mapping_waiting",
         "name_from_sources",
         "existing_tables",
+        "open_conditions",
+        "built_by_gaia",
+        "find_table",
         "about_existing",
         "name_taken",
         "blank_required",
@@ -5794,6 +5798,7 @@ class AppModel:
 
     def fix_join(self, join_id: str) -> Row:
         """Gaia tries to fix a join that multiplies rows; the fixed join goes back for review (D-160)."""
+        from gaia.services.mapping import affected
         from gaia.services.mapping.joinfix import fix_join
         from gaia.services.mapping.project import load_project
 
@@ -5802,7 +5807,11 @@ class AppModel:
         row = items.get_current(self.g.store, "map_join", join_id)
         if row is None:
             raise KeyError(f"no join {join_id}")
-        return fix_join(self.g, load_project(self.g, str(row["project_id"])), join_id)
+        project = load_project(self.g, str(row["project_id"]))
+        before = affected.plan_now(self.g, project) if affected.approved_over_rows(self.g, project) else None
+        out = fix_join(self.g, project, join_id)
+        affected.note_on_join(self.g, project, join_id, before)
+        return out
 
     def revise_join(
         self,
@@ -5813,6 +5822,7 @@ class AppModel:
         fix: str | None = None,
     ) -> Row:
         """Apply a fan-out fix, a join filter or a join type; the join is measured again and goes back for review."""
+        from gaia.services.mapping import affected
         from gaia.services.mapping.joins import revise_join
         from gaia.services.mapping.project import load_project
 
@@ -5823,15 +5833,36 @@ class AppModel:
         row = items.get_current(self.g.store, "map_join", join_id)
         if row is None:
             raise KeyError(f"no join {join_id}")
-        return revise_join(
+        project = load_project(self.g, str(row["project_id"]))
+        before = affected.plan_now(self.g, project) if affected.approved_over_rows(self.g, project) else None
+        out = revise_join(
             self.g,
-            load_project(self.g, str(row["project_id"])),
+            project,
             join_id,
             self.actor.name,
             join_type=join_type,
             join_filter_sql=join_filter_sql,
             fix=fix,
         )
+        affected.note_on_join(self.g, project, join_id, before)
+        return out
+
+    def open_conditions(self, project_id: str) -> list[dict[str, str]]:
+        """What the purpose says about the rows and no filter or join answers yet (``words`` and ``why``)."""
+        from gaia.services.mapping import conditions
+
+        purpose = conditions.purpose_of(self.project(project_id))
+        return conditions.read(self.g, project_id, purpose) if purpose else []
+
+    def settle_condition(self, project_id: str, words: str, how: str = "fine") -> None:
+        """A person answered such a line: a filter for it (``filter``), or it is fine without one."""
+        from gaia.services.mapping import conditions
+
+        if not self.can_run_jobs():
+            raise self._deny(
+                "settle_condition", "engineer or admin", "Only engineers and admins can settle this."
+            )
+        conditions.settle(self.g, project_id, words, how, self.actor.name)
 
     def add_row_filter(self, project_id: str, asset_id: str, filter_sql: str, description: str) -> Row:
         """A row filter typed by a person: measured on the source, then proposed for review."""
@@ -5932,6 +5963,7 @@ class AppModel:
             (str(r["asset_id"]), r["status"] in ("approved", "published"))
             for r in s.select("gaia_column_meanings", {"is_current": True})
         )
+        built = self.built_by_gaia()
         out = []
         for a in s.select("gaia_assets", {"in_scope": True}, order_by="asset_id"):
             aid = str(a["asset_id"])
@@ -5944,9 +5976,46 @@ class AppModel:
                     "rows": a.get("row_count_est"),
                     "quality": scores.get(aid),
                     "meanings_ready": f"{done} of {done + todo}" if done + todo else None,
+                    "built_by_gaia": aid.lower() in built,
                 }
             )
+        return sorted(out, key=lambda o: bool(o["built_by_gaia"]))  # the company's own tables first
+
+    def built_by_gaia(self) -> set[str]:
+        """The tables Gaia made itself (lower case): a new table seldom starts from one of them."""
+        s = self.g.store
+        out = {
+            str(r["target_object"]).lower()
+            for r in s.select("gaia_map_artifacts")
+            if r.get("target_object") and r.get("published_at")
+        }
+        if s.table_exists("gaia_match_sets"):
+            out |= {
+                str(r["target_object"]).lower() for r in s.select("gaia_match_sets") if r.get("target_object")
+            }
         return out
+
+    def find_table(self, typed: str) -> str:
+        """The table some typed text means: a full name as it is, or the one known table that has the text in its
+        name. Raises ``ValueError`` when there is none, or more than one."""
+        text = typed.strip()
+        known = self.existing_tables()
+        if text.count(".") == 2:
+            return next((t for t in known if t.lower() == text.lower()), text)
+        hits = [t for t in known if text.lower() in t.lower()]
+        whole = [t for t in hits if t.lower().endswith(f".{text.lower()}")]
+        hits = whole if len(whole) == 1 else hits
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            more = f" and {len(hits) - 5} more" if len(hits) > 5 else ""
+            raise ValueError(
+                f"{len(hits)} tables have “{text}” in their name: {', '.join(hits[:5])}{more}. Pick one."
+            )
+        raise ValueError(
+            f"Gaia knows no table with “{text}” in its name. Pick one from the list, or type its full name, such as "
+            "catalog.schema.table."
+        )
 
     def matches_of(self, sources: list[str]) -> tuple[str, str] | None:
         """What Match records already matched across two or more of these tables, and the table that holds it, when
@@ -6061,9 +6130,7 @@ class AppModel:
             raise self._deny(
                 "create_mapping_project", "engineer or admin", "engineers and admins create mapping projects"
             )
-        table = table.strip()
-        if table.count(".") != 2:
-            raise ValueError("Name the table as catalog.schema.table.")
+        table = self.find_table(table)
         by = self._filled_by(table)
         keys = []
         if by is not None:
@@ -7247,10 +7314,15 @@ class AppModel:
 
         def not_yet(job: str) -> str:
             """Under a step whose job has no result: nothing asked for it, or it is on its way."""
+            asked = {"project": project} if module == "mapping" and project else None
+            if asked:  # another project's run says nothing about this one
+                now = self.job_state(job, asked)
+                if now.busy:
+                    return "Queued" if now.waits else "Running"
+                return "Didn't finish" if now.state == job_state.FAILED else "Not run yet"
             going = {r["state"] for r in job_state.active(self.g) or [] if r["job"] == job}
             if going:
                 return "Running" if "running" in going else "Queued"
-            asked = {"project": project} if module == "mapping" and project else None
             return "Didn't finish" if self.job_state(job, asked).state == job_state.FAILED else "Not run yet"
 
         def none_yet(job: str) -> str:
@@ -7432,6 +7504,9 @@ class AppModel:
                     if failed
                     else _n(art["total"], "table")
                     if art["total"]
+                    # its code isn't written before the last decision, whatever run is going
+                    else "Not run yet"
+                    if waiting
                     else not_yet("gaia-map-codegen"),
                 ),
                 Step(

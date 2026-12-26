@@ -702,7 +702,9 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         card = m.key_card(pid)  # ``fix_key`` asks it, right below
         mine = [r for r in mine if (r["item_type"], r["item_id"]) != ("map_branch", card)]
     joins = [r for r in mine if r["item_type"] == "map_join"]
+    _decide_pressed(m, w, joins, key)
     build.fix_key(m, pid, key)
+    _open_conditions(m, pid, key)
     ui._sure_banner(m, [r for r in mine if r["item_type"] == "mapping"], key, in_focus, look_first=False)
     ui._undo_strip(m, key)
     for r in sorted(
@@ -734,6 +736,65 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
             "Pick another project at the top.</div>",
             unsafe_allow_html=True,
         )
+
+
+def _press(key: str, t: str, iid: str, version: int, said: str) -> None:
+    """An Approve in this table was pressed. Kept until it is done: a second press right after it starts the page
+    again, and the first one was lost."""
+    line = st.session_state.setdefault(f"{key}_pressed", [])
+    if all(x[1] != iid for x in line):
+        line.append((t, iid, version, said))
+
+
+def _decide_pressed(m: AppModel, w: dict[str, Any], joins: list[dict[str, Any]], key: str) -> None:
+    ss = st.session_state
+    line = ss.get(f"{key}_pressed") or []
+    done = ss.setdefault(f"{key}_decided", [])
+    if not line and not done:
+        return
+    now = {str(x["mapping_id"]): x for x in w["mappings"]} | {str(j["item_id"]): j for j in joins}
+    while line:
+        t, iid, version, said = line[0]
+        row = now.get(iid) or {}
+        if row.get("status") not in WAITING:  # decided already, by the run that this one cut short
+            if row.get("status") == "approved" and all(d[1] != iid for d in done):
+                done.append((t, iid, version, said))
+            line.pop(0)
+            continue
+        ok = ui._guard(m.approve, t, iid)
+        line.pop(0)
+        if ok is None:  # it says why, or shows the rows to look at first
+            break
+        done.append((t, iid, version, said))
+    if done:
+        ss[f"{key}_decided"] = []
+        ui._remember(key, " ".join(d[3] for d in done), [(d[0], d[1], d[2]) for d in done])
+        for t in {d[0] for d in done}:
+            ui._recheck_due(t)
+        ui._run().clear()
+        st.rerun()
+
+
+def _open_conditions(m: AppModel, pid: str, key: str) -> None:
+    """What the purpose says about the rows and nothing here does. It stays until someone answers it."""
+    from gaia.ui.build import strip
+
+    may = m.can_run_jobs() and not m.read_only()
+    for n, x in enumerate(m.open_conditions(pid)):
+        bar = strip(
+            f"{key}_cond_{n}",
+            f"<b>The purpose says: {e(x['words'])}.</b> No filter does this yet. {e(x['why'])}",
+        )
+        if not may:
+            continue
+        with bar.popover("Add a filter for it"):
+            ui._row_filter_form(m, pid, f"rfc_{n}", x["words"])
+        if (
+            bar.button("It's fine as it is", key=f"{key}_cond_ok_{n}")
+            and ui._guard(m.settle_condition, pid, x["words"]) is not None
+        ):
+            ui._run().clear()
+            st.rerun()
 
 
 def _leaves_out(rows: list[dict[str, Any]], key: str) -> None:
@@ -781,6 +842,7 @@ def _join_detail(r: dict[str, Any]) -> dict[str, Any]:
         "options": fix.get("options") or [],
         "keys": _loads(r.get("keys_json")),
         "measured": bool(imp),
+        "changes": str(imp.get("changes") or ""),
     }
 
 
@@ -937,16 +999,20 @@ def _join(m: AppModel, r: dict[str, Any], mappings: list[dict[str, Any]], key: s
                     disabled=desk.going(m, f"fix_join_{jid}"),
                 ):
                     ui._fix_join(m, jid)
-            elif may and act.button(
-                "Use Gaia's fix" if d["fixed"] else "Approve", key=f"{key}_ok_{jid}", type="primary"
-            ):
-                if ui._guard(m.approve, "map_join", jid):
-                    ui._remember(key, "Join approved.", [("map_join", jid, int(r["version"]))])
-                    _again("map_join")
+            elif may:
+                act.button(
+                    "Use Gaia's fix" if d["fixed"] else "Approve",
+                    key=f"{key}_ok_{jid}",
+                    type="primary",
+                    on_click=_press,
+                    args=(key, "map_join", jid, int(r["version"]), "Join approved."),
+                )
             elif not may and not m.read_only():
                 act.markdown('<div class="gaia-meta">Waiting for an engineer.</div>', unsafe_allow_html=True)
         if may and not d["fan_out"] and (ask := asks.ask_for("map_join", r)):
             st.markdown(asks.head(ask), unsafe_allow_html=True)
+        if d["changes"]:
+            st.warning(d["changes"], icon=":material/warning:")
         st.markdown(
             f'<div class="join">{_join_picture(r, d, mappings)}{_join_cards(r, d)}</div>',
             unsafe_allow_html=True,
@@ -1005,7 +1071,14 @@ def _change_join(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str) ->
 
 
 # What the step that groups the rows does to a column, by how its SQL starts
-GROUPED = (("SUM(", "Added up"), ("COUNT(", "Counted"), ("AVG(", "Averaged"), ("MAX(", "The largest value"))
+GROUPED = (
+    ("SUM(", "Added up"),
+    ("COUNT(", "Counted"),
+    ("AVG(", "Averaged"),
+    ("MAX(CASE WHEN", "Taken from the matching row"),
+    ("MAX_BY(", "Taken from one row"),
+    ("MAX(", "The largest value"),
+)
 
 
 def _grouped(w: dict[str, Any]) -> dict[str, str]:
@@ -1123,6 +1196,9 @@ def _target_row(
     chip = {"approved": ("Approved", "hi"), "published": ("Built", "hi"), "rejected": ("Rejected", "lo")}
     word, cls = ("Waiting", "mid") if waiting else chip.get(status, ("Not mapped yet", ""))
     who = f' title="For {e(str(x["assigned_to"]))}"' if x.get("assigned_to") else ""
+    # an open question stands here too: behind Details, a bare Approve would answer it unread
+    asked = str(x.get("question_for_owner") or "") if waiting else ""
+    asked = f'<div class="gaia-meta">{e(asked)}</div>' if asked else ""
     with st.container(
         key=f"trow_{key}_{mid or t['target_column']}",
         horizontal=True,
@@ -1133,7 +1209,7 @@ def _target_row(
             f'<div class="row5"><div><span class="mono ink">{e(str(t["target_column"]))}</span>{tag}{frm}</div>'
             f'<div class="mono">{"<br>".join(e(r) for r in refs) or none}</div>'
             f"<div>{_how(x, main, grouped, unjoined) if x else ''}</div>"
-            f'<div><span class="gaia-chip {cls}"{who}>{word}</span></div></div>',
+            f'<div><span class="gaia-chip {cls}"{who}>{word}</span></div></div>' + asked,
             unsafe_allow_html=True,
             width="stretch",
         )
@@ -1159,22 +1235,21 @@ def _target_row(
         said = "Choose the column" if choose else "Details" if waiting else "Change"
         if act.button(said, key=f"{key}_open_{mid}", type="tertiary"):
             ui._open_item("mapping", mid)
-        if (
-            may
-            and act.button(
+        if may:
+            act.button(
                 ui._count_words(filled) if filled else "Leave it empty" if blank else "Approve",
                 key=f"{key}_ok_{mid}",
                 disabled=desk.going(m, f"approve_{key}")
                 and approvable_together("mapping", {"item_type": "mapping", **x}, thr),
+                on_click=_press,
+                args=(
+                    key,
+                    "mapping",
+                    mid,
+                    int(x["version"]),
+                    f"{t['target_column']} {'stays empty' if blank and not filled else 'approved'}.",
+                ),
             )
-            and ui._guard(m.approve, "mapping", mid) is not None
-        ):
-            ui._remember(
-                key,
-                f"{t['target_column']} {'stays empty' if blank and not filled else 'approved'}.",
-                [("mapping", mid, int(x["version"]))],
-            )
-            _again("mapping")
 
 
 # Governance: the queue, and one change with what each side sees --------------------------------------------

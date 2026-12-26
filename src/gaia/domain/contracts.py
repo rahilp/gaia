@@ -221,6 +221,23 @@ class RowFiltersResponse(BaseModel):
     filters: list[ProposedRowFilter] = Field(default_factory=list)
 
 
+class PurposeCondition(BaseModel):
+    words: str  # the person's own words
+    covered_by: str | None = None  # the id of a filter that leaves these rows out already
+    asset_id: str | None = None
+    filter_sql: WrittenSql | None = None  # rows to keep; None when no column can answer it
+    description: str = ""
+    reason: str = ""
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class PurposeConditionsResponse(BaseModel):
+    """Output of ``purpose_conditions.v1``: which rows count, as the purpose of a table says it."""
+
+    KEEP_VALID: ClassVar[str] = "conditions"
+    conditions: list[PurposeCondition] = Field(default_factory=list)
+
+
 class RowFilterDraftResponse(BaseModel):
     """Output of ``row_filter_draft.v1``: a person's plain words as one row filter."""
 

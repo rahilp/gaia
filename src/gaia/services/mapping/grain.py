@@ -450,9 +450,14 @@ def propose_grain(
     drv_stmt = stmt.get(driving.lower()) or (
         f"one row per {_names(g, driving, drv_keys)}" if drv_keys else "no unique key found"
     )
+    nearly = fits and not drv_keys and bool(keys) and rows > distinct > 0
+    if nearly:  # "one row per record" says nothing: the target's key tells the rows apart but for a few
+        drv_stmt = f"one row per {_names(g, driving, keys)}"
     table = AssetRef.parse(driving).table
     ev = _counted_lines(table, drv_keys, keys, rows, distinct)
     conf = resp.confidence if fits == resp.fits else min(resp.confidence, 0.5)
+    if nearly:
+        conf = NEARLY  # counted, but some rows do repeat: a person looks at it
     rv = g.cfg.review
     routing = route_proposal(
         conf,
@@ -481,7 +486,7 @@ def propose_grain(
         "evidence_json": items.dumps(ev),
         "rationale": (
             f"The target is {target_grain}; {table} is {drv_stmt}. "
-            + (resp.explanation if not fits else "They fit.")
+            + (resp.explanation if not fits else fit_words(table, rows, distinct))
         )
         if not gap
         else gap_words(gap, keys),
@@ -629,6 +634,8 @@ def recount(g: Gaia, project: Project) -> None:
     stmt = str(branch["grain"])
     if [k.lower() for k in said] != [k.lower() for k in unique]:
         stmt = f"one row per {_names(g, driving, unique)}" if unique else "no unique key found"
+    if fits and not unique and keys and rows > distinct > 0:
+        stmt = f"one row per {_names(g, driving, keys)}"
     table = AssetRef.parse(driving).table
     target_grain = project.model.grain or "one row per " + " and ".join(
         c.name.replace("_", " ") for c in project.model.business_keys
@@ -638,7 +645,7 @@ def recount(g: Gaia, project: Project) -> None:
         if gap
         else f"The target is {target_grain}; {table} is {stmt}. "
         + (
-            "They fit."
+            fit_words(table, rows, distinct)
             if fits
             else f"Each target row gathers about {rows / max(distinct, 1):.1f} source rows, so they are grouped."
         )
@@ -694,6 +701,19 @@ def _counted_lines(table: str, unique: list[str], keys: list[str], rows: int, di
         if keys
         else "the target's business key isn't mapped yet",
     ]
+
+
+NEARLY = 0.7
+
+
+def fit_words(table: str, rows: int, distinct: int) -> str:
+    n = rows - distinct
+    if n <= 0 or not distinct:
+        return "They fit."
+    return (
+        f"They fit, except that {n:,} of {rows:,} rows of {table} repeat{'s' if n == 1 else ''} the key of another "
+        "row. The new table keeps one row for each key. You see the others before you build it."
+    )
 
 
 def _rolls_up(project: Project, table: str, rows: int, distinct: int) -> str:

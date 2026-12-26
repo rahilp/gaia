@@ -25,7 +25,7 @@ def _name(m: re.Match[str]) -> str:
     if n >= SAME_NAME:
         return "Its name matches the new column's name."
     if n >= LIKE_NAME:
-        return "Its name looks like the new column's name."
+        return "Its name agrees with the new column's name only in part."
     return "Its name differs from the new column's name."
 
 
@@ -35,7 +35,7 @@ def _rank(m: re.Match[str]) -> str:
         return "It is the only source column that came close."
     if at == 1:
         return f"It fits best of the {of} closest source columns."
-    return f"By name and type alone it came {at} of the {of} closest source columns."
+    return f"By name and type alone, {at - 1} of the {of} closest source columns {'fits' if at == 2 else 'fit'} better."
 
 
 def _sample(m: re.Match[str]) -> str:
@@ -235,12 +235,18 @@ SCORE = re.compile(
 )  # the model quotes Gaia's own ranking, which says nothing to a person
 
 
+MATCH_SCORE = re.compile(
+    r"\b(?:match(?:ing)?|candidate|similarity) scores?(?: of|:| is)? ?(?:\(\d?\.\d+\)|\d?\.\d+)", re.I
+)
+
+
 def said(line: Any) -> str:
     """One line of evidence in words. A line that already is stays as it is."""
     text = SCORE.sub("", " ".join(str(line or "").split()))
     for pattern, words in _WORDS:
         if m := pattern.fullmatch(text):
-            return str(words(m))
+            return MATCH_SCORE.sub("match", str(words(m)))
+    text = MATCH_SCORE.sub("match", text)
     for term, plain in _TERMS:
         text = term.sub(plain, text)
     return text

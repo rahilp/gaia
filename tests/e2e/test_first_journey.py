@@ -290,6 +290,7 @@ def test_half_finished_mappings_are_not_offered_for_approval(g: Any, monkeypatch
         mapping_workbench=lambda _: {"mappings": [{"status": state["status"]}], "joins": [], "choices": []},
         project=lambda _: {"sources_json": "[]"},
         key_gap=lambda _: None,
+        open_conditions=lambda _: [],
     )
     workbench.mapping_review(m, "p", "k")
     assert "still working out" in said[0] and not drawn

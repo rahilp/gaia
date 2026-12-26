@@ -36,6 +36,7 @@ from gaia.domain.scrub import no_access, plain_error
 from gaia.services import snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.leftout import LookFirst, takes_out
+from gaia.services.mapping.affected import CHANGES
 from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.regroup import NotGrouped
 from gaia.services.review import (
@@ -1220,7 +1221,7 @@ CHECKED = {  # what a mapping's try-out found
     "tried": "What Gaia tried",
     "blank_amounts": "Blank amounts",
 }
-SAID_ELSEWHERE = {"expr", "reads", "repaired_from"}  # the proposal and its sources above say these
+SAID_ELSEWHERE = {"expr", "reads", "repaired_from", "one_of_many"}  # the page says these already
 
 
 def _converted(v: dict[str, Any]) -> str:
@@ -4467,6 +4468,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
             sub.append(f"for {e(str(r['target_entity']))}")
         if r.get("rows_total"):
             meta.append(f"Leaves out {int(r.get('rows_removed') or 0):,} of {int(r['rows_total']):,} rows")
+        meta += [e(x) for x in json.loads(r.get("evidence_json") or "[]") if str(x).startswith(CHANGES)]
     elif t == "map_aggregation":
         title = f"Aggregate into {e(str(r.get('target_grain') or r.get('target_entity') or ''))}"
         aggs = json.loads(r.get("aggregates_json") or "[]")
@@ -5701,28 +5703,35 @@ def _rule_files(m: AppModel) -> None:
 
 
 # Mapping ----------------------------------------------------------------------------------------------------
-def _row_filter_form(m: AppModel, pid: str) -> None:
+def _row_filter_form(m: AppModel, pid: str, key: str = "rf", said: str = "") -> None:
+    """``said``: a condition of the purpose that this filter answers."""
+
+    def done() -> None:
+        if said:
+            m.settle_condition(pid, said, "filter")
+        _done("Filter added. Check it, then approve it.")
+
     srcs = json.loads(m.project(pid).get("sources_json") or "[]")
-    a = st.selectbox("Source table", srcs, format_func=_short, key="rf_asset")
+    a = st.selectbox("Source table", srcs, format_func=_short, key=f"{key}_asset")
     dsc = st.text_input(
-        "Which rows should be left out?", placeholder="Leave out test customers", key="rf_desc"
+        "Which rows should be left out?", said, placeholder="Leave out test customers", key=f"{key}_desc"
     )
-    if not st.toggle("Write the SQL myself", key="rf_own"):
+    if not st.toggle("Write the SQL myself", key=f"{key}_own"):
         st.caption("Gaia writes the condition, measures it, and adds it here to approve.")
-        work = f"row_filter_{pid}"
-        if st.button("Write the filter", type="primary", key="rf_ai", disabled=desk.going(m, work)):
+        work = f"row_filter_{pid}" + (f"_{key}" if said else "")
+        if st.button("Write the filter", type="primary", key=f"{key}_ai", disabled=desk.going(m, work)):
             desk.start(m, work, BUSY["draft_row_filter"], lambda _: m.draft_row_filter(pid, a, dsc))
-        desk.show(m, work, lambda _: _done("Filter added. Check it, then approve it."))
+        desk.show(m, work, lambda _: done())
         return
     f = st.text_input(
         "Rows to keep (Spark SQL condition)",
         placeholder="COALESCE(IS_TEST, 'N') <> 'Y'   or   RULE('active-member')",
-        key="rf_sql",
+        key=f"{key}_sql",
     )
-    if st.button("Measure and propose", type="primary", key="rf_go", disabled=not f) and _guard(
+    if st.button("Measure and propose", type="primary", key=f"{key}_go", disabled=not f) and _guard(
         m.add_row_filter, pid, a, f, dsc
     ):
-        _done("Filter added. Check it, then approve it.")
+        done()
 
 
 def mapping_workbench() -> None:
