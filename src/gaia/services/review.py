@@ -275,6 +275,8 @@ class ReviewService:
         self.rule_check: Callable[[Row, bool], object] | None = None
         # a KPI's formula as a person changed it -> the text to store; raises in words when it doesn't work
         self.formula_check: Callable[[Row, str], str] | None = None
+        # the unit that goes with a KPI's changed formula, when the person didn't give one
+        self.unit_after: Callable[[Row, str], Row] | None = None
 
     # -- roles ------------------------------------------------------------------------------------
     def roles_for(self, actor: Actor, asset: str | None, *, given: list[Row] | None = None) -> set[Role]:
@@ -425,7 +427,10 @@ class ReviewService:
         minutes later, when it is published."""
         if self.formula_check is None:
             return edits
-        return {**edits, "expression_sql": self.formula_check(row, str(edits["expression_sql"]))}
+        sql = self.formula_check(row, str(edits["expression_sql"]))
+        given = "unit" in edits and edits["unit"] != row.get("unit")
+        counted = self.unit_after(row, sql) if self.unit_after and not given else {}
+        return {**edits, **counted, "expression_sql": sql}
 
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
