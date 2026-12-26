@@ -61,6 +61,8 @@ def home(installed: Iterable[str]) -> list[Read]:
         ),
         read("gaia_runs", order_by=NEWEST, limit=10),
         last_run("gaia-core-discover"),
+        last_run("gaia-core-drift"),
+        read("gaia_business_rules", {**NOW, "status": ["proposed", "needs_owner"]}),
         read("gaia_drift_events", {"status": "open"}),
         read("gaia_drift_events", {"status": "open"}, order_by="detected_at DESC"),
         read("gaia_genie_spaces"),
@@ -71,6 +73,7 @@ def home(installed: Iterable[str]) -> list[Read]:
     if "quality" in on:
         out += [
             read("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]}),
+            read("gaia_dq_corrections", {**NOW, "status": ["proposed", "needs_owner"]}),
             read("gaia_dq_incidents", {"status": OPEN}),
             read("gaia_dq_incidents", order_by="opened_at DESC"),
             read("gaia_dq_scores", order_by="scored_at"),
@@ -95,6 +98,7 @@ def home(installed: Iterable[str]) -> list[Read]:
             read("gaia_pipelines", NOW),
             read("gaia_pipelines", NOW, order_by="subject_area"),
             read("gaia_pipeline_runs", {"env": "prod"}, limit=1),
+            read("gaia_pipeline_requests", order_by="requested_at DESC", limit=200),
             last_run("gaia-pipe-draft"),
             read("gaia_source_systems", NOW, order_by="name"),
         ]
