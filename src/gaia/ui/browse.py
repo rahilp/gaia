@@ -139,6 +139,29 @@ def _back_and_forth(assets: list[str]) -> None:
     ss["_table_drawn"] = now
 
 
+def told_apart(assets: list[str], names: dict[str, str]) -> dict[str, str]:
+    """What each table is called in a list. Tables with the same name also say the part of their full name that
+    tells them apart."""
+    out = {a: names.get(a) or a.split(".")[-1] for a in assets}
+    same: dict[str, list[str]] = {}
+    for a, name in out.items():
+        same.setdefault(name.lower(), []).append(a)
+    for group in (g for g in same.values() if len(g) > 1):
+        parts = [a.split(".") for a in group]
+        if len({len(p) for p in parts}) == 1:
+            differs = [i for i in range(len(parts[0])) if len({p[i].lower() for p in parts}) > 1]
+            # one part that is different everywhere, the schema before the table, or else all that differ
+            one = next(
+                (i for i in (1, 2, 0) if i in differs and len({p[i] for p in parts}) == len(parts)), None
+            )
+            tell = [[p[one]] if one is not None else [p[i] for i in differs] for p in parts]
+        else:
+            tell = parts
+        for a, t in zip(group, tell, strict=True):
+            out[a] += f" ({'.'.join(t)})"
+    return out
+
+
 def _table_list(
     m: AppModel, assets: list[str], aid: str, names: dict[str, str], scores: dict[str, float]
 ) -> None:
@@ -168,11 +191,12 @@ def _table_list(
                     f"{e(names.get(aid) or aid.split('.')[-1])}.",
                     unsafe_allow_html=True,
                 )
+        called = told_apart(assets, names)
         with st.container(key="scroll_tables", gap=None):
             for i, a in enumerate(found[:200]):
                 score = scores.get(a)
                 bad = " bad" if score is not None and score < LOW_SCORE else ""
-                name = names.get(a) or a.split(".")[-1]
+                name = called[a]
                 with st.container(key=f"pick_{'on_' if a == aid else ''}table_{i}"):
                     st.markdown(
                         f'<div class="rowq"><div><b>{e(name)}</b><span class="mono">{e(ui._short(a))}</span>'
@@ -184,7 +208,7 @@ def _table_list(
                         + "</div>"
                         + (
                             f'<span class="score{bad}" title="Data quality, from the last check">'
-                            f"{ui._score(score)} quality</span>"
+                            f"{ui._score(score)}</span>"
                             if score is not None
                             else ""
                         )
@@ -634,12 +658,11 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
         st.code("\n".join(ui._err(x) for x in wrong[:20]), language=None, wrap_lines=True)
 
 
-def _recent(m: AppModel) -> None:
+def _recent(m: AppModel, rows: list[dict[str, Any]]) -> None:
     from gaia.services.job_state import when
     from gaia.ui import job_status
 
     ss = st.session_state
-    rows = m.recent_runs()
     with st.container(key="panel_rows_recent"):
         panel_head("recent", "Recent runs")
         if not rows:

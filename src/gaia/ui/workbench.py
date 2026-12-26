@@ -91,11 +91,11 @@ def _tag(r: dict[str, Any]) -> str:
     return ""
 
 
-def _heads(types: set[str]) -> tuple[str, str, str]:
+def _heads(types: set[str], flagged: bool = True) -> tuple[str, str, str]:
     if types == {"dq_rule"}:
         return "Rule", "What must be true", "If it fails"
     if types <= set(MEANING_TYPES):
-        return "Meaning", "Draft description", "Flags" if "column_meaning" in types else ""
+        return "Meaning", "Draft description", "Look out for" if flagged else ""
     return "Item", "What Gaia drafted", ""
 
 
@@ -368,7 +368,7 @@ def _rows(here: list[tuple[dict[str, Any], dict[str, Any]]], cur: int | None, ke
         st.session_state[f"{key}_picked"] = True
 
     with st.container(key=f"thead_{key}"):
-        a, b, c = _heads({str(r["item_type"]) for r, _ in here})
+        a, b, c = _heads({str(r["item_type"]) for r, _ in here}, any(_tag(r) for r, _ in here))
         st.markdown(
             f'<div class="row3"><div>{a}</div><div>{b}</div><div>{c}</div></div>', unsafe_allow_html=True
         )
@@ -427,15 +427,26 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
         r = {**r, **m.source_choices(r)}
     if ask := asks.ask_for(t, r, question(t, r)):
         st.markdown(asks.head(ask), unsafe_allow_html=True)
-    here = may and t in INLINE_APPROVE
+    here = may and (t in INLINE_APPROVE or (t == "business_rule" and m.rule_approvals(r)["can_approve"]))
     text = d["text"]
+    if here and t in ("column_meaning", "table_meaning") and _asks_in_words(t, r):
+        field = (
+            f"{key}_name_{t}_{iid}_{r['version']}"  # the answer may be another name (read in ``_buttons``)
+        )
+        st.text_input("Name", str(r.get("business_name") or ""), key=field, max_chars=120)
     if text is not None and here:
         field = f"{key}_text_{t}_{iid}_{r['version']}"
         typed = st.session_state.setdefault("_typed", {})  # kept while another draft is open (D-227)
         text = st.text_area("Description", typed.get(field, text), key=field, height=112, max_chars=1000)
         typed[field] = text
     elif text or d["body"]:
-        label = "Description" if text else "What must be true" if t == "dq_rule" else "What Gaia drafted"
+        label = (
+            "Description"
+            if text
+            else "What must be true"
+            if t in ("dq_rule", "business_rule")
+            else "What Gaia drafted"
+        )
         st.markdown(
             f'<div class="gaia-label">{label}</div><div class="side-text">{e(text) if text else d["body"]}</div>',
             unsafe_allow_html=True,
@@ -500,6 +511,11 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
                 _ask(m, r, d, key, at)
 
 
+def _asks_in_words(t: str, r: dict[str, Any]) -> bool:
+    """Gaia's own question about a column, which a new name may answer. Not where each name has its button."""
+    return bool(question(t, r)) and not asks.other_name(r) and not asks_if_personal(t, r)
+
+
 def _ask(m: AppModel, r: dict[str, Any], d: dict[str, Any], key: str, at: int) -> None:
     t, iid = str(r["item_type"]), str(r["item_id"])
     asset = str(r.get("asset") or "")
@@ -551,6 +567,9 @@ def _buttons(
     t, iid = str(r["item_type"]), str(r["item_id"])
     changed = text is not None and text.strip() != str(d["text"]).strip()
     edits: dict[str, Any] = {"description": str(text).strip()} if changed else {}
+    named = str(st.session_state.get(f"{key}_name_{t}_{iid}_{r['version']}") or "").strip()
+    if named and named != str(r.get("business_name") or "").strip():
+        edits["business_name"], changed = named, True
     unanswered = False
     rk = f"{key}_{t}_{iid}_{r['version']}"  # so a second click on a draft that is decided does nothing
     problem = key_problem(r) if t == "table_key" else None  # said above the buttons (D-257)
@@ -566,6 +585,8 @@ def _buttons(
         if said := ui._copies_decision(m, r, key, st.container(key=f"decide2_{key}", horizontal=True)):
             _decided(r, key, at, lambda: None)
         return
+    outside = asks.keep_or_put_back(ask)
+    other = asks.other_name(r) if t == "column_meaning" else ""
     better = (advice or {}).get("edits")
     if (
         better
@@ -611,8 +632,12 @@ def _buttons(
                     lambda: ui._remember_rejected(key, r, f"Set aside until the data is fixed: {_name(d)}."),
                 )
         elif st.button(
-            "Save and approve"
+            f"Use “{r['business_name']}”"
+            if other
+            else "Save and approve"
             if changed
+            else outside.yes
+            if outside
             else ui._count_words(str(r["grouping_sql"]))
             if r.get("grouping_sql")
             else f"Use {r['recommends']}"
@@ -630,16 +655,46 @@ def _buttons(
             ),
         ) and ui._guard(m.approve, t, iid, edits=edits or None):
             said = "Approved with your changes" if changed else "Approved"
+            half = t == "business_rule" and m.review.get(t, iid)["status"] in ("proposed", "needs_owner")
+            if half:
+                said = "The words are approved. Next, its SQL waits in this list"
             _decided(
-                r, key, at, lambda: ui._remember(key, f"{said}: {_name(d)}.", [(t, iid, int(r["version"]))])
+                r,
+                key,
+                at,
+                lambda: ui._remember(
+                    key,
+                    f"{said}: {_name(d)}.",
+                    [] if half else [(t, iid, int(r["version"]))],
+                ),
             )
-        for other in r.get("others") or []:
+        if (
+            other
+            and st.button(
+                f"Use “{other}”",
+                key=f"{rk}_name2",
+                icon=":material/check:",
+                width="stretch",
+                disabled=text is not None and not text.strip(),
+            )
+            and ui._guard(m.approve, t, iid, edits={**edits, "business_name": other})
+        ):
+            gone = [(t, iid, int(r["version"]))]
+            _decided(r, key, at, partial(ui._remember, key, f"Approved with the name {other}.", gone))
+        for use in r.get("others") or []:
             if st.button(
-                f"Use {other['column']}", key=f"{rk}_use_{other['column']}", width="stretch"
-            ) and ui._guard(m.approve, t, iid, edits={"transform_expr": other["sql"]}):
+                f"Use {use['column']}", key=f"{rk}_use_{use['column']}", width="stretch"
+            ) and ui._guard(m.approve, t, iid, edits={"transform_expr": use["sql"]}):
                 gone = [(t, iid, int(r["version"]))]
-                name = f"Approved with {other['column']}: {_name(d)}."
+                name = f"Approved with {use['column']}: {_name(d)}."
                 _decided(r, key, at, partial(ui._remember, key, name, gone))
+        if outside:  # an answer, not a mistake to explain
+            if st.button(outside.no, key=f"{rk}_no", width="stretch") and ui._guard(
+                m.reject, t, iid, f"{outside.no}."
+            ):
+                said = f"The approved text goes back to Databricks: {_name(d)}."
+                _decided(r, key, at, partial(ui._remember, key, said, []))
+            return
         with st.popover("Reject", width=116):
             reason = st.text_input("Why is it wrong?", ui.reject_reason(advice), key=f"{key}_why_{t}_{iid}")
             if need.button("Reject it", key=f"{rk}_no", needs=reason) and ui._guard(m.reject, t, iid, reason):

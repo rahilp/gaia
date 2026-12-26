@@ -269,7 +269,9 @@ def goal_page(m: AppModel) -> bool:
     sub = (
         "Gaia needs to know what kind of goal this is."
         if plan is None
-        else "All done."
+        else "This is a question about your data. Gaia shows what it has for it, and says what it can't do."
+        if plan.is_question
+        else "Every step is done."
         if plan.complete
         else f"{_progress(plan)} Nothing runs until you press the button on each step."
     )
@@ -285,8 +287,66 @@ def goal_page(m: AppModel) -> bool:
         else:
             if goal.guess:
                 st.info(_md_escape(goal.guess) + " If that is wrong, change it on the right.")
+            if plan.is_question:
+                _what_gaia_has(m, plan)
             _plan_card(m, plan)
     return True
+
+
+def _what_gaia_has(m: AppModel, plan: Plan) -> None:
+    """A goal that asks something: the numbers there are for it, where to ask, and plainly what Gaia can't say."""
+    from gaia.ui import build
+    from gaia.ui import screens as ui
+
+    pages = ui._pages()
+    kpis = m.kpis_about(plan.goal.text, plan.tables) if "semantics" in m.installed() else []
+    genie = ui._genie_url(m)
+    with st.container(key="panel_rows_answer"):
+        with st.container(key="panelhead_answer"):
+            st.markdown(
+                '<div class="panel-title">What Gaia has for your question</div>', unsafe_allow_html=True
+            )
+        day = build.kpi_day(m, kpis, "goal") if kpis else {}
+        for i, k in enumerate(kpis):
+            says = str((day.get(str(k["kpi_id"])) or {}).get("says") or "").rstrip(".")
+            about = str(k.get("business_definition") or "").removeprefix(f"{k['name']}: ")
+            with st.container(
+                key=f"prow_answer_{i}",
+                horizontal=True,
+                horizontal_alignment="distribute",
+                vertical_alignment="center",
+            ):
+                st.markdown(
+                    f'<div class="need-title">{E(str(k["name"]) + (f". {says}." if says else ""))}</div>'
+                    f'<div class="gaia-meta">{E(about)}</div>',
+                    unsafe_allow_html=True,
+                )
+                if "KPI library" in pages and st.button("Open KPIs", key=f"answer_kpi_{i}"):
+                    ui._open_step("KPI library", "semantics", "publish")
+        with st.container(
+            key="prow_answer_ask",
+            horizontal=True,
+            horizontal_alignment="distribute",
+            vertical_alignment="center",
+        ):
+            none = "" if kpis else "No official KPI measures this yet. "
+            can = (
+                "Gaia agrees what your data means and how numbers are counted. It can't work out the reason behind "
+                "a number, or compare it by place, time or customer here. "
+            )
+            ask = (
+                "Ask in Genie can: it answers questions like yours from the data people approved."
+                if genie
+                else "Ask in Genie can, but it isn't turned on. "
+                + (
+                    "You can turn it on in Settings."
+                    if m.is_admin()
+                    else "An admin can turn it on in Settings."
+                )
+            )
+            st.markdown(f'<div class="gaia-meta">{E(none + can + ask)}</div>', unsafe_allow_html=True)
+            if genie:
+                st.link_button("Ask in Genie", genie, icon=":material/forum:", type="primary")
 
 
 def _progress(plan: Plan) -> str:
@@ -434,6 +494,8 @@ def _actions(m: AppModel, goal: Goal, row: Any) -> None:
         and row.button("Focus on this", key=f"intent_focus_{gid}", icon=":material/center_focus_strong:")
     ):
         set_focus(m, goal.goal_id)
+        _say(f"You are focused on “{goal.title or goal.text}”. Lists show only its tables until you show all work again.",
+             focus=goal.goal_id)  # fmt: skip
         st.rerun()
     if (
         goal.goal_id
@@ -444,8 +506,42 @@ def _actions(m: AppModel, goal: Goal, row: Any) -> None:
         if focused == goal.goal_id:
             set_focus(m, None)
         _close(forget=True)
-        st.toast("Archived.")
+        _say(
+            f"Archived “{goal.title or goal.text}”. Nobody sees it in the list any more.",
+            archived=goal.goal_id,
+        )
         st.rerun()
+
+
+def _say(text: str, **about: str) -> None:
+    st.session_state["goal_said"] = {"text": text, "step": 0, **about}
+
+
+def said_strip(m: AppModel) -> None:
+    """What was just done with a goal, on Home or on the goal, with the way to take it back."""
+    ss = st.session_state
+    said = ss.get("goal_said")
+    if not said:
+        return
+    if said.get("focus") and ss.get("focus_goal_id") != said["focus"]:
+        del ss["goal_said"]  # they went back to all work
+        return
+    with st.container(
+        key="okstrip_goal", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"
+    ):
+        st.markdown(
+            f'<span class="gmi" aria-hidden="true">check</span>&ensp;{E(said["text"])}',
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if said.get("focus") and st.button("Show all work", key="goal_unfocus", type="tertiary"):
+            set_focus(m, None)
+            ss.pop("goal_said", None)
+            st.rerun()
+        if said.get("archived") and st.button("Undo", key="goal_unarchive", type="tertiary"):
+            goals_svc.restore(m.g.store, said["archived"], m.actor.name, admin=m.is_admin())
+            _say("The goal is back in the list.")
+            st.rerun()
 
 
 def _plan_card(m: AppModel, plan: Plan) -> None:
@@ -455,7 +551,7 @@ def _plan_card(m: AppModel, plan: Plan) -> None:
     with st.container(key="panel_rows_plan"):
         with st.container(key="panelhead_plan"):
             st.markdown(
-                f'<div class="panel-title">The plan</div><div class="panel-sub">{E(_scope_line(plan))}</div>',
+                f'<div class="panel-title">{"Steps that can help" if plan.is_question else "The plan"}</div><div class="panel-sub">{E(_scope_line(plan))}</div>',
                 unsafe_allow_html=True,
             )
         for i, w in enumerate(plan.warnings):

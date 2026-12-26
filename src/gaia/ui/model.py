@@ -147,6 +147,9 @@ ASKS = (
     "kpi_candidate",
 )
 REVIEW_STEP = {"semantics": "choose"}
+FAILED_SAYS = "Jobs says why, and you can run it again there."
+# Core's jobs that look after the audit log: a page about what columns mean has nothing to do with them
+AUDIT_JOBS = ("gaia-core-audit-verify", "gaia-core-audit-archive")
 MODULE_SCREEN = {
     "core": "Column meanings",
     "quality": "Quality",
@@ -1214,6 +1217,7 @@ READ_ACTIONS = frozenset(
         "kpi_fit",
         "kpi_value",
         "kpis_today",
+        "kpis_about",
         "kpi_copies",
         "kpi_uses",
         "kpi_like",
@@ -1449,6 +1453,11 @@ def _email(w: Any, member: Any) -> str:
     except Exception as e:  # may not read people: the name shown is still better than none
         log.warning("couldn't read a group member: %s", scrub_error(e))
         return shown
+
+
+def _failed_title(job: str) -> str:
+    label = next((j.label for j in RUNNABLE_JOBS if j.job == job), "")
+    return f"The job “{label}” failed" if label else "One of Gaia's jobs failed"
 
 
 @_audited_actions
@@ -1816,7 +1825,7 @@ class AppModel:
             todo = next((s for s in steps if not s.done), None)
             latest_runs: dict[str, str] = {}  # newest first: a job that has worked since isn't broken
             for r in runs:
-                if str(r.get("module") or "") == key:
+                if str(r.get("module") or "") == key and r["job"] not in AUDIT_JOBS:
                     latest_runs.setdefault(str(r["job"]), str(r["status"]))
             failed_jobs = [j for j, status in latest_runs.items() if status == "failed"]
             if failed_jobs:  # a job Gaia is running again isn't put in front of anyone yet (D-182)
@@ -1854,7 +1863,35 @@ class AppModel:
             "running": sum(1 for r in runs if r["status"] == "running"),
             "modules": modules,
             "next": nxt,
+            "audit_failed": self._audit_failed(runs),
         }
+
+    def _audit_failed(self, runs: list[Row]) -> list[str]:
+        """The jobs on the audit log whose newest run failed and that still need someone: not once a later check
+        passed, or everything the check found has been accepted."""
+        from gaia.services import audit_view
+
+        if not self.is_admin():  # only an admin can run them and accept what they find
+            return []
+        newest: dict[str, Row] = {}
+        for r in runs:
+            if r["job"] in AUDIT_JOBS:
+                newest.setdefault(str(r["job"]), r)
+        out = [j for j, r in newest.items() if r["status"] == "failed"]
+        if "gaia-core-audit-verify" not in out:
+            return out
+        try:
+            seen = audit_view.integrity(self.g.store, self.g)
+        except Exception as e:  # never breaks Home
+            log.info("couldn't read what the audit check found: %s", type(e).__name__)
+            return out
+        last, run = seen.get("last_verify") or {}, newest["gaia-core-audit-verify"]
+        later = str(last.get("at") or "") >= str(run.get("started_at") or "")
+        found = "Audit check failed" in str(run.get("error") or "")
+        settled = last.get("passed") if later else False
+        if later and (settled or (found and not seen.get("open_findings"))):
+            out.remove("gaia-core-audit-verify")
+        return out
 
     # -- What needs a person, and what Gaia starts itself (D-175) ----------------------------------
     def needs_you(self, command: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1924,13 +1961,22 @@ class AppModel:
             if n:
                 add(2, "Review " + _n(n, "access change"), "These change who can see your data. Each one says what other people will see.", "Governance",
                     "Review", module="governance", step="review")  # fmt: skip
-        if n := self.item_counts("business_rule")["waiting"] - mine["by_type"].get("business_rule", 0):
-            add(2, "Review " + _n(n, "business rule"), "Approve its words first, then its SQL.", "Business rules",
+        own = mine["by_type"].get("business_rule", 0)
+        if n := self.item_counts("business_rule")["waiting"] - own:
+            more = f" With the {own:,} listed above, that makes the {n + own:,} on its page." if own else ""
+            add(2, "Review " + _n(n, "business rule"), "Approve its words first, then its SQL." + more, "Business rules",
                 "Review", module=None)  # fmt: skip
         if states.get("quality", "off") != "off":
             self._corrected_to_do(add)
         if states.get("mapping", "off") != "off":
             self._matching_to_do(add, mine["by_type"].get("match_set", 0))
+        for job in command.get("audit_failed") or []:
+            note = self.job_notes().get(job)
+            if note is not None and note.kind == "audit":
+                add(0, "The check of the audit log found something", note.says, "Run", "See why", job=job)
+            else:
+                add(0, _failed_title(job), note.says if note is not None else FAILED_SAYS, "Run", "See why",
+                    job=job)  # fmt: skip
         if not self.can_run_jobs():
             counts = states.get("quality", "off") != "off" and command.get("open_incidents")
             if n := sum(t["problems"] for t in self.my_tables()) if counts else 0:
@@ -1943,14 +1989,19 @@ class AppModel:
                 continue
             if key == "quality" and command.get("open_incidents"):
                 n = int(command["open_incidents"])
-                add(0, f"{_n(n, 'data quality problem')} to look at", "Each one comes with a likely cause and what to do next.", screen,
+                fail = int(command.get("failing_rules") or 0)
+                more = (
+                    f" {_n(fail, 'rule')} {'fails' if fail == 1 else 'fail'} in all, and the page lists those too."
+                    if fail > n
+                    else ""
+                )
+                add(0, f"{_n(n, 'data quality problem')} to look at", "Each one comes with a likely cause and what to do next." + more, screen,
                     "Look", module=key, step="fix")  # fmt: skip
             for job in (mod.get("failed_jobs") or [])[:1]:
                 # Gaia has already run it again, or knows running it again won't help (D-182)
                 note = self.job_notes().get(job)
-                label = next((j.label for j in RUNNABLE_JOBS if j.job == job), f"A {name} job")
-                says = note.says if note is not None else "Open Jobs to see why and run it again."
-                add(0, f"{label} failed", says, "Run", "See why", job=job)
+                says = note.says if note is not None else FAILED_SAYS
+                add(0, _failed_title(job), says, "Run", "See why", job=job)
             if key == "semantics":
                 failed = self.kpi_publishing()["failed"]
                 if failed:
@@ -2081,8 +2132,10 @@ class AppModel:
                 "Match records", "Review", module="mapping", match_set=waiting[0]["row"]["set_id"] if n == 1 else None, match_step=0)  # fmt: skip
         for s in seen["sets"]:
             if s["open"] and s["may"] and s["in_use"]:
+                every = int(s["checks"].get("unclear") or 0) - s["decided"]
                 add(3, f"Decide {_n(s['open'], 'unclear pair')} for {s['row']['name']}",
-                    "Gaia can't tell whether these are the same. Someone who knows them can.",
+                    "Gaia can't tell whether these are the same. Someone who knows them can."
+                    + (f" These are the likeliest of {every:,}. The rest come after them." if every > s["open"] else ""),
                     "Match records", "Decide", module="mapping", match_set=s["row"]["set_id"], match_step=1)  # fmt: skip
 
     # -- Matching records across systems (D-211) -----------------------------------------------------
@@ -6585,6 +6638,24 @@ class AppModel:
         live = ("approved", "published", "drifted")
         return self.g.store.select("gaia_kpis", {"is_current": True, "status": list(live)})
 
+    def kpis_about(self, text: str, tables: Collection[str] = (), limit: int = 3) -> list[Row]:
+        """The official KPIs that a question is about, the nearest first: by the words they share. A KPI on one of the
+        question's own tables wins over an equal one elsewhere."""
+        from gaia.services.intent.interpret import content_words
+
+        said, mine = content_words(text), {t.lower() for t in tables}
+        found = []
+        for k in self._official_kpis():
+            if k.get("publish_error"):
+                continue
+            name = said & content_words(str(k["name"]))
+            words = said & content_words(str(k.get("business_definition") or ""))
+            if name or words:
+                near = str(k["source_asset"]).lower() in mine
+                found.append((-3 * len(name) - len(words - name) - near, str(k["name"]), k))
+        found.sort(key=lambda x: x[:2])
+        return [k for score, _, k in found if score <= min(-2, found[0][0] / 2)][:limit]
+
     def kpi_like(self, name: str, asset: str, sql: str = "") -> Row | None:
         """The official KPI of this table that a new one called ``name`` would be a second version of."""
         from gaia.services.semantics.today import same_as_official
@@ -7008,23 +7079,7 @@ class AppModel:
             rows = self._asking_me(rows)
         own = {"business_rule": "Business rules", "match_set": "Match records"}
         by = Counter(own.get(str(r["item_type"])) or MODULE_SCREEN[r["module"]] for r in rows)
-        by["Match records"] += self._sets_with_pairs()
         return {"Review queue": len(rows), **{k: n for k, n in by.items() if n}}
-
-    def _sets_with_pairs(self) -> int:
-        """Approved matches that still have unclear pairs this person may answer; Home has a line for each."""
-        from gaia.services.matching import sets
-
-        if not sets.installed(self.g):
-            return 0
-        asking = {str(r["set_id"]) for r in self.g.store.select(sets.PAIRS, {"status": sets.OPEN})}
-        return sum(
-            1
-            for row in (sets.current(self.g) if asking else [])
-            if str(row["set_id"]) in asking
-            and row["status"] in DONE
-            and sets.may_decide(self.review, self.actor, [x.asset for x in sets.plan_of(row).sources])
-        )
 
     def search_index(self) -> list[Any]:
         """Names the search in the top bar can find. An auditor sees the audit log only."""

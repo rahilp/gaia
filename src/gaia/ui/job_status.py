@@ -15,12 +15,14 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+from gaia.services import autopilot
 from gaia.services.job_state import CANCELLED, DONE, FAILED, NEVER, NEVER_BEGAN, QUEUED, RUNNING, JobState
 from gaia.ui import screens as ui
 from gaia.ui.model import AppModel
 
 e = html.escape
 OFF = "Schedule is off"
+AUDIT_FOUND = "Is the log intact?"  # the tab of the Audit page that lists what a check found
 WAIT_SECONDS = 45  # how often a page with a run that waits draws itself again
 WATCH_SECONDS = 8  # how often a page with a job going looks whether it is done
 CHIP = {
@@ -186,6 +188,12 @@ def went_wrong(m: AppModel, s: JobState) -> None:
     if s.row is not None and s.row.get("error"):
         st.markdown(f'<div class="gaia-meta">{e(ui.why_failed(s.row, m))}</div>', unsafe_allow_html=True)
         full = str(s.row["error"])
+        if autopilot.diagnose(full).kind == "audit":
+            if m.can_audit() and st.button("Open Audit", key=f"wrong_audit_{s.job}", type="primary"):
+                st.session_state["logtab"] = AUDIT_FOUND
+                st.switch_page(ui._pages()["Audit"])
+            if (at := full.find("Audit check failed")) >= 0:  # not a fault, so no traceback
+                full = full[at:]
     else:
         st.markdown(
             f'<div class="gaia-meta">{e(s.detail) if s.detail == NEVER_BEGAN else "It stopped before Gaia could record why. You can start it again."}</div>',
@@ -193,7 +201,7 @@ def went_wrong(m: AppModel, s: JobState) -> None:
         )
         full = "" if s.detail == NEVER_BEGAN else s.detail
     if full:
-        with st.expander("The full error"):
+        with st.expander("What the check wrote" if full.startswith("Audit check") else "The full error"):
             st.code(ui._err(full)[-1500:], language=None, wrap_lines=True)
 
 

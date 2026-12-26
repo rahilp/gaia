@@ -90,6 +90,18 @@ def archive(store: Any, goal_id: str, actor: str, *, admin: bool = False) -> Non
     )  # fmt: skip
 
 
+def restore(store: Any, goal_id: str, actor: str, *, admin: bool = False) -> None:
+    """Take an archive back."""
+    _need(store)
+    before = _get(store, goal_id)
+    _check_owner(store, before, actor, admin=admin)
+    store.update(TABLE, {"status": "active", "updated_at": items.now()}, {"goal_id": goal_id})
+    items.audit(
+        store, actor=actor, actor_type=ActorType.USER, entity_type="goal", entity_id=goal_id, action="restore",
+        before=_public(before),
+    )  # fmt: skip
+
+
 def list_goals(store: Any) -> list[dict[str, Any]]:
     """Active goals, newest first, for everyone (D-094 #2)."""
     if not available(store):
