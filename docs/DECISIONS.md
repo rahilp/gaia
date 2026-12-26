@@ -446,3 +446,12 @@ Gaia counts whether a target's key identifies one row, names the missing column 
 
 ### D-293 Gaia puts back only what its own build took off (2026-12-26)
 After a rebuild, approved comments and keys are written back only where the table was really made anew since they were last written, and only when the comment is gone or is the one the build brought. A merge or append keeps comments, so a difference there is a person's, and the check for outside changes asks about it. Masks for tables that pipelines build go on waiting when the table is outside Gaia's scope. Status columns that say something about a person, like HIV_STATUS, are never read for filter suggestions. Rows of a joined table are counted only by columns the join says are equal.
+
+### D-294 Newer code waiting for a decision never takes a table out of its pipeline (2026-12-26)
+A pipeline keeps a table's last approved code while newer mapping code waits, and takes the newer code in a new draft once it is approved. An admin working alone approves a breaking change's impact and code in one press; both are recorded. A retired pipeline is neither drafted nor released until it is reopened; what already runs keeps running. A check a person retires counts as rejected, so it leaves the code.
+
+### D-295 What Gaia says about a mapping belongs to its source (2026-12-26)
+When a person picks another source, the old reasons, percentage and question go, and what was counted for a key is counted again without AI. A formula's effect on a total is shown beside the raw total, since the comparison applies the formula to both sides. A missing part of a key is one question, and approving it changes the key. Archiving a project turns down all its waiting drafts; restoring it opens them again.
+
+### D-296 A decision keeps its place (2026-12-26)
+Rejecting a change to an approved business rule leaves the approved rule in force. The item a person opened, the mapping project and the Settings section are in the page's address, so a reload stays there, and an Undo belongs to the project it was offered in. A decision is confirmed once, in the strip that carries Undo.
