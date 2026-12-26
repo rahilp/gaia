@@ -1265,7 +1265,8 @@ def _test_row(m: AppModel, p: dict[str, Any], d: dict[str, Any], chosen: bool, s
             about=_area(p),
         )
     if not approved and m.can_run_jobs():  # why the second button is off, without having to hover over it
-        meta("<b>Deploy to dev and run</b> opens once the code is approved, in the step before this one.")
+        with st.container(key=f"note_job_test_{pid}"):
+            meta("<b>Deploy to dev and run</b> opens once the code is approved, in the step before this one.")
 
 
 def _last_test(d: dict[str, Any]) -> None:

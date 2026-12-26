@@ -6671,6 +6671,7 @@ class AppModel:
             "statements": _loads(row.get("statements_json"), []) or [],
             "impact": _loads(row.get("impact_json"), {}) or {},
             "unchecked": governance.unchecked(row),
+            "needs": governance.not_chosen(self.g, governance.control_of(row)),
             "proposer": governance.proposer(row),
             "in_place": governance.in_place(row),
             "can_approve": self.can_approve_access(str(row["asset_id"]))

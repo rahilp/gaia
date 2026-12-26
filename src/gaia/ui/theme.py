@@ -234,6 +234,7 @@ CSS = f"""
   .st-key-foot_failing {{ padding: 0 20px 14px; }}
   [class*="st-key-panelhead_"] {{ padding: 14px 20px; min-height: 65px; }}
   [class*="st-key-prow_"] {{ padding: 14px 20px; border-top: 1px solid {BORDER}; }}
+  [class*="st-key-note_job_"] {{ padding: 0 20px 14px; }}
   .panel-title {{ font-size: 16px; font-weight: 600; color: {INK}; line-height: 1.4; }}
   .panel-sub {{ font-size: 13px; color: {MUTED}; margin-top: 2px; line-height: 1.5; }}
   [data-testid="stPopoverBody"] {{ border-radius: 12px; box-shadow: {E2}; border: 1px solid {BORDER}; }}

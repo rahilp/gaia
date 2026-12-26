@@ -5253,7 +5253,9 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
     note = st.text_input("Note (optional)", key=f"gv_note_{item_id}")
     a, _ = button_row(f"decide_{item_id}", right=True)
     if (
-        a.button("Approve and apply", type="primary", disabled=c["unchecked"])
+        a.button(
+            "Approve and apply", type="primary", disabled=c["unchecked"] or bool(c["needs"]), help=c["needs"]
+        )
         and _guard(m.approve, "gov_control", item_id, note=note or None) is not None
     ):
         _run().clear()
@@ -5263,7 +5265,11 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
         if need.button("Reject it", needs=reason) and _guard(m.reject, "gov_control", item_id, reason):
             _run().clear()
             _done(f"Rejected: {row.get('title')}.")
-    st.caption("Gaia reads the table again first. If it changed since, this comes back to you instead.")
+    st.caption(
+        c["needs"]
+        if c["needs"]
+        else "Gaia reads the table again first. If it changed since, this comes back to you instead."
+    )
 
 
 def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:

@@ -1423,7 +1423,8 @@ def _decide_access(m: AppModel, row: dict[str, Any], c: dict[str, Any], key: str
             "Approve and apply",
             key=f"{key}_ok_{cid}",
             type="primary",
-            disabled=c["unchecked"],
+            disabled=c["unchecked"] or bool(c["needs"]),
+            help=c["needs"],
             on_click=press,
         ):
             with st.spinner("Applying…"):
