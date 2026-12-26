@@ -321,6 +321,28 @@ def test_updates_tab_applies_core_then_modules(app_env) -> None:
     assert app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "upgrade"})
 
 
+def test_one_press_updates_core_and_then_the_modules(app_env, monkeypatch) -> None:
+    """It asked for the same press twice, with a button that stayed on and a "Done." while the job ran."""
+    app_env.store.raw_query(
+        "UPDATE gaia_install SET migration_version = 1 WHERE module IN ('core', 'quality')"
+    )
+    at = _settings_app(app_env, "updates")
+    state = {"state": "running"}
+    monkeypatch.setattr(type(_live().runtime), "run_status", lambda self, run_id: dict(state), raising=False)
+    at.button(key="apply_core").click().run()
+    assert not at.exception, at.exception
+    assert any("Gaia is being updated" in t.value for t in at.markdown)
+    assert not [b for b in at.button if b.key in ("apply_core", "apply_mods")]
+    assert _live().runtime.triggered[-1] == ("gaia-core-setup", None)
+    app_env.store.raw_query("UPDATE gaia_install SET migration_version = 999 WHERE module = 'core'")
+    at.run()
+    assert not at.exception, at.exception
+    assert _live().runtime.triggered[-1] == ("gaia-quality-setup", None)
+    n = len(_live().runtime.triggered)
+    at.run()
+    assert len(_live().runtime.triggered) == n  # asked for once
+
+
 def test_secret_value_set_in_the_app_is_never_kept(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "alerts")
     calls = _spy(monkeypatch, "put_secret")

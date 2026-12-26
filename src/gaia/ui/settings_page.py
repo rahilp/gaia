@@ -2291,6 +2291,18 @@ def _schedules_differ(m: AppModel, drift: list[dict[str, Any]]) -> None:
         st.info("Gaia is setting the schedules. It takes a few minutes.")
 
 
+def _watch_update(m: AppModel, busy: list[str]) -> None:
+    """Looks again by itself until the setup jobs that run now have ended, and then draws the page again."""
+
+    @st.fragment(run_every=10)
+    def look() -> None:
+        now = [x for x in busy if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
+        if now != busy:
+            st.rerun(scope="app")
+
+    look()
+
+
 def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     try:
         u = m.updates()
@@ -2302,8 +2314,25 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
     todo = [r["module"] for r in rows if r["needs_update"]]
     name = {"core": "Core", **{k: v[0] for k, v in MODULES.items()}}
     versions = {str(r["installed_version"] or "") for r in rows}
+    busy = [x for x in todo if (m.last_setup_run(x) or {}).get("state") in ("queued", "running")]
+    if todo and not busy and not core["needs_update"] and st.session_state.pop("update_rest", False):
+        for mod in todo:  # the same press asked for these too: Core had to come first
+            ui._guard(m.apply_update, mod, _said=lambda _: "")
+        busy = todo
     with st.container(key="panel_set_updates"):
-        if not core["needs_update"] and u["schedules_drift"]:
+        if busy:
+            title("Gaia is being updated")
+            text(
+                f"{e(', '.join(name[x] for x in busy))} {'is' if len(busy) == 1 else 'are'} being updated now. "
+                + (
+                    "The other modules follow by themselves while this page is open. If you leave, come back and press "
+                    "Apply update for them."
+                    if st.session_state.get("update_rest")
+                    else "You can leave this page."
+                )
+            )
+            _watch_update(m, busy)
+        elif not core["needs_update"] and u["schedules_drift"]:
             _schedules_differ(m, u["schedules_drift"])
         elif core["needs_update"]:
             title("An update is ready")
@@ -2313,17 +2342,19 @@ def _updates(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                     "This update changes the audit tables, which only the audit admin group can change. Ask an audit "
                     "admin to run the gaia-core-setup job in Databricks, then come back here.",
                 )
-            text("Core is updated first. When it's done, apply the update again for the modules.")
+            text("Gaia updates Core first, and then the other modules. It takes a few minutes.")
             if st.button("Apply update", type="primary", key="apply_core") and ui._guard(
                 m.apply_update, "core"
             ):
-                st.info("Core is updating. When it's done, apply the update again for the modules.")
+                st.session_state["update_rest"] = True
+                st.rerun()
         elif todo:
             title("An update is ready")
             text(f"Core is up to date. Still to update: {e(', '.join(name[x] for x in todo))}.")
             if st.button("Apply update", type="primary", key="apply_mods"):
-                for mod in todo:
-                    ui._guard(m.apply_update, mod)
+                started = [ui._guard(m.apply_update, mod) for mod in todo]
+                if None not in started:  # else the page keeps what went wrong
+                    st.rerun()
         else:
             title("Everything is up to date")
             n = len(rows) - 1
