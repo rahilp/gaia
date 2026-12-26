@@ -53,7 +53,7 @@ def test_evidence_is_said_in_words_and_once() -> None:
 def test_rows_left_out_say_what_they_share() -> None:
     rows = [{"stop_type": "PU", "n": i} for i in range(5)]
     assert leftout.in_common(rows, ["stop_type"], 5) == "All of them have PU in stop_type."
-    assert leftout.in_common(rows, ["stop_type"], 900) == "The first 5 all have PU in stop_type."
+    assert leftout.in_common(rows, ["stop_type"], 900) == "The first 5 of 900 all have PU in stop_type."
     assert leftout.in_common(rows, ["n"], 5) == ""
     assert leftout.in_common([{"a": None}, {"a": ""}], ["a"], 2) == "All of them have no value in a."
 

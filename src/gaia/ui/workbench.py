@@ -591,6 +591,8 @@ def _table_name(asset: Any) -> str:
 
 def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
     """One project's joins, drawn with what they do to the rows, and its target table (D-176)."""
+    from gaia.ui import build
+
     w = m.mapping_workbench(pid)
     if job_status.state(m, "gaia-map-propose", {"project": pid}).busy:
         # one system's columns are drafted before the next one's, and their keys last: approved now, half a table
@@ -611,6 +613,7 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         if r.get("project_id") == pid or (r["item_type"] == "ref_table" and r.get("source_asset") in sources)
     ]
     joins = [r for r in mine if r["item_type"] == "map_join"]
+    build.fix_key(m, pid, key)
     ui._sure_banner(m, [r for r in mine if r["item_type"] == "mapping"], key, in_focus, look_first=False)
     ui._undo_strip(m, key)
     for r in sorted(

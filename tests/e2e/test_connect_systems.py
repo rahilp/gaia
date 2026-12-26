@@ -333,7 +333,11 @@ def test_it_is_created_after_approval_by_a_second_engineer_once_the_connection_i
     assert not g.pipeline_ops.made
     m = AppModel(g, ANA)
     (r,) = m.systems()
-    assert r["state"][0] == "Ready to create" and "no connection claims_db that Gaia can use" in r["problem"]
+    assert (
+        r["state"][0] == "Couldn't be created"
+        and r["can_create"]
+        and "no connection claims_db that Gaia can use" in r["problem"]
+    )
 
     g.pipeline_ops.connections = {"claims_db": "SQLSERVER"}
     with pytest.raises(ReleaseError, match="is for SQLSERVER, not Oracle"):

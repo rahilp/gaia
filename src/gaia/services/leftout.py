@@ -67,7 +67,7 @@ def in_common(rows: list[Row], columns: list[str], total: int) -> str:
     who = (
         ("This row has" if total == 1 else "All of them have")
         if len(rows) >= total
-        else f"The first {len(rows):,} all have"
+        else f"The first {len(rows):,} of {total:,} all have"
     )
     return f"{who} {' and '.join(said[:2])}."
 

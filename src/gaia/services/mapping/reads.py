@@ -19,6 +19,7 @@ from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping.listrows import ListRows
 from gaia.services.mapping.project import Project
+from gaia.services.mapping.sqlbuild import FOUND, count_alias, counted_assets
 
 COPIES = ("direct", "rename", "cast")  # one source column, its value carried over
 
@@ -82,6 +83,8 @@ def read_refs(expr: str | None, project: Project) -> list[str]:
     known, listed = _assets(project), _list_of(project)
     out: list[str] = []
     for r in reads(expr):
+        if counts_found(r.alias, r.path):
+            continue  # a number of rows, not a column of the table
         path = r.path
         owners = known.get(r.alias.lower()) if path else None
         if owners is None:
@@ -105,6 +108,11 @@ def row_refs(mapping: dict[str, Any], project: Project | None) -> list[str]:
     return [*said, *(r for r in read if _key(r) not in have)]
 
 
+def counts_found(alias: str, path: Path) -> bool:
+    """``cust_addr_count.rows_found``: how many rows of a joined table belong to the row (``sqlbuild``)."""
+    return path == (FOUND,) and alias.lower().endswith(count_alias(""))
+
+
 def only_counts(expr: str | None) -> bool:
     """Every column in it is counted: how many loyalty numbers there are says nothing about whose they are."""
     try:
@@ -112,7 +120,7 @@ def only_counts(expr: str | None) -> bool:
     except sqlsafe.UnsafeSQL:
         return False
     cols = list(tree.find_all(exp.Column)) if tree is not None else []
-    return bool(cols) and all(_counted(c) for c in cols)
+    return bool(cols) and all(_counted(c) or counts_found(c.table, (c.name,)) for c in cols)
 
 
 def _counted(node: exp.Expr) -> bool:
@@ -182,6 +190,17 @@ def _over_many_rows(sql: str) -> bool:
     return any(not f.find_ancestor(exp.Window) for f in tree.find_all(exp.AggFunc))
 
 
+def _refs_after(row: dict[str, Any], sql: str, project: Project) -> list[str]:
+    """What the SQL reads, with the key a joined table's rows are counted by."""
+    counted = {a.lower() for a in counted_assets(project, {r.alias for r in reads(sql)})}
+    kept = [
+        str(r)
+        for r in items.loads(row.get("source_refs_json"), []) or []
+        if ".".join(parts_of(str(r))[:3]).lower() in counted
+    ]
+    return list(dict.fromkeys([*read_refs(sql, project), *kept]))
+
+
 def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
     """What a mapping's SQL, rewritten by a person, changes on its row: the sources it reads, and no check results
     of the SQL before it (D-227). Refuses a column the sources don't have, in words."""
@@ -204,7 +223,7 @@ def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
             "Take that part out, or ask an engineer to change what one row means first."
         )
     out: dict[str, Any] = {
-        "source_refs_json": items.dumps(read_refs(sql, project)),
+        "source_refs_json": items.dumps(_refs_after(row, sql, project)),
         "validation_json": None,
         "sample_null_rate": None,
         "sample_type_ok": None,

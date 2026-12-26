@@ -898,6 +898,7 @@ WRITE_ACTIONS = frozenset(
         "save_ref_values",
         "import_target_yaml",
         "create_mapping_project",
+        "fix_target",
         "propose_project",
         "fix_kpi",
         "find_kpi_fix",
@@ -1131,6 +1132,13 @@ READ_ACTIONS = frozenset(
         "outside_changes",
         "legal_hold",
         "mapping_projects",
+        "key_gap",
+        "mapping_waiting",
+        "name_from_sources",
+        "existing_tables",
+        "about_existing",
+        "name_taken",
+        "blank_required",
         "mapping_source_options",
         "mapping_sources",
         "mapping_workbench",
@@ -3866,9 +3874,11 @@ class AppModel:
             elif same:
                 r["state"] = ("Sent to Git", "mid") if r["pr_url"] else ("Set up", "hi")
             else:
-                r["state"] = ("Ready to create", "mid")
-                if last.get("status") == "failed":
-                    r["problem"] = last.get("result")
+                r["state"], r["can_create"] = ("Ready to create", "mid"), True
+                if (
+                    last.get("status") == "failed"
+                ):  # what stopped it comes first: it isn't ready until that is done
+                    r["state"], r["problem"] = ("Couldn't be created", "lo"), last.get("result")
             if r["state"][0] in ("Set up", "Sent to Git", "With the team"):
                 got = connect.arrived(self.g, r)
                 r["arrived"] = got if got[1] else None
@@ -4660,7 +4670,7 @@ class AppModel:
                 "draft_target", "engineer or admin", "engineers and admins create mapping projects"
             )
         try:
-            model, self.last_draft_call_id = draft_target_call(
+            model, self.last_draft_call_id, self.last_draft_notes = draft_target_call(
                 self.g, sources, goal, table=table, one_row_is=one_row_is
             )
             return model
@@ -4674,12 +4684,14 @@ class AppModel:
 
     def mapping_workbench(self, project_id: str) -> dict[str, Any]:
         s = self.g.store
+        targets = s.select("gaia_map_target_columns", {"project_id": project_id})
+        names = {str(t["target_column"]).lower() for t in targets}
         return {
-            "targets": s.select("gaia_map_target_columns", {"project_id": project_id}),
+            "targets": targets,
             "mappings": [  # nor is a column that another system fills
                 x
                 for x in s.select("gaia_mappings", {"project_id": project_id, "is_current": True})
-                if x["status"] != "superseded"
+                if x["status"] != "superseded" and str(x["target_column"]).lower() in names
             ],
             "joins": [  # one Gaia took back isn't part of the project any more
                 j
@@ -5143,6 +5155,8 @@ class AppModel:
             if row.get("written_at") and table in opts and opts[table] not in found:
                 found.append(opts[table])  # which records are the same is known already
             name, held = str(row["name"]), sorted({s.system for s in plan.sources})
+            if sum(self._lists_once(s.asset, s.key) for s in plan.sources) < 2:
+                continue  # the lines of orders and receipts name products; they don't list them
             systems = held[0] if len(held) == 1 else f"{', '.join(held[:-1])} and {held[-1]}"
             out.append(
                 {
@@ -5154,6 +5168,17 @@ class AppModel:
                 }
             )
         return out[:most]
+
+    def _lists_once(self, asset: str, key: Sequence[str]) -> bool:
+        """The table is a list of the thing, more or less one row each, and not of what happened to it. By the counts
+        of the last profile; a key of several columns, or no profile, isn't held against it."""
+        from gaia.services.profiling import profile_from_rows
+
+        prof = profile_from_rows(
+            AssetRef.parse(asset), self.g.store.select("gaia_profiles", {"asset_id": asset})
+        )
+        got = [c for k in key if prof and (c := prof.column(k)) and c.row_count]
+        return not got or max(c.distinct_count / c.row_count for c in got) >= 0.5
 
     def said_place(self, place: str | None, sources: Sequence[str]) -> str | None:
         """What a project keeps of its place: nothing when it is the setting's anyway."""
@@ -5201,9 +5226,16 @@ class AppModel:
         table = table.strip()
         if table.count(".") != 2:
             raise ValueError("Name the table as catalog.schema.table.")
-        return import_target(self.g, table)
+        by = self._filled_by(table)
+        keys = []
+        if by is not None:
+            from gaia.services.mapping.project import load_project
+
+            keys = [c.name for c in load_project(self.g, str(by["project_id"])).model.business_keys]
+        return import_target(self.g, table, known_key=keys)
 
     last_draft_call_id: str | None = None  # the AI call behind the last target draft (D-132)
+    last_draft_notes: Sequence[str] = ()  # what counting the data changed in it, in words
 
     def create_mapping_project(
         self, name: str, target_yaml: str, sources: list[str], *, ai_call_id: str | None = None
@@ -5243,6 +5275,142 @@ class AppModel:
             raise
         run_id = self.propose_project(p.project_id, again=True)  # an earlier run may not know it
         return {"project_id": p.project_id, "name": p.name, "run_id": run_id}
+
+    def mapping_waiting(self, project_id: str) -> int:
+        """Everything of a project that waits for a decision, as the steps count it."""
+        mp, jn, _ = self._mapping_counts(project_id)
+        return (
+            mp["waiting"]
+            + jn["waiting"]
+            + self.mapping_choices_waiting(project_id)
+            + self.code_lists_waiting(project_id)
+        )
+
+    def name_from_sources(self, sources: list[str]) -> dict[str, str]:
+        """A first name, table name and purpose for a table made from these tables, by the form's own field names."""
+        from gaia.domain.matching import one_of
+
+        if not sources:
+            return {"np_name": "", "np_target": "", "np_desc": "", "np_goal": ""}
+        said = {}
+        for a in sources:
+            row = items.get_current(self.g.store, "table_meaning", a) or {}
+            name = str(row.get("business_name") or "") if row.get("status") != "rejected" else ""
+            said[a] = name or a.rsplit(".", 1)[-1].replace("_", " ")
+        main = said[sources[0]].strip()
+        one, rest = one_of(main), [said[a] for a in sources[1:]]
+        base = re.sub(r"[^a-z0-9]+", "_", main.lower()).strip("_") or "new_table"
+        base = f"t_{base}" if base[0].isdigit() else base
+        taken = {str(p["name"]).lower() for p in self.mapping_projects()}
+        title = main[:1].upper() + main[1:]
+        name, n = title, 2
+        while name.lower() in taken:
+            name, n = f"{title} {n}", n + 1
+        target = base if name == title else f"{base}_{n - 1}"
+        thing = one if one.isupper() else one[:1].lower() + one[1:]
+        froms = [main, *rest]
+        source = froms[0] if not rest else f"{', '.join(froms[:-1])} and {froms[-1]}"
+        return {
+            "np_name": name,
+            "np_target": target,
+            "np_desc": f"One row for each {thing}.",
+            "np_goal": f"Every {thing}, from {source}.",
+        }
+
+    def existing_tables(self) -> list[str]:
+        """Tables an existing-table project can load into: those Gaia reads, and those it built."""
+        built = {
+            str(r["target_object"])
+            for r in self.g.store.select("gaia_map_artifacts", {"is_current": True})
+            if r.get("target_object") and r["status"] == "published"
+        }
+        return sorted(set(self.mapping_sources()) | built, key=str.lower)
+
+    def _filled_by(self, table: str) -> Row | None:
+        """The open project whose built code fills this table."""
+        open_ = {str(p["project_id"]): p for p in self.mapping_projects() if p.get("status") != "archived"}
+        return next(
+            (
+                open_[str(r["project_id"])]
+                for r in self.g.store.select("gaia_map_artifacts", {"is_current": True})
+                if str(r.get("target_object") or "").lower() == table.lower()
+                and r["status"] == "published"
+                and str(r["project_id"]) in open_
+            ),
+            None,
+        )
+
+    def about_existing(self, table: str) -> list[str]:
+        """What to know before loading into this table: another project may fill it already."""
+        by = self._filled_by(table)
+        return (
+            [
+                f"The project {by['name']} already fills {table}. To change what is in it, open that project instead: two "
+                "projects that load the same table change each other's rows."
+            ]
+            if by
+            else []
+        )
+
+    def name_taken(self, place: str, project_id: str = "") -> str | None:
+        """A warning when a table with the new table's name is there and this project didn't build it. Asks the
+        engine once for each name."""
+        from gaia.services.mapping.target import not_ours
+
+        if (by := self._filled_by(place)) is not None and str(by["project_id"]) != project_id:
+            return f"{place} exists: the project {by['name']} built it. Give this table another name."
+        known = cast(
+            dict[tuple[str, str], tuple[float, str | None]], self.g.extras.setdefault("names_taken", {})
+        )
+        at, said = known.get((place, project_id), (0.0, None))
+        if time.time() - at > 60:
+            try:
+                said = not_ours(self.g, place, "table", project_id or "new")
+            except Exception:  # what the app can't look up, the check of the code finds
+                said = None
+            known[(place, project_id)] = (time.time(), said)
+        return f"{said}." if said else None
+
+    def blank_required(self, project_id: str) -> list[str]:
+        """Required columns that the last check of the code found empty: not the key, which has to be filled."""
+        art = next(iter(self.mapping_workbench(project_id)["artifacts"]), None)
+        report = _loads((art or {}).get("validation_report_json"), {}) or {}
+        nulls = ((report.get("checks") or {}).get("required_not_null") or {}).get("nulls") or {}
+        required = {
+            str(c["target_column"])
+            for c in self.g.store.select("gaia_map_target_columns", {"project_id": project_id})
+            if c.get("required") and not c.get("is_business_key")
+        }
+        return [c for c in nulls if c in required]
+
+    def key_gap(self, project_id: str) -> Any:
+        """The part that is missing from what identifies a row (``keygap.Gap``), as the last proposal counted it."""
+        from gaia.services.mapping import keygap
+        from gaia.services.mapping.project import load_project
+
+        return keygap.waiting_gap(self.g, load_project(self.g, project_id))
+
+    def fix_target(self, project_id: str, *, key: bool = False, optional: Sequence[str] = ()) -> str | None:
+        """Accept what Gaia recommends for the table itself: the missing part joins the key, or columns that are blank
+        in the source are no longer required. Saves a new version of the project, and proposes or writes the code
+        again. Returns the run."""
+        from gaia.services.mapping import keygap
+        from gaia.services.mapping.project import create_project, load_project
+
+        if not self.can_create_mapping_project():
+            raise self._deny(
+                "create_mapping_project", "engineer or admin", "engineers and admins change a mapping's table"
+            )
+        p = load_project(self.g, project_id)
+        gap = keygap.waiting_gap(self.g, p) if key else None
+        if key and gap is None:
+            raise ValueError("What identifies a row was changed already. Open the page again to see it now.")
+        create_project(
+            self.g, p.name, keygap.changed_target(self.g, p, gap, optional), p.sources, self.actor.name
+        )
+        if gap:
+            return self.propose_project(project_id, again=True)
+        return self.start_job("gaia-map-codegen", {"project": project_id}, again=True)
 
     def propose_project(self, project_id: str, *, again: bool = False) -> str | None:
         """Start ``gaia-map-propose`` for one project and remember the run on the project's audit trail."""
@@ -6043,6 +6211,10 @@ class AppModel:
         for t in ("mapping", "map_join", "map_artifact"):
             rows = self.g.store.select(ITEM_TYPES[t].table, {"project_id": project, "is_current": True})
             rows = [r for r in rows if r["status"] != "superseded"]
+            if t == "mapping":  # one of a column that left the table is no longer part of it
+                cols = self.g.store.select("gaia_map_target_columns", {"project_id": project})
+                names = {str(c["target_column"]).lower() for c in cols}
+                rows = [r for r in rows if str(r["target_column"]).lower() in names]
             n = Counter(str(r["status"]) for r in rows)
             out.append(
                 {
@@ -6226,6 +6398,10 @@ class AppModel:
             waiting += (
                 self.code_lists_waiting(project) if project else self.item_counts("ref_table")["waiting"]
             )
+            failed = bool(project) and any(
+                r["status"] in ("proposed", "needs_owner") and r.get("validation_status") == "failed"
+                for r in s.select("gaia_map_artifacts", {"project_id": project, "is_current": True})
+            )
             proposing = project is not None and self.job_state("gaia-map-propose", {"project": project}).busy
             old = bool(project) and self.code_behind(str(project))
             built = f"{art['published']} built" + (
@@ -6257,9 +6433,11 @@ class AppModel:
                 Step(
                     "code",
                     "Generate code",
-                    art["total"] > 0 and not old,
+                    art["total"] > 0 and not old and not failed,
                     "Out of date"
                     if old
+                    else "A check failed"
+                    if failed
                     else _n(art["total"], "table")
                     if art["total"]
                     else not_yet("gaia-map-codegen"),

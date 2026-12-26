@@ -53,6 +53,14 @@ def narrows(old: str, new: str) -> bool:
     return a != b  # a different family: values may not convert
 
 
+def _history(d: Dataset) -> str:
+    return "every version of a row is kept" if d.scd_type == 2 else "only the latest version of a row is kept"
+
+
+def _when(spec: PipelineSpec) -> str:
+    return f"{spec.schedule or 'none'} ({spec.timezone})" if spec.timezone else str(spec.schedule or "none")
+
+
 def _targets(spec: PipelineSpec) -> dict[str, Dataset]:
     return {d.name: d for d in spec.published() if d.layer not in ("validation", "quarantine")}
 
@@ -70,15 +78,17 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
         o, n = was[name], now[name]
         if o.keys != n.keys:
             out.breaking.append(
-                f"{name}: business key {', '.join(o.keys) or '(none)'} → {', '.join(n.keys) or '(none)'}"
+                f"{name}: the columns that identify a row change from {', '.join(o.keys) or 'none'} "
+                f"to {', '.join(n.keys) or 'none'}"
             )
         if o.kind != n.kind:
             out.breaking.append(f"{name}: load changes from {o.kind} to {n.kind} (grain or load pattern)")
         if o.scd_type != n.scd_type:
-            out.breaking.append(f"{name}: history changes from SCD type {o.scd_type} to {n.scd_type}")
+            out.breaking.append(f"{name}: until now {_history(o)}, from now on {_history(n)}")
         if (o.sequence_by or "") != (n.sequence_by or ""):
             out.breaking.append(
-                f"{name}: sequence column {o.sequence_by or '(none)'} → {n.sequence_by or '(none)'}"
+                f"{name}: the column that says which row is newer changes from {o.sequence_by or 'none'} "
+                f"to {n.sequence_by or 'none'}"
             )
         oc = {c.name.lower(): c for c in old.outputs.get(name, [])}
         nc = {c.name.lower(): c for c in new.outputs.get(name, [])}
@@ -97,28 +107,33 @@ def classify(old: PipelineSpec | None, new: PipelineSpec, *, code_changed: bool 
                         f"{name}: column {oc[c].name} widens from {oc[c].type} to {nc[c].type}"
                     )
                 elif oc[c].comment != nc[c].comment:
-                    out.reasons.append(f"{name}: comment on {oc[c].name} changed")
+                    out.reasons.append(f"{name}: the description of {oc[c].name} changed")
         oe = {(e.name, e.expr, e.action) for e in o.expectations}
         ne = {(e.name, e.expr, e.action) for e in n.expectations}
         if oe != ne:
-            out.reasons.append(
-                f"{name}: expectations changed ({len(ne - oe)} new or edited, {len(oe - ne)} removed)"
-            )
+            # by name: an edited check is one change, not one added and one removed
+            put, gone = {x[0] for x in ne - oe}, {x[0] for x in oe - ne}
+            parts = [
+                f"{len(names)} {'check' if len(names) == 1 else 'checks'} {what}"
+                for names, what in ((put - gone, "added"), (put & gone, "changed"), (gone - put, "removed"))
+                if names
+            ]
+            out.reasons.append(f"{name}: {', '.join(parts)}")
         for c in sorted(set(n.masks) - set(o.masks)):
             out.reasons.append(f"{name}: {c} is masked, as approved in Governance")
         for c in sorted(set(o.masks) - set(n.masks)):
             out.reasons.append(f"{name}: the mask on {c} is taken off, as approved in Governance")
         if o.comment != n.comment:
-            out.reasons.append(f"{name}: table comment changed")
+            out.reasons.append(f"{name}: the description of the table changed")
     if old.schedule != new.schedule or old.timezone != new.timezone:
-        out.reasons.append(f"schedule {old.schedule} → {new.schedule}")
+        out.reasons.append(f"the schedule changes from {_when(old)} to {_when(new)}")
     if out.breaking:
         out.change_class = "breaking"
         out.migration = migration_plan(old, new, out.breaking)
     elif not out.reasons:
         out.change_class = "compatible" if code_changed else "unchanged"
         if code_changed:
-            out.reasons.append("generated SQL changed (mapping, rule or template)")
+            out.reasons.append("the same tables and columns, loaded with changed code")
     return out
 
 

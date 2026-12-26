@@ -815,8 +815,9 @@ def create(g: Gaia, sid: str, actor: Actor) -> str:
             got = ops.connection_type(row["connection_name"])
             if got is None:
                 raise release.ReleaseError(
-                    f"There is no connection {row['connection_name']} that Gaia can use. An admin adds it in Databricks "
-                    "and signs in there, then runs the grants listed in the setup. Nothing was created."
+                    f"Databricks has no connection {row['connection_name']} that Gaia can use, so nothing was created. "
+                    "Open the setup and do its first steps: add the connection in Databricks, sign in there and "
+                    "run the grants. An admin in Databricks can do this. Then try again."
                 )
             if c.type and got.upper() != c.type:
                 raise release.ReleaseError(

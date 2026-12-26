@@ -791,7 +791,8 @@ def pipes_review(m: AppModel, d: dict[str, Any] | None, pid: str | None) -> None
             if code["withheld"]:
                 st.info(code["withheld"], icon=":material/visibility_off:")
             if art:
-                ui._diff_view(code["diff"])
+                with st.expander("See the code that changed", key="pchanged_code"):
+                    ui._diff_view(code["diff"])
         with code_tab, st.container(key="pad_pcode"):
             if art:
                 ui._files_view(m, pid, code["files"], key=pid)

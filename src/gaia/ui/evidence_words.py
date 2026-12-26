@@ -41,6 +41,8 @@ def _rank(m: re.Match[str]) -> str:
 def _sample(m: re.Match[str]) -> str:
     n, empty = int(m[1].replace(",", "")), float(m[2])
     cast = " Gaia converts it to the new column's type." if m[3] else ""
+    if n == 1:  # a count over all rows gives one
+        return "Gaia tried it on your data, and it works." + cast
     if not n:
         return "Gaia tried it, but there were no rows to try it on." + cast
     if empty >= 100:

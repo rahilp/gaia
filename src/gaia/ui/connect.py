@@ -71,12 +71,14 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
         box = st.container(key=f"small_src_{sid}", width="content")
         if box.button("Review" if r["status"] in WAITING else "Open", key=f"sys_{sid}"):
             ui._open_item("source_system", sid)
-    more = r["state"][0] == "Ready to create" or r.get("arrived") or r.get("pr_url") or r.get("problem")
+    more = r.get("can_create") or r.get("arrived") or r.get("pr_url") or r.get("problem")
     whole = not n and r["state"][0] == "Set up"
     if not (more or whole):
         return
     with st.container(key=f"pad_{sid}"):
-        if r["state"][0] == "Ready to create":
+        if r.get("problem"):
+            st.warning(str(r["problem"]), icon=":material/error:")
+        if r.get("can_create"):
             _create(m, r)
         if r.get("arrived"):
             meta(f"{r['arrived'][0]} of {r['arrived'][1]} tables are in Databricks.")
@@ -84,8 +86,6 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
             meta("It copies whole schemas, so Gaia can't say how many tables to expect.")
         if r.get("pr_url"):
             st.link_button("Open the pull request", str(r["pr_url"]), icon=":material/open_in_new:")
-        if r.get("problem"):
-            st.warning(str(r["problem"]), icon=":material/error:")
 
 
 def _create(m: AppModel, r: dict[str, Any]) -> None:
@@ -96,7 +96,13 @@ def _create(m: AppModel, r: dict[str, Any]) -> None:
     git = m.g.cfg.pipelines.deploy_mode() != "gaia"
     with st.container(horizontal=True, vertical_alignment="center"):
         if st.button(
-            "Open the pull request" if git else "Create it in Databricks", key=f"sysgo_{sid}", disabled=mine
+            "Open the pull request"
+            if git
+            else "Try again"
+            if r.get("problem")
+            else "Create it in Databricks",
+            key=f"sysgo_{sid}",
+            disabled=mine,
         ):
             ui._run().clear()
             ui._pipe_request(m, sid, "connect", {}, "Approved. Gaia is carrying it out.")
