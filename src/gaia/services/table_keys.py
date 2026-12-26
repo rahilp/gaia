@@ -684,7 +684,7 @@ def propose_keys(g: Gaia, *, asset_ids: list[str] | None = None, force: bool = F
                 stats.errors.append(f"{aid} relationships: {scrub_error(e)}")
     stats.foreign += _save(g, FOREIGN, drafts)
     # only once the drafts are saved: a run that stopped before counts these tables again
-    counted = {a: items.dumps(after[a]) for r in todo if after[a := str(r["asset_id"])] != before[a]}
+    counted = {a: items.dumps(after[a]) for a in (str(r["asset_id"]) for r in todo) if after[a] != before[a]}
     if counted:
         g.store.update(
             "gaia_assets", {"keys_signature": ById("asset_id", counted)}, {"asset_id": sorted(counted)}
