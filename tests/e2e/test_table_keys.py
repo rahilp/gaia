@@ -217,7 +217,7 @@ def test_the_sure_keys_are_all_shown_before_one_approval(core, monkeypatch) -> N
     get.clear = lambda: None  # type: ignore[attr-defined]
     monkeypatch.setattr(screens, "_gaia", get)
     at = AppTest.from_function(_keys_list, default_timeout=180)
-    at.session_state["act_as"] = ENGINEER.name
+    at.session_state["act_as"] = ENGINEER.groups[0]  # the role comes from the group
     at.run()
     assert not at.exception, at.exception
     next(b for b in at.button if b.label.startswith("Approve all")).click().run()
