@@ -196,7 +196,7 @@ def kept(g: Gaia, pid: str, waiting: Sequence[str]) -> list[Kept]:
     if row is None:
         return []
     specs = [PipelineSpec.model_validate_json(row["spec_json"])]
-    if (against := compared_with(g, pid)) and (old := _spec_of(g, pid, against[0])):
+    if (against := compared_with(g, pid)) and (old := spec_of(g, pid, against[0])):
         specs.append(old)
     out = []
     for name in waiting:
@@ -781,7 +781,7 @@ def save(
         return False
     p = g.cfg.pipelines
     against = compared_with(g, pid)
-    base = _spec_of(g, pid, against[0]) if against else None
+    base = spec_of(g, pid, against[0]) if against else None
     ch = change.classify(base, spec, why_gone=_why_gone(g, base, spec))
     review = _review_fields(Role.ENGINEER)
     art_review = (
@@ -937,7 +937,7 @@ def running_spec(g: Gaia, pid: str, env: str) -> PipelineSpec:
     """The pipeline as it runs there, which a newer version that waits doesn't change. The newest version when
     nothing runs there yet."""
     art = running_art(g, pid, env)
-    spec = _spec_of(g, pid, art) if art else None
+    spec = spec_of(g, pid, art) if art else None
     if spec is None:
         return load_spec(g, pid)
     cur = items.get_current(g.store, "pipeline", pid) or {}
@@ -965,7 +965,7 @@ def _why_gone(g: Gaia, old: PipelineSpec | None, new: PipelineSpec) -> dict[str,
     return out
 
 
-def _spec_of(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec | None:
+def spec_of(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec | None:
     row = next(
         (
             r

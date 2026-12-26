@@ -58,7 +58,7 @@ class Plan:
 @dataclass
 class Changed:
     column: str
-    differ: int | None  # keys whose value is another one; None: the approved SQL no longer runs
+    differ: int | None  # keys whose value is another one; None: it can't be compared any more
     total: int
 
     def words(self, entity: str) -> str:
@@ -168,6 +168,8 @@ def compare(
             "%s doesn't run under the new plan: %s", project.name, scrub_error(str(e).splitlines()[0], 200)
         )
         return None, 0
+    if not int(r["n"] or 0) and int(g.engine.sql(f"SELECT COUNT(*) AS n FROM ({was})")[0]["n"] or 0):
+        return None, 0  # no key is the same under both plans, so nothing was compared
     return int(r["d"] or 0), int(r["n"] or 0)
 
 

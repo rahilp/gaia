@@ -146,13 +146,30 @@ def is_share(sql: str) -> bool:
 
 
 def is_fraction(sql: str) -> bool:
-    """Whether a formula divides and doesn't multiply by 100 itself, so that 0.12 is 12%."""
+    """Whether a formula divides a part by its whole and doesn't multiply by 100 itself, so that 0.12 is 12%. An
+    average of percentages (a sum over a count, or weighted by what it is divided by) is in percent already."""
     try:
         tree = bare(sqlglot.parse_one(sql, dialect="databricks"))
     except Exception:
         return False
     hundred = any(x.name in ("100", "100.0") for x in tree.find_all(exp.Literal))
-    return is_share(sql) or (isinstance(tree, exp.Div) and not hundred)
+    if is_share(sql):
+        return True
+    if isinstance(tree, exp.Add | exp.Sub):  # 1 - cost / sales
+        ends = [bare(tree.this), bare(tree.expression)]
+        tree = next((x for x in ends if isinstance(x, exp.Div)), tree)
+        if not any(isinstance(x, exp.Literal) and x.name in ("1", "1.0") for x in ends):
+            return False
+    if not isinstance(tree, exp.Div) or hundred:
+        return False
+    if _counts(tree.expression) == "rows" and not _counts(tree.this):
+        return False
+    under = {c.name.lower() for c in tree.expression.find_all(exp.Column)}
+    return not any(
+        under & {c.name.lower() for c in one.find_all(exp.Column)}
+        for x in tree.this.find_all(exp.Sum)
+        for one in x.find_all(exp.Mul)
+    )
 
 
 def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:

@@ -6,6 +6,7 @@ import datetime as dt
 import html
 import json
 import re
+import zlib
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
@@ -881,7 +882,8 @@ def _open_conditions(m: AppModel, pid: str, key: str) -> None:
     from gaia.ui.build import strip
 
     may = m.can_run_jobs() and not m.read_only()
-    for n, x in enumerate(m.open_conditions(pid)):
+    for x in m.open_conditions(pid):
+        n = zlib.crc32(x["words"].encode())  # by its words: the lines move up when one is answered
         bar = strip(
             f"{key}_cond_{n}",
             f"<b>The purpose says: {e(x['words'])}.</b> No filter does this yet. {e(x['why'])}",

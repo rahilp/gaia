@@ -54,6 +54,16 @@ def _spoken_for(clause: str, said: list[str]) -> bool:
     return any(_words(s) & mine or s.lower() in clause.lower() for s in said if s.strip()) or not mine
 
 
+_SMALL = frozenset(["a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for", "from", "has", "in", "is", "it", "its", "of", "on", "or", "our", "that", "the", "these", "this", "to", "we", "which", "who", "with"])  # fmt: skip
+
+
+def same(one: str, other: str) -> bool:
+    """Whether two wordings are one condition: the model quotes the purpose a little longer or shorter each time.
+    "paid in EUR" and "paid in USD" are two."""
+    a, b = (set(re.findall(r"[a-z0-9]+", x.lower())) - _SMALL for x in (one, other))
+    return one.strip().lower() == other.strip().lower() or bool(a and b and (a <= b or b <= a))
+
+
 def _have(g: Gaia, project: Project) -> list[dict[str, str]]:
     """What decides on rows already, a rejected filter included: its question was answered."""
     rows = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
@@ -92,6 +102,7 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
     }
     left: list[dict[str, str]] = []
     said: list[str] = []
+    was = read(g, project.project_id, purpose)
     try:
         resp = gateway.complete_json(PROMPT, render(PROMPT, ctx), PurposeConditionsResponse)
         stats.llm_calls += 1
@@ -107,11 +118,15 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
     except (AIFailed, BudgetExceeded) as e:
         stats.errors.append(f"{project.name}: the conditions in the purpose were not checked: {e}")
         said = [f"{h['says']} {h['keeps']}" for h in have]
+        left = list(was)  # nobody answered them, and the model didn't look
     for x in clauses(purpose):
-        if not _spoken_for(x, said):
+        if not _spoken_for(x, said) and not any(same(x, k["words"]) for k in left):
             left.append({"words": x, "why": "Gaia found no column that marks these rows."})
-    was = read(g, project.project_id, purpose, settled=True)
-    if left or was:
+    known = [*said, *(x["words"] for x in left)]
+    left += [
+        x for x in was if not any(same(x["words"], k) for k in known)
+    ]  # it stays until a person answers it
+    if left or read(g, project.project_id, purpose, settled=True):
         items.audit(
             g.store,
             actor=f"ai:{g.llm_backend.name}:{versioned(PROMPT)}",
@@ -143,6 +158,13 @@ def _draft(g: Gaia, project: Project, c: PurposeCondition, stats: Any) -> str:
         str(r["filter_sql"]).lower() == q.lower() and r["status"] != Status.SUPERSEDED.value for r in prior
     ):
         return ""
+    stands = [
+        str(r["filter_sql"])
+        for r in prior
+        if r["asset_id"] == aid and r["status"] in (*items.WAITING, *filters.APPROVED)
+    ]
+    if removed and stands and filters.beyond(g, project, aid, q, stands) == 0:
+        return ""  # other filters leave these rows out already
     by = f"ai:{g.llm_backend.name}:{versioned(PROMPT)}"
     why = f"The purpose says: {c.words.strip(' .')}. {c.reason}".strip()
     conf = min(c.confidence, filters.MAX_CONFIDENCE)
@@ -159,14 +181,14 @@ def read(g: Gaia, project_id: str, purpose: str, *, settled: bool = False) -> li
         order_by="event_at",
     )
     left: list[dict[str, str]] = []
-    done: set[str] = set()
+    done: list[str] = []
     for r in rows:
         after = items.loads(r.get("after_json"), {}) or {}
         if r["action"] == FOUND:
             left = list(after.get("open") or []) if after.get("purpose") == purpose.strip() else []
         else:
-            done.add(str(after.get("words") or "").lower())
-    return left if settled else [x for x in left if str(x["words"]).lower() not in done]
+            done.append(str(after.get("words") or ""))
+    return left if settled else [x for x in left if not any(same(str(x["words"]), w) for w in done)]
 
 
 def purpose_of(project: dict[str, Any]) -> str:

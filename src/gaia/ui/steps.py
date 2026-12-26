@@ -711,13 +711,13 @@ def _own_rule(m: AppModel) -> None:
                     "Answer and draft it", key="own_answered", needs=answer, say="Type your answer first."
                 ):
                     full = f"{words.rstrip('. ')}. {answer.strip()}"
+                    ss["own_asks"] = None  # before the start, which draws the page again
                     desk.start(
                         m,
                         "own_rule",
                         "Writing the rule and trying it on today's data…",
                         lambda _: _drafted(m, asset, full),
                     )
-                    ss["own_asks"] = None
                     st.rerun()
         if made := ss.get("own_made"):
             ui.made_strip(m, "own", made[0], "This table has that rule already" if made[1] else "Drafted")
@@ -903,7 +903,10 @@ def quality_fix(m: AppModel) -> None:
     if len(single) > 10:
         meta(f"{len(single) - 10} more problems. They show here as you close these.")
     bad = [r for r in q["results"] if not r["passed"] and not str(r["rule_id"]).startswith("stat:")]
-    above = {str(i.get("rule_id")) for i in [*single[:10], *(todo if len(late) > 1 else [])]}
+    above = {
+        str(i.get("rule_id"))
+        for i in [*single[:10], *(i for i in todo if len(late) > 1 and str(i["incident_id"]) in late)]
+    }
     shown = _failing(m, bad, bool(q["results"]), bool(todo), above)
     corrected_readers(m)
     _corrected_tables(m, shown)

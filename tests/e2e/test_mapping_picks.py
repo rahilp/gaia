@@ -14,6 +14,7 @@ from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.llm.backends.fake import FakeBackend
 from gaia.llm.backends.fake_heuristics import DEFAULT_RESPONDERS
 from gaia.services import items
+from gaia.services.mapping import conditions
 from gaia.services.mapping import propose as proposing
 from gaia.services.mapping.codegen import build_plan
 from gaia.services.mapping.project import create_project, load_project
@@ -223,6 +224,50 @@ def test_a_condition_the_model_passes_over_is_still_said(pk):
     assert [x["words"] for x in AppModel(g, ADMIN).open_conditions(p.project_id)] == [
         "Leave out anyone abroad"
     ]
+
+
+def _with(pk, fn):
+    said = {**DEFAULT_RESPONDERS, **pk.llm_backend.responders, "purpose_conditions": fn}
+    return dataclasses.replace(pk, llm_backend=FakeBackend(responders=said))
+
+
+def test_a_line_stays_until_a_person_answers_it_whatever_the_model_says_next(pk):
+    say = "purpose: Where customers are. The count is for customers that pay on time.\n"
+    p = create_project(pk, "stays", TARGET + say, [ADDR], "eng")
+    c = {"words": "customers that pay on time", "confidence": 0.8, "reason": "No column says it."}
+
+    def down(_c):
+        raise RuntimeError("model down")
+
+    def lines(answer) -> list[str]:
+        g = _with(pk, answer)
+        propose(g, ["stays"])
+        return [x["words"] for x in AppModel(g, ADMIN).open_conditions(p.project_id)]
+
+    assert lines(lambda _c: {"conditions": [c]}) == ["customers that pay on time"]
+    assert lines(down) == ["customers that pay on time"]
+    assert lines(lambda _c: {"conditions": []}) == ["customers that pay on time"]
+    AppModel(pk, ADMIN).settle_condition(p.project_id, "customers that pay on time")
+    longer = {**c, "words": "The count is for customers that pay on time"}
+    assert lines(lambda _c: {"conditions": [longer]}) == []
+    assert not conditions.same("receipts paid in EUR", "receipts paid in USD")
+
+
+def test_a_condition_that_other_filters_cover_is_not_asked_again(pk):
+    from gaia.services.mapping.filters import add_filter
+
+    p = create_project(pk, "twin", TARGET + "purpose: Use only BIL addresses.\n", [ADDR], "eng")
+    r = add_filter(pk, load_project(pk, "twin"), ADDR, "ADDR_TYPE IN ('BIL')", "Main ones", "eng")
+    ReviewService(pk.store).approve("map_filter", r["filter_id"], ADMIN)
+    c = {"words": "Use only BIL addresses", "confidence": 0.8, "reason": "x", "asset_id": ADDR}
+    c |= {"filter_sql": "ADDR_TYPE = 'BIL'", "description": "only BIL"}
+    g = _with(pk, lambda _c: {"conditions": [c]})
+    propose(g, ["twin"])
+    rows = pk.store.select("gaia_map_filters", {"project_id": p.project_id})
+    assert [x["filter_sql"] for x in rows if "BIL" in x["filter_sql"] and x["is_current"]] == [
+        r["filter_sql"]
+    ]
+    assert AppModel(g, ADMIN).open_conditions(p.project_id) == []
 
 
 def test_generate_code_waits_for_this_table_and_not_for_another_run(pk, monkeypatch):

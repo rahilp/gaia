@@ -963,8 +963,13 @@ def detect_key_drift(g: Gaia) -> tuple[int, list[str]]:
             continue
         if live is None:
             r = _after_rebuild(g, r)
-            if r["status"] != Status.PUBLISHED.value or live_columns(g, r) is not None:
-                continue  # Gaia's own build took it off, and it is declared again or says why it can't be
+            try:
+                back = r["status"] != Status.PUBLISHED.value or live_columns(g, r) is not None
+            except Exception as e:
+                log.warning("couldn't read the keys of %s: %s", r["asset_id"], scrub_error(e))
+                continue
+            if back:  # Gaia's own build took it off, and it is declared again or says why it can't be
+                continue
         items.set_status(
             g.store, ITEM, r, Status.SUPERSEDED, actor="gaia:drift", actor_type=ActorType.SERVICE
         )

@@ -14,7 +14,7 @@ from gaia.domain.review import Actor
 from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, masks
-from gaia.services.pipelines.draft import load_spec, running_art, running_spec
+from gaia.services.pipelines.draft import load_spec, running_art, running_spec, spec_of
 from gaia.services.pipelines.release import (
     PROMOTERS,
     ReleaseError,
@@ -81,7 +81,8 @@ def check(g: Gaia, pid: str, *, actor: str = "gaia:pipe-drift") -> DriftStats:
         stats.checked.append(env)
         h = content_hash(_code(files))
         there = expected_artifact(g, pid, env) or art
-        same = h in (there["code_hash"], art["code_hash"])
+        runs = running_art(g, pid, env)  # its approval may have been undone since: still nobody's edit
+        same = h in (there["code_hash"], art["code_hash"], runs["code_hash"] if runs else "")
         if same and ref.code_hash != h:  # the customer's CI/CD deployed it
             _remember(g, pid, ref.model_copy(update={"code_hash": h}))
         if env == "prod":
@@ -195,7 +196,9 @@ def restore(g: Gaia, drift_id: str, actor: Actor) -> None:
         raise ReleaseError("There's no approved code to restore.")
     if env == "prod" and g.cfg.pipelines.deploy_mode() == "git":
         raise ReleaseError("Prod is released by your CI/CD in git mode: revert the change in the repository.")
-    spec = for_env(g, running_spec(g, pid, env), env)
+    runs = running_art(g, pid, env)
+    own = running_spec(g, pid, env) if runs and runs["version"] == art["version"] else spec_of(g, pid, art)
+    spec = for_env(g, own or load_spec(g, pid), env)
     files = bundle.bundle_files(
         g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
     )

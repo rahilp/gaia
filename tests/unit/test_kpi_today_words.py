@@ -32,6 +32,22 @@ def test_a_share_shows_as_a_percentage_whatever_it_is_called() -> None:
     assert today.say(977140.27, "Revenue", "SUM(amt)") == "977,140.27"
 
 
+@pytest.mark.parametrize(
+    ("sql", "value", "said"),
+    [
+        ("SUM(discount_pct) / COUNT(*)", 12.5, "12.5%"),
+        ("SUM(discount_pct * qty) / SUM(qty)", 12.5, "12.5%"),
+        ("AVG(discount_pct)", 12.5, "12.5%"),
+        ("1 - SUM(cost) / SUM(amt)", 0.35, "35.0%"),
+        ("SUM(cost) / SUM(amt)", 0.35, "35.0%"),
+        ("(SUM(amt) - SUM(cost)) / SUM(amt)", 1.2, "120.0%"),
+        ("100 * SUM(cost) / SUM(amt)", 35, "35%"),
+    ],
+)
+def test_a_percentage_is_never_a_hundred_times_off(sql: str, value: float, said: str) -> None:
+    assert today.say(value, "Margin", sql, "%") == said
+
+
 def test_copies_say_how_many_and_the_number_without_them() -> None:
     g: Any = SimpleNamespace(store=SimpleNamespace(table_exists=lambda t: False))
     seen = {"values": {"k": 977140.27}, "without": {"k": 972632.38}, "copies": 40, "rows": 8080}

@@ -5964,11 +5964,15 @@ def _rule_files(m: AppModel) -> None:
 
 # Mapping ----------------------------------------------------------------------------------------------------
 def _row_filter_form(m: AppModel, pid: str, key: str = "rf", said: str = "") -> None:
-    """``said``: a condition of the purpose that this filter answers."""
+    """``said``: a condition of the purpose that this filter answers. ``key`` must belong to that condition alone."""
+
+    def draft(asset: str, words: str) -> Any:
+        row = m.draft_row_filter(pid, asset, words)
+        if said:  # here, not when the page next looks: another line may stand in its place by then
+            m.settle_condition(pid, said, "filter")
+        return row
 
     def done() -> None:
-        if said:
-            m.settle_condition(pid, said, "filter")
         _done("Filter added. Check it, then approve it.")
 
     srcs = json.loads(m.project(pid).get("sources_json") or "[]")
@@ -5980,7 +5984,7 @@ def _row_filter_form(m: AppModel, pid: str, key: str = "rf", said: str = "") -> 
         st.caption("Gaia writes the condition, measures it, and adds it here to approve.")
         work = f"row_filter_{pid}" + (f"_{key}" if said else "")
         if st.button("Write the filter", type="primary", key=f"{key}_ai", disabled=desk.going(m, work)):
-            desk.start(m, work, BUSY["draft_row_filter"], lambda _: m.draft_row_filter(pid, a, dsc))
+            desk.start(m, work, BUSY["draft_row_filter"], lambda _: draft(a, dsc))
         desk.show(m, work, lambda _: done())
         return
     f = st.text_input(
@@ -5991,6 +5995,8 @@ def _row_filter_form(m: AppModel, pid: str, key: str = "rf", said: str = "") -> 
     if st.button("Measure and propose", type="primary", key=f"{key}_go", disabled=not f) and _guard(
         m.add_row_filter, pid, a, f, dsc
     ):
+        if said:
+            m.settle_condition(pid, said, "filter")
         done()
 
 

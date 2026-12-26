@@ -1161,13 +1161,18 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
 
 
 LOOK_AGAIN_S = 15
+LOOK_UNTIL_S = 3600
 
 
 def _until_built(m: AppModel, aid: str) -> None:
     """The run writes the table long before the run itself ends, so the page looks at the code's own status."""
 
+    since = time.monotonic()
+
     @st.fragment(run_every=LOOK_AGAIN_S)
     def look() -> None:
+        if time.monotonic() - since > LOOK_UNTIL_S:
+            return  # a run that died without a word must not keep the warehouse awake
         row = m.review.get("map_artifact", aid)
         if row.get("status") != "approved" or row.get("publish_error"):
             ui._run().clear()

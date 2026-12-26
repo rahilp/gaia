@@ -1175,15 +1175,18 @@ def _fills(g: Gaia, schema: TableSchema, source: str, col: ColumnSchema, blank_t
     never share the value of a table's own number."""
     v = f"(CASE WHEN trim(CAST({_q(col.name)} AS STRING)) = '' THEN NULL ELSE {_q(col.name)} END)"
     v = v if blank_text else _q(col.name)
-    out: dict[str, int] = {}
-    for c in [c for c in schema.columns if c.name != col.name and is_scalar(c.data_type)][:MAX_FILL_OFFERED]:
-        r = g.engine.sql(
-            f"SELECT SUM(b) AS n FROM (SELECT SUM(CASE WHEN {v} IS NULL THEN 1 ELSE 0 END) AS b FROM {source} "
-            f"WHERE {_q(c.name)} IS NOT NULL GROUP BY {_q(c.name)} HAVING COUNT({v}) >= 2 AND MIN({v}) = MAX({v}))"
-        )
-        if n := int(r[0]["n"] or 0):
-            out[c.name] = n
-    return dict(sorted(out.items(), key=lambda x: -x[1]))
+    others = [c for c in schema.columns if c.name != col.name and is_scalar(c.data_type)][:MAX_FILL_OFFERED]
+    if not others:
+        return {}
+    # one read of the table for all columns: one read each kept a person waiting for a minute on a wide table
+    pairs = ", ".join(f"{i}, CAST({_q(c.name)} AS STRING)" for i, c in enumerate(others))
+    rows = g.engine.sql(
+        f"SELECT c, SUM(b) AS n FROM (SELECT c, SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS b FROM "
+        f"(SELECT {v} AS v, stack({len(others)}, {pairs}) AS (c, k) FROM {source}) WHERE k IS NOT NULL "
+        f"GROUP BY c, k HAVING COUNT(v) >= 2 AND MIN(v) = MAX(v)) GROUP BY c"
+    )
+    out = {others[int(r["c"])].name: int(r["n"] or 0) for r in rows}
+    return dict(sorted(((k, n) for k, n in out.items() if n), key=lambda x: -x[1]))
 
 
 def options_for(g: Gaia, rule_id: str) -> dict[str, Any]:

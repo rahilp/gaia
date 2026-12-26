@@ -292,6 +292,23 @@ def test_ci_deploy_is_released_or_drifted(ch) -> None:
         drift.restore(g, ev["drift_id"], ENGINEER)
 
 
+def test_the_check_before_a_run_goes_by_what_runs_and_not_by_a_newer_mapping(ch) -> None:
+    g, _ = ch
+    spec = load_spec(g, PID)
+    before = precheck.running_columns(g, spec)
+    assert before[SRC] == precheck.used_columns(g, spec.project_ids)[SRC]
+    rows = g.store.select("gaia_mappings", {"project_id": spec.project_ids[0], "is_current": True})
+    m = next(r for r in rows if r["transform_type"] == "direct" and SRC in str(r["source_refs_json"]))
+    other = f"{SRC}.never_read"
+    newer = {**m, "source_refs_json": items.dumps([other]), "transform_expr": "NULL", "status": "approved"}
+    who = {"actor": ENGINEER.name, "actor_type": ActorType.USER, "action": "approve:test"}
+    items.add_version(g.store, "mapping", m, newer, **who)
+    assert "never_read" in precheck.used_columns(g, spec.project_ids)[SRC]
+    assert precheck.running_columns(g, spec) == before
+    cur = items.get_current(g.store, "mapping", m["mapping_id"])
+    items.add_version(g.store, "mapping", cur, {**m, "status": "approved"}, **who)
+
+
 def test_dropped_source_column_pauses_the_job(ch, monkeypatch) -> None:
     g, _ = ch
     used = precheck.used_columns(g, load_spec(g, PID).project_ids)

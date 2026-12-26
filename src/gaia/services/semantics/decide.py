@@ -495,7 +495,7 @@ def fix_kpi(
     sql = (check_measure if same else checked_formula)(g, asset, expression_sql)
     dims = clean_dimensions(g, asset, dimensions)
     meaning = definition.strip() or current["business_definition"]
-    counted = _unit(g, asset, sql, unit) if unit is not None else {}
+    counted = _unit(g, asset, sql, unit) if unit is not None or not same else {}
     if not same_formula(sql, current["expression_sql"]) and not _gaias_fix(current, sql):
         return rv.propose_formula(
             current,
