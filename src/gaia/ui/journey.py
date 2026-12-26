@@ -129,7 +129,9 @@ def not_here(m: AppModel) -> None:
             return
         if st.button("My data isn't here yet" if ready else "Turn them on", key="nothere_go"):
             if ready:
-                handoff.go("Pipelines", {"connect": True, "step": "draft", "quiet": True}, ui._pages())
+                from gaia.ui import connect
+
+                connect.ask(m)  # here, at once: Pipelines first reads everything it shows
             else:
                 go_settings("modules")
 

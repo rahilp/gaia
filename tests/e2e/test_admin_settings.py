@@ -635,6 +635,202 @@ def test_the_versions_to_go_back_to_leave_out_the_one_in_force(app_env) -> None:
     assert not any("version 1" in o and o.startswith("Privacy") for o in pick.options)
 
 
+def _see(at) -> str:
+    return " ".join(str(x.value) for x in [*at.markdown, *at.warning, *at.error, *at.info])
+
+
+def _again(at, slug):
+    at.session_state["set_page"] = slug
+    at.run()
+    assert not at.exception, at.exception
+
+
+def test_history_uses_the_names_on_the_page(app_env, monkeypatch) -> None:
+    """A setting is found again in History only when it has the name its field has."""
+    from gaia.ui import settings_page as sp
+
+    put: dict[str, set[tuple[str, str]]] = {}
+    was = sp.Draft.put
+
+    def record(self, section, **values):
+        put.setdefault(record.page, set()).update((section, k) for k in values)
+        was(self, section, **values)
+
+    monkeypatch.setattr(sp.Draft, "put", record)
+    own_words = {  # two boxes with the same words, or a box that says less than History has to
+        ("databricks", "notify_webhook"), ("quality", "notify_webhook"), ("genie", "check"), ("genie", "share_with"),
+        ("genie", "per_schema"), ("pipelines", "schedule"), ("pipelines", "timezone"), ("mapping", "write_mode"),
+        ("semantics", "powerbi"), ("semantics", "tableau"), ("semantics", "aibi_dashboards"),
+        ("quality", "score_weights"), ("mapping", "candidate_weights"), ("governance", "owner_groups"),
+        ("semantics", "bi_table_map"), ("pipelines", "file_drops"), ("pipelines", "external_sources"),
+        ("audit", "known_principals"), ("audit", "reconcile_since"),
+    }  # fmt: skip
+    record.page = "tables"
+    at = _settings_app(app_env)
+    for slug in ("review", "ai", "privacy", "audit", "alerts", "modules", "schedules", "reading", "roles"):
+        record.page = slug
+        _again(at, slug)
+        kinds = (
+            at.text_input,
+            at.number_input,
+            at.selectbox,
+            at.toggle,
+            at.text_area,
+            at.multiselect,
+            at.radio,
+        )
+        labels = {str(w.label).removesuffix(" (%)").removesuffix(" (points)") for k in kinds for w in k}
+        for section, field in put[slug]:
+            assert (section, field) in sp.FIELDS, (slug, section, field)
+            if (section, field) not in own_words:
+                assert sp.FIELDS[section, field] in labels, (slug, section, field)
+
+
+def test_a_setting_put_back_by_hand_is_no_change_from_the_defaults(app_env) -> None:
+    at = _settings_app(app_env, "review")
+    was = at.number_input(key="rv_owner").value
+    at.number_input(key="rv_owner").set_value(was + 5).run()
+    _save(at, "review")
+    assert at.checkbox(key="dflt_review_review_owner_threshold").value is True
+    assert f"Default: {was}%. Now: {was + 5}%" in _see(at)
+    at.number_input(key="rv_owner").set_value(was).run()
+    _save(at, "review")
+    assert not any(str(c.key).startswith("dflt_") for c in at.checkbox)
+
+
+def test_putting_the_defaults_back_leaves_what_was_empty_at_first(app_env) -> None:
+    at = _settings_app(app_env, "modules")
+    at.text_input(key="gs_clear").input("analysts@example.com")
+    at.number_input(key="ql_z").set_value(5.0).run()
+    _save(at, "modules")
+    assert at.checkbox(key="dflt_modules_governance_clear_groups").value is False
+    assert "putting it back clears it" in _see(at)
+    at.button(key="reset_modules").click().run()
+    assert not at.exception, at.exception
+    cfg = _live().cfg
+    assert cfg.quality.anomaly_z != 5.0 and cfg.governance.clear_groups == ["analysts@example.com"]
+
+
+def test_the_section_changed_last_is_the_first_to_go_back_to(app_env) -> None:
+    at = _settings_app(app_env, "reading")
+    for slug, key, field in (
+        ("reading", "ctx_days", 40),
+        ("privacy", "pv_n", 5),
+        ("reading", "ctx_days", 50),
+    ):
+        _again(at, slug)
+        at.number_input(key=key).set_value(field).run()
+        _save(at, slug)
+    _again(at, "history")
+
+    def pick():
+        return next(x for x in at.selectbox if x.label == "Version")
+
+    assert pick().options[0].startswith("Reading data, version 1, in use until")
+    assert "<td>50</td><td>40</td>" in _see(at)
+    at.text_input(key="note_revert").input("too many")
+    at.button(key="hist_revert").click().run()
+    assert not at.exception, at.exception
+    assert _live().cfg.context.query_history_days == 40
+    assert pick().options[0].startswith("Reading data, version 2") and pick().index == 0
+    assert "<td>40</td><td>50</td>" in _see(at)  # the box and what is under it are the same version
+
+
+def test_going_back_changes_the_schedule_in_databricks_too(app_env, monkeypatch) -> None:
+    """A job nobody had changed before got no schedule at all, so it kept the new one."""
+    calls = _spy(monkeypatch, "trigger_job")
+    m = AppModel(_live(), Actor(name=app_env.admin_principal()))
+    now = {"paused": False, "cron": "0 0 5 ? * MON", "timezone": "UTC", "every_minutes": None}
+    m.g.runtime.schedules = {"gaia-kpi-discover": dict(now)}
+    m.save_schedules({"gaia-kpi-discover": {**now, "cron": "0 0 5 ? * TUE"}}, "try Tuesday")
+    change = m.settings_changes()[0]
+    assert change["before"]["cron"] == now["cron"]
+    m.revert_settings("schedules", 0, "Monday after all")
+    assert m.g.cfg.schedules["gaia-kpi-discover"].cron == now["cron"] and len(calls) == 2
+
+
+def test_an_area_is_removed_only_after_a_second_press(app_env, monkeypatch) -> None:
+    monkeypatch.setattr(AppModel, "assets", lambda self: ["main.fleet_ops.trucks", "x.sales.orders"])
+    monkeypatch.setattr(AppModel, "catalog_owner", lambda self, p: "kim@example.com" if any(p) else "")
+    at = _settings_app(app_env, "owners")
+    at.button(key="own_start_main.fleet_ops").click().run()
+    owner = next(x for x in at.text_input if x.label == "Owner")
+    assert owner.value == "kim@example.com"
+    assert "owns these tables in Databricks" in _see(at)
+    at.text_input(key="own_newFleet ops_name").input("Sales").run()
+    at.button(key="own_save").click().run()
+    assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
+    # an area called Sales is there, so its schema goes into it
+    assert not any(b.key == "own_start_x.sales" for b in at.button)
+    at.button(key="own_join_x.sales").click().run()
+    assert "x.sales.*" in next(x for x in at.text_input if x.label == "Tables").value
+    n = len(_live().cfg.ownership.domains)
+    at.button(key="own_remove").click().run()
+    assert len(_live().cfg.ownership.domains) == n and "Remove Sales?" in _see(at)
+    at.button(key="own_remove_no").click().run()
+    assert not any(b.key == "own_remove_yes" for b in at.button)
+    at.button(key="own_remove").click().run()
+    at.button(key="own_remove_yes").click().run()
+    assert not at.exception, at.exception
+    assert "Sales" not in {d.name for d in _live().cfg.ownership.domains}
+
+
+def test_a_new_name_is_typed_beside_the_list(app_env, monkeypatch) -> None:
+    from gaia.ui import screens
+
+    monkeypatch.setattr(screens, "_option_list", lambda kind, arg="": ["admins", "kim@example.com"])
+    at = _settings_app(app_env, "roles")
+    at.button(key="people_add").click().run()
+    assert not any("Another name" in o for o in at.selectbox(key="per_new_who").options)
+    at.checkbox(key="per_new_who_aside").check().run()
+    at.text_input(key="per_new_who_typed").input("test.person@example.com").run()
+    at.checkbox(key="per_new_viewer").check().run()
+    at.text_input(key="per_new_why").input("new here").run()
+    at.button(key="per_new_save").click().run()
+    assert not at.exception, at.exception
+    assert "test.person@example.com" in {r["principal"] for r in app_env.store.select("gaia_roles")}
+
+
+def test_the_last_admin_is_told_before_the_last_press(app_env, monkeypatch) -> None:
+    monkeypatch.setattr(AppModel, "last_admin", lambda self, name: "This is the only admin who can sign in.")
+    at = _settings_app(app_env, "roles")
+    who = app_env.admin_principal()
+    at.button(key=f"person_{who}").click().run()
+    assert "can't lose every role" in _see(at)
+    assert not any(b.key == f"per_{who}_out" for b in at.button)
+    at.checkbox(key=f"per_{who}_admin").uncheck().run()
+    assert any("only admin who can sign in" in x.value for x in at.error)
+
+
+def test_gaias_own_address_is_filled_in_and_saved_with_one_press(app_env, monkeypatch) -> None:
+    monkeypatch.setenv("DATABRICKS_APP_NAME", "gaia")
+    monkeypatch.setenv("DATABRICKS_APP_URL", "https://gaia-1.example.databricksapps.com")
+    from gaia.ui import screens
+
+    monkeypatch.setattr(screens, "behind_apps_proxy", lambda: False, raising=False)
+    at = _settings_app(app_env, "alerts")
+    assert at.text_input(key="nt_url").value == "https://gaia-1.example.databricksapps.com"
+    assert at.session_state["_set_unsaved"] is None  # nobody typed anything, so nothing is lost
+    at.button(key="save_alerts").click().run()
+    assert _live().cfg.databricks.app_url == "https://gaia-1.example.databricksapps.com"
+    at.text_input(key="nt_fail").input("not an email").run()
+    at.button(key="save_alerts").click().run()
+    assert "“not an email” is not an email address." in _see(at)
+
+
+def test_try_again_says_which_job_looks_and_that_it_runs(app_env, monkeypatch) -> None:
+    svc.set_waiting(app_env.store, ["gaia_demo.locked"], "a")
+    monkeypatch.setattr(AppModel, "closed_schemas", lambda self: [])
+    monkeypatch.setattr(AppModel, "_still_waiting", lambda self: ["gaia_demo.locked"])
+    calls = _spy(monkeypatch, "trigger_job")
+    at = _settings_app(app_env)
+    assert "Try again starts the job <b>Find and describe tables</b>" in _see(at)
+    at.button(key="scope_try").click().run()
+    assert not at.exception, at.exception
+    assert [c[0] for c in calls] == ["gaia-core-discover"]
+    assert "looks again by itself when it's done" in _see(at)
+
+
 def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
     at = _settings_app(app_env, "roles")
     group = ENGINEER.groups[0]

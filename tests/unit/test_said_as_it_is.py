@@ -26,6 +26,21 @@ def test_a_schedule_nobody_changed_before_was_as_installed() -> None:
     assert sp._change(row)[0] == "As installed"
 
 
+def test_history_says_only_what_changed_in_the_business_areas() -> None:
+    sales = {"name": "Sales", "tables": ["a.*"], "owner": "Kim", "owner_email": None, "stewards": ["kim@x"]}
+    ops = {**sales, "name": "Ops", "owner": "Lee"}
+    row = {"section": "ownership", "field": "domains", "before": [sales], "after": [sales, ops]}
+    assert sp._change(row) == ("1 area", "2 areas. Added Ops (Lee, with kim@x)")
+    row = {**row, "before": [sales, ops], "after": [{**sales, "owner": "Ana"}]}
+    assert sp._change(row) == ("2 areas", "1 area. Took out Ops. Sales: owner Ana, was Kim")
+
+
+def test_history_says_points_and_what_a_paused_job_did() -> None:
+    assert sp._value("review", "close_alternative_gap", 0.14) == "14 points"
+    six = {"paused": True, "cron": "0 0 */6 * * ?", "timezone": "UTC"}
+    assert sp._value("schedules", "x", six) == "Paused (Every 6 hours)"
+
+
 def test_the_log_tells_asking_for_drafts_from_a_draft() -> None:
     row = {"action": "draft:workshop_notes", "entity_type": "business_rule", "entity_id": "*"}
     assert audit_page.said(row) == "Asked Gaia to draft business rules"

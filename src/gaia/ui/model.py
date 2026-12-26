@@ -1033,6 +1033,10 @@ READ_ACTIONS = frozenset(
         "access_approvers",
         "who_else_approves_access",
         "matches_a_table",
+        "last_admin",
+        "connection_seen",
+        "catalog_owner",
+        "settings_defaults",
         "masked_by_gaia",
         "alone",
         "can_approve_access",
@@ -1206,6 +1210,7 @@ READ_ACTIONS = frozenset(
         "settings_history",
         "settings_changes",
         "month_tokens",
+        "newest_results",
         "setup_done",
         "steps",
         "table_columns",
@@ -4068,6 +4073,17 @@ class AppModel:
             "connection": short,
         }
 
+    def connection_seen(self, name: str) -> bool | None:
+        """Whether the app finds this connection in Databricks. None: it needs none, or can't be asked."""
+        ops: Any = getattr(self.g, "pipeline_ops", None)
+        if not name or ops is None:
+            return None
+        try:
+            return ops.connection_type(name) is not None
+        except Exception as e:
+            log.info("couldn't look up a connection: %s", scrub_error(e, 200))
+            return None
+
     def after_system(self, row: Row) -> str:
         """What happens once this person approves a system's setup."""
         from gaia.services.pipelines import connect
@@ -4075,13 +4091,13 @@ class AppModel:
         if row.get("connector") == connect.TEAM:
             return "Your data team brings the tables in, with the files on this page."
         if self.two_to_release():
-            return "Then a second engineer has Gaia create the load, under Pipelines, once the steps below are done."
+            return "Then a second engineer has Gaia create the load, under Pipelines, once the steps on this page are done."
         make = (
             "have Gaia create the load"
             if self.g.cfg.pipelines.deploy_mode() == "gaia"
             else "have Gaia open the pull request"
         )
-        return f"Once the steps below are done, you {make} yourself, under Pipelines."
+        return f"Once the steps on this page are done, you {make} yourself, under Pipelines."
 
     def systems(self) -> list[Row]:
         """The systems people are connecting, each with where it stands: (words, chip color)."""
@@ -7259,10 +7275,11 @@ class AppModel:
     def settings_changes(self) -> list[dict[str, Any]]:
         """One row per changed setting and per module turned on or off, newest first."""
         self._admin("settings_history")
-        base = self.base_cfg
         out: list[dict[str, Any]] = []
-        for r in settings_svc.history(self.g.store):
-            default = _dump(getattr(base, r["section"], None))
+        rows = settings_svc.history(self.g.store)
+        defaults = {x: self.settings_defaults(x) for x in {str(r["section"]) for r in rows}}
+        for r in rows:
+            default = defaults[str(r["section"])]
             for c in r["changes"]:
                 before = default.get(c["field"]) if c["before"] is None else c["before"]
                 after = default.get(c["field"]) if c["after"] is None else c["after"]
@@ -7447,8 +7464,50 @@ class AppModel:
         self._admin("settings_history")
         return settings_svc.history(self.g.store, section)
 
+    def settings_defaults(self, section: str) -> dict[str, Any]:
+        """What each setting of a section was when Gaia was installed. For a job's schedule that is what Databricks
+        had before Gaia first changed it, for the jobs whose schedule was ever saved here."""
+        self._admin("settings_history")
+        if section != "schedules":
+            return _dump(getattr(self.base_cfg, section, None))
+        jobs = {j for r in settings_svc.history(self.g.store, section) for j in r["values"]}
+        first: dict[str, Any] = {}
+        for r in self.g.store.select(
+            "gaia_audit_log", {"action": "platform:job_schedule"}, order_by="event_at"
+        ):
+            first.setdefault(str(r.get("entity_id")), _loads(r.get("before_json"), {}) or {})
+        get = getattr(self.g.runtime, "job_schedule", None)
+        out: dict[str, Any] = {}
+        for job in sorted(jobs):
+            was = first.get(job)
+            if not was and callable(get):  # saved here, and not applied yet
+                try:
+                    was = get(job)
+                except Exception as e:
+                    log.info("couldn't read a job's schedule: %s", scrub_error(e, 200))
+            if was:
+                out[job] = {
+                    "paused": bool(was.get("paused")),
+                    "cron": was.get("cron"),
+                    "timezone": was.get("timezone") or "UTC",
+                    "every_minutes": was.get("every_minutes"),
+                }
+        return out
+
     def revert_settings(self, section: str, version: int, note: str = "") -> bool:
+        """Make an older version current again. Version 0 is how Gaia was installed."""
         self._admin("revert_settings")
+        if (
+            section == "schedules"
+        ):  # the jobs have to be told, also those the older version says nothing about
+            kept = {r["version"]: r["values"] for r in settings_svc.history(self.g.store, section)}
+            if version and int(version) not in kept:
+                raise ValueError("That version isn't there any more.")
+            then: dict[str, Any] = kept.get(int(version), {})
+            self.save_schedules({**self.settings_defaults(section), **then}, note)
+            return True
+        if not version:
+            return self.reset_settings(section, None, note)
         self.g.cfg = settings_svc.revert(self.g.store, self.base_cfg, section, version, self.actor.name, note)
         return True
 
@@ -8757,6 +8816,19 @@ class AppModel:
     def owner_of(self, asset: str) -> Ownership:
         return owner_for(self.g, asset)
 
+    def catalog_owner(self, patterns: list[str]) -> str:
+        """Who owns most of the tables under these patterns in the catalog: a person or a group to suggest as an
+        area's owner. Empty when nobody is known, or only a service principal."""
+        owners = Counter(
+            str(r.get("owner") or "").strip()
+            for r in self.g.store.select("gaia_assets", {"in_scope": True})
+            if any(
+                fnmatch.fnmatch(str(r["asset_id"]).lower(), p.strip().lower()) for p in patterns if p.strip()
+            )
+        )
+        people = [(n, x) for x, n in owners.items() if x and ("@" in x or is_group(x))]
+        return max(people, key=lambda p: (p[0], p[1]))[1] if people else ""
+
     def save_ownership(self, domains: list[dict[str, Any]], note: str = "") -> int:
         """Save the domains, then send waiting items to their domain's stewards. Returns how many moved."""
         clean = [
@@ -9133,30 +9205,56 @@ class AppModel:
     def not_in_databricks(self, names: Iterable[str]) -> list[str]:
         """The names no person or group in this workspace has, to warn about a typing mistake (D-262). Empty when
         Gaia can't look them up here."""
+        return [
+            n for n in dict.fromkeys(n.strip() for n in names if n and n.strip()) if self._found(n) == "no"
+        ]
+
+    def _found(self, name: str) -> str:
+        """What Databricks says about a person or group: "yes", "no", "off" for someone who may not sign in any
+        more, or empty when it can't be asked. Kept for five minutes, a failed look for half of one."""
         w: Any = self.g.extras.get("workspace")
-        out: list[str] = []
         if w is None:
-            return out
+            return ""
         kept: Any = self.g.extras.setdefault("known_principals", {})
-        for name in dict.fromkeys(n.strip() for n in names if n and n.strip()):
-            at, there = kept.get(name.lower(), (0.0, True))
-            if not at or time.monotonic() - at >= 300:
-                quoted = name.replace("\\", "\\\\").replace('"', '\\"')
-                try:
-                    if is_group(name):
-                        got: Any = w.groups.list(
-                            filter=f'displayName eq "{quoted}"', attributes="displayName"
-                        )
-                    else:
-                        got = w.users.list(filter=f'userName eq "{quoted}"', attributes="userName")
-                    there = any(True for _ in got)
-                except Exception as e:  # may not list them: nothing to warn about
-                    log.warning("couldn't look up a name: %s", scrub_error(e))
-                    there = True
-                kept[name.lower()] = (time.monotonic(), there)
-            if not there:
-                out.append(name)
-        return out
+        at, said = kept.get(name.lower(), (0.0, ""))
+        if not at or time.monotonic() - at >= (300 if said else 30):
+            quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+            try:
+                if is_group(name):
+                    got: Any = w.groups.list(filter=f'displayName eq "{quoted}"', attributes="displayName")
+                else:
+                    got = w.users.list(filter=f'userName eq "{quoted}"', attributes="userName,active")
+                on = [getattr(x, "active", None) is not False for x in got]
+                said = "yes" if any(on) else "off" if on else "no"
+            except Exception as e:  # may not list them: nothing to warn about
+                log.warning("couldn't look up a name: %s", scrub_error(e))
+                said = ""
+            kept[name.lower()] = (time.monotonic(), said)
+        return str(said)
+
+    def _keep_an_admin(self, store: Any, principal: str) -> None:
+        from gaia.services import roles
+
+        asks = self.g.extras.get("workspace") is not None  # without Databricks there is nothing to ask
+        roles.keep_an_admin(
+            store,
+            principal,
+            me=self.actor.principals,
+            there=(lambda n: {"yes": True, "": None}.get(self._found(n), False)) if asks else None,
+        )
+
+    def last_admin(self, principal: str) -> str:
+        """Why the admin role can't be taken from this person or group now. Empty: it can, or they don't have it."""
+        if not self.can_audit():
+            self._admin("users")
+        mine = [r for r in self.g.store.select("gaia_roles") if _same_name(r["principal"], principal)]
+        if not any(r["role"] == Role.ADMIN.value and everywhere(r.get("scope_pattern")) for r in mine):
+            return ""
+        try:
+            self._keep_an_admin(self.g.store, principal)
+        except ValueError as e:
+            return str(e)
+        return ""
 
     def matches_a_table(self, pattern: str) -> bool:
         return any(fnmatch.fnmatch(a.lower(), pattern.lower()) for a in self.assets())
@@ -9179,10 +9277,9 @@ class AppModel:
         new = {(Role(r).value, s.strip() or "*") for r, s in want}
         if Role.AUDITOR.value in {r for r, _ in new} and len(new) > 1:
             raise ValueError("An auditor only reads, so they can't hold another role. Pick one or the other.")
-        if (Role.ADMIN.value, "*") not in new and any(
-            r == Role.ADMIN.value and everywhere(s) for r, s in now
-        ):
-            roles.keep_an_admin(self.g.store, principal)  # before anything is saved
+        was, stays = (any(r == Role.ADMIN.value and everywhere(s) for r, s in x) for x in (now, new))
+        if was and not stays:
+            self._keep_an_admin(self.g.store, principal)  # before anything is saved
         for r, s in sorted(now - new):
             self.remove_role(principal, r, s, reason)
         for r, s in sorted(new - now):
@@ -9337,8 +9434,19 @@ class AppModel:
                 "revoke_role", "admin", "only admins change roles", "role", f"{principal}:{role}:{scope}"
             )
         return roles.revoke(
-            self.g.store, principal, role, scope or "*", actor=self.actor.name, reason=reason, source="app"
+            self.g.store,
+            principal,
+            role,
+            scope or "*",
+            actor=self.actor.name,
+            reason=reason,
+            source="app",
+            keep=self._keep_an_admin,
         )
+
+
+def _same_name(a: Any, b: Any) -> bool:
+    return str(a or "").strip().lower() == str(b or "").strip().lower()
 
 
 def target_yaml_from_rows(target: str, description: str, rows: list[dict[str, Any]]) -> str:

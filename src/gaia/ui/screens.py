@@ -5935,10 +5935,12 @@ def _pick(
     blank: str | None = None,
     help: str | None = None,
     where: Any = None,
+    aside: str = "",
 ) -> str:
     """A dropdown of names read from the workspace. A name it doesn't list is typed in a box of its own: a
     dropdown that takes new names puts "Add: adm" above the match, and Return picks that. It falls back to a text
-    box when nothing can be listed. ``blank`` labels an empty choice."""
+    box when nothing can be listed. ``blank`` labels an empty choice. ``aside``: words for a box to tick under the
+    dropdown instead of a choice in it, which is gone as soon as someone types."""
     where = where or st
     try:
         opts = _option_list(kind, arg)
@@ -5947,7 +5949,15 @@ def _pick(
     if not opts:
         return str(where.text_input(label, current, key=key, help=help)).strip()
     first = [""] if blank is not None else []
-    choices = list(dict.fromkeys([*first, *([current] if current else []), OTHER_NAME, *opts]))
+    if aside:
+        box = where.container()
+        if where.checkbox(aside, key=f"{key}_aside"):
+            return str(
+                box.text_input(label, key=f"{key}_typed", placeholder="The exact name or email address")
+            ).strip()
+        where = box
+    other = [] if aside else [OTHER_NAME]
+    choices = list(dict.fromkeys([*first, *([current] if current else []), *other, *opts]))
     start = current if current in choices else choices[0] if first else opts[0]
     picked = where.selectbox(
         label,
@@ -6338,7 +6348,7 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
                 st.toast("Gaia still can't read them. Has the script been run?", icon=":material/lock:")
                 return
             if still:  # only reading them shows whether the script has been run
-                _start(m, "gaia-core-discover", "Look for the tables")
+                _start(m, "gaia-core-discover", "Find and describe tables")
                 return
             if still is not None:
                 st.toast("Gaia can read them now.")

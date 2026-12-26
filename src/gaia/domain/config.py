@@ -610,7 +610,11 @@ class NotificationsConfig(BaseModel):
         out = [x.strip() for x in v if x and x.strip()]
         bad = [x for x in out if not re.fullmatch(r"[^@\s,]+@[^@\s,]+", x)]
         if bad:
-            raise ValueError(f"not an email address: {', '.join(bad)}")
+            one = len(bad) == 1
+            raise ValueError(
+                f"{' and '.join(f'“{x}”' for x in bad)} {'is not an email address' if one else 'are not email addresses'}. "
+                "One looks like name@company.com."
+            )
         return out
 
 
