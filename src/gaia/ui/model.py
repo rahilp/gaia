@@ -952,6 +952,7 @@ WRITE_ACTIONS = frozenset(
         "approve",
         "reject",
         "undo_decisions",
+        "undo_kpi_change",
         "change_item",
         "fix_grouping",
         "retire_item",
@@ -1165,6 +1166,7 @@ READ_ACTIONS = frozenset(
         "match_pairs",
         "match_pair_values",
         "match_pair_labels",
+        "match_groups",
         "may_decide_match",
         "approval_exceptions",
         "approved_names",
@@ -1190,6 +1192,7 @@ READ_ACTIONS = frozenset(
         "audit_status",
         "audit_view",
         "business_rules",
+        "rules_written_out",
         "can_approve_history_loss",
         "can_audit",
         "can_bulk",
@@ -1242,6 +1245,7 @@ READ_ACTIONS = frozenset(
         "column_names",
         "kpi_fit",
         "kpi_value",
+        "kpi_change",
         "kpis_today",
         "kpis_about",
         "kpi_unit",
@@ -1378,6 +1382,7 @@ DECISIONS = frozenset(
         "retire_item",
         "reopen_item",
         "undo_decisions",
+        "undo_kpi_change",
         "take_back",
         "certify",
         "fix_kpi",
@@ -2393,6 +2398,28 @@ class AppModel:
             )
             for p in pairs
         }
+
+    def match_groups(self, set_id: str, most: int, skip: int = 0) -> dict[str, Any]:
+        """Every group of records that becomes one, a page at a time, so a person sees them before anything is
+        written: the ID of each record, where this person may see it, and which details agree."""
+        from gaia.services.matching import show
+
+        total, found = show.groups(self.g, self.review.get("match_set", set_id), most, skip)
+        # a record beside itself: its ID is masked and logged as those in the list of pairs are
+        alone = [
+            {
+                "pair_id": r["rid"],
+                **{f"{s}_asset": r["asset"] for s in show.SIDES},
+                **{f"{s}_rid": r["rid"] for s in show.SIDES},
+            }
+            for x in found
+            for r in x["records"]
+        ]
+        keys = self.match_pair_labels(set_id, alone)
+        for x in found:
+            for r in x["records"]:
+                r["key"] = keys.get(r["rid"], ("", ""))[0]
+        return {"total": total, "skip": skip, "groups": found}
 
     def decide_match(self, pair_id: str, answer: str, note: str | None = None) -> Row:
         from gaia.services.matching import sets
@@ -3915,6 +3942,11 @@ class AppModel:
         if item_type == "gov_control":
             self._can_apply(item_id)
         edits = self._unlocked(item_type, item_id, edits)
+        if item_type == "kpi" and edits and "name" in edits:
+            from gaia.services.semantics.decide import name_is_free
+
+            row = self.review.get("kpi", item_id)
+            name_is_free(self.g, str(row["source_asset"]), item_id, str(edits["name"] or ""))
         if item_type == "business_rule" and edits:
             edits = self._sql_for_the_words(item_id, edits)
         self._look_first([(item_type, item_id, edits)])
@@ -4224,6 +4256,7 @@ class AppModel:
                 str(edits.get("business_definition", k.get("business_definition") or "")),
                 note or "",
                 edits.get("unit"),
+                edits.get("name"),
             )
         if item_type == "business_rule":
             edits = self._sql_for_the_words(item_id, edits)
@@ -4442,7 +4475,25 @@ class AppModel:
         return out
 
     def asset_lineage(self, asset_id: str) -> dict[str, Any]:
-        """The tables one step before and after this one. Databricks' lineage log is slow to read and changes when
+        """The tables one step before and after this one, as Databricks says it and as Gaia knows from the tables it
+        wrote itself, and the official KPIs calculated from this one."""
+        from gaia.services.made_tables import made_from
+
+        out, aid = self._databricks_lineage(asset_id), asset_id.lower()
+        edges = made_from(self.g)
+        for key, more in (
+            ("upstream", [s for s, t in edges if t.lower() == aid]),
+            ("downstream", [t for s, t in edges if s.lower() == aid]),
+        ):
+            had = [x if isinstance(x, str) else str(x.get("asset_id") or x) for x in out.get(key) or []]
+            known = {x.lower() for x in had}
+            out[key] = had + sorted(x for x in more if x.lower() not in known)
+        kpis = [*self._official_kpis(), *self._certified_under_a_change()]
+        out["kpis"] = sorted({str(k["name"]) for k in kpis if str(k["source_asset"]).lower() == aid})
+        return out
+
+    def _databricks_lineage(self, asset_id: str) -> dict[str, Any]:
+        """Databricks' lineage log is slow to read and changes when
         jobs run, so an answer is kept for ten minutes; one that couldn't be read isn't."""
         kept: Any = self.g.extras.setdefault("asset_lineage", {})
         at, was = kept.get(asset_id.lower(), (None, None))
@@ -7047,6 +7098,7 @@ class AppModel:
         definition: str,
         note: str = "",
         unit: str | None = None,
+        name: str | None = None,
     ) -> Row:
         from gaia.services.semantics.decide import fix_kpi
 
@@ -7060,6 +7112,7 @@ class AppModel:
             definition=definition,
             note=note,
             unit=unit,
+            name=name,
         )
         return self._own_formula_too(row, note)
 
@@ -7147,6 +7200,12 @@ class AppModel:
             return []
         live = ("approved", "published", "drifted")
         return self.g.store.select("gaia_kpis", {"is_current": True, "status": list(live)})
+
+    def _certified_under_a_change(self) -> list[Row]:
+        """The official version of each KPI with a change that waits: still the one in use."""
+        if not self.g.store.table_exists("gaia_kpis"):
+            return []
+        return self.kpis_in_use(self.g.store.select("gaia_kpis", {"is_current": True}))
 
     def kpis_about(self, text: str, tables: Collection[str] = (), limit: int = 3) -> list[Row]:
         """The official KPIs that a question is about, the nearest first: by the words they share. A KPI on one of the
@@ -7316,6 +7375,45 @@ class AppModel:
         if why := not_a_number(self.g, asset, sql):
             raise ValueError(why)
         return value_today(self.g, asset, sql)
+
+    def kpi_change(self, kpi_id: str, sql: str, unit: str | None = None) -> tuple[str, str]:
+        """What a KPI comes to today, and what it would with this formula, in words: (now, then). Saves nothing."""
+        from gaia.services.semantics.decide import unit_after
+        from gaia.services.semantics.sql import check_measure
+
+        row = self.review.get("kpi", kpi_id)
+        sql = check_measure(self.g, str(row["source_asset"]), sql)
+        new = {**row, "expression_sql": sql, "unit": None, **unit_after(self.g, row, sql, unit)}
+        return self._kpi_today(row), self._kpi_today(new)
+
+    def undo_kpi_change(self, kpi_id: str, saved: int) -> Row:
+        """Put back what a KPI was before this person saved version ``saved`` of it, as a new version."""
+        row = self.review.get("kpi", kpi_id)
+        if int(row["version"]) != saved or str(row.get("reviewer")) != self.actor.name:
+            raise ValueError("This KPI has changed since, so it can't be undone here. Open it to change it.")
+        hist = items.history(self.g.store, "kpi", kpi_id)
+        old = next(
+            (
+                h
+                for h in sorted(hist, key=lambda h: -int(h["version"]))
+                if int(h["version"]) < saved and h["status"] in ("approved", "published", "superseded")
+            ),
+            None,
+        )
+        if old is None:
+            raise ValueError("There is no earlier version of this KPI to put back.")
+        return self.fix_kpi(
+            kpi_id,
+            str(old["expression_sql"]),
+            [
+                d.get("expr", d) if isinstance(d, dict) else d
+                for d in items.loads(old["dimensions_json"], []) or []
+            ],
+            str(old.get("business_definition") or ""),
+            f"put back version {old['version']}",
+            None if old.get("unit") is None else str(old["unit"]),
+            str(old["name"]),
+        )
 
     def define_kpi(
         self,
@@ -10935,6 +11033,12 @@ class AppModel:
         from gaia.services.business_rules import library
 
         return library(self.g.store)
+
+    def rules_written_out(self, rules: list[Row]) -> dict[str, list[str]]:
+        """Rule -> the official KPIs that have its condition in their own formula without using the rule."""
+        from gaia.services.business_rules import same_condition
+
+        return same_condition(self.g.store, rules)
 
     def can_edit_rules(self) -> bool:
         return bool(self.roles() & {Role.ADMIN, Role.ENGINEER, Role.OWNER})

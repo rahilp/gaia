@@ -351,3 +351,44 @@ def test_the_unit_is_not_asked_for_before_it_can_be_saved(fake) -> None:
     at.run()
     assert not at.exception and at.text_area(key="nkpi_sql")
     assert "Unit" not in [x.label for x in at.text_input]
+
+
+def test_a_draft_stays_when_the_page_is_left_after_an_earlier_try_failed(fake, monkeypatch) -> None:
+    """A failed draft, Start over, a draft that works, another page and back: the formula, its unit and its meaning
+    were empty, and the name and the words were there."""
+
+    def page() -> None:
+        import sys
+
+        import streamlit as st
+
+        from gaia.ui import build, redraw, screens
+
+        screens._hold_typed()
+        if not st.session_state.get("away"):
+            redraw.drawn(lambda: build._by_hand(sys.modules["fake_kpi_model"].m))
+
+    def draft(at: AppTest) -> None:
+        at.text_input(key="nkpi_name").set_value("Revenue per load").run()
+        at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
+        _press(at, "Draft it")
+
+    works = Fake.draft_kpi
+    monkeypatch.setattr(Fake, "draft_kpi", lambda *a: 1 / 0)
+    at = AppTest.from_function(page).run()
+    draft(at)
+    assert len(at.error) == 1
+    _press(at, "Start over")
+    assert not at.error  # it was about the KPI that was dropped
+    monkeypatch.setattr(Fake, "draft_kpi", works)
+    draft(at)
+    assert at.text_area(key="nkpi_sql").value == "SUM(revenue)"
+    for _ in range(2):
+        at.session_state["away"] = True
+        at.run()
+        at.run()
+        at.session_state["away"] = False
+        at.run()
+        assert at.text_area(key="nkpi_sql").value == "SUM(revenue)"
+        assert at.text_input(key="nkpi_unit").value == "USD"
+        assert at.text_area(key="nkpi_def").value == "All of it."

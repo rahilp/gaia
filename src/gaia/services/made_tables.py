@@ -13,6 +13,7 @@ from gaia.domain.assets import AssetRef, Scope
 from gaia.domain.enums import Status
 from gaia.domain.pipelines import PipelineSpec
 from gaia.domain.scrub import scrub_error
+from gaia.services import items
 from gaia.services.container import Gaia
 
 log = logging.getLogger(__name__)
@@ -62,6 +63,42 @@ def _built(g: Gaia) -> dict[str, str]:
             if r.get(done) and name.count(".") == 2 and name.lower() not in gone:
                 out[name.lower()] = name
     return out
+
+
+def made_from(g: Gaia) -> list[tuple[str, str]]:
+    """(source, table) for each table Gaia wrote, as it knows them itself: Databricks' own log is slow to say it, or
+    isn't open to Gaia."""
+    built = _built(g)
+    out: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def add(source: str, target: str) -> None:
+        if source.lower() != target.lower():
+            out.setdefault((source.lower(), target.lower()), (source, target))
+
+    if g.store.table_exists("gaia_match_sets"):
+        from gaia.services.matching.sets import plan_of
+
+        for r in g.store.select("gaia_match_sets", order_by="version DESC"):
+            target = str(r.get("target_object") or "")
+            # the rules the table was last written by: newer ones that wait haven't read anything yet
+            if r.get("written_at") and target.lower() in built and target.lower() not in {t for _, t in out}:
+                for s in plan_of(r).sources:
+                    add(s.asset, target)
+    if g.store.table_exists("gaia_map_artifacts"):
+        reads = {
+            str(p["project_id"]): items.loads(p.get("sources_json"), []) or []
+            for p in g.store.select("gaia_map_projects")
+        }
+        for r in g.store.select("gaia_map_artifacts"):
+            target = str(r.get("target_object") or "")
+            if r.get("published_at") and target.lower() in built:
+                for s in reads.get(str(r["project_id"]), []):
+                    add(str(s), target)
+    if g.store.table_exists("gaia_dq_corrected"):
+        for r in g.store.select("gaia_dq_corrected"):
+            if r.get("target_object") and r.get("written_at"):
+                add(str(r["asset_id"]), str(r["target_object"]))
+    return list(out.values())
 
 
 def _pipelines_own(g: Gaia) -> set[str]:

@@ -1382,12 +1382,14 @@ def _reopen(m: AppModel, item_type: str, iid: str, name: str, why: Any) -> None:
         and (back := ui._guard(m.reopen_kpi, item_type, iid)) is not None
     ):
         ui._run().clear()
-        found = "candidate_id" in back
-        ui._done(
-            f"{name} is open again. Pick its official version under Choose versions."
-            if found
-            else f"{name} is open again. Approve it at the top of this page."
-        )
+        ui._done(_open_again(name, back))
+
+
+def _open_again(name: str, back: dict[str, Any]) -> str:
+    """One that was picked among several versions goes back to the picking, not to the list on this page."""
+    if "candidate_id" in back:
+        return f"{name} is open again. Pick its official version under Choose versions."
+    return f"{name} is open again. Approve it at the top of this page."
 
 
 def _versions(m: AppModel, cand: dict[str, Any]) -> None:
@@ -1745,11 +1747,11 @@ def _retired_here(m: AppModel, kid: str, name: str) -> None:
         )
         if (
             st.button("Reopen it", key=f"kgone_back_{kid}", type="tertiary")
-            and ui._guard(m.reopen_kpi, "kpi", kid) is not None
+            and (back := ui._guard(m.reopen_kpi, "kpi", kid)) is not None
         ):
             st.session_state.pop("kpi_gone", None)
             ui._run().clear()
-            ui._done(f"{name} is open again. Decide it at the top of this page.")
+            ui._done(_open_again(name, back))
 
 
 KPI_STATUS = {
@@ -1888,6 +1890,8 @@ def _kpi_row(
                     st.session_state["kpi_gone"] = (kid, str(k["name"]), time.time())
                     ui._run().clear()
                     ui._done(f"{k['name']} is retired. You can reopen it under Retired or removed.")
+        if not m.read_only():
+            ui._kpi_saved(m, kid)
         if agreed := _agreed(k):
             meta(agreed)
         st.code(str(k["expression_sql"]), language="sql", wrap_lines=True)
@@ -1939,6 +1943,8 @@ def _new_kpi(m: AppModel) -> None:
         return
 
     def take(got: tuple[str, str, str, dict[str, Any]]) -> None:
+        if (w := desk.get(m, "draft_kpi")) is not None and w.started == ss.get("nkpi_dropped"):
+            return
         named, table_, words_, draft = got
         ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = named, table_, words_
         ss["nkpi_sql"], ss["nkpi_def"] = draft["expression_sql"], draft["definition"]
@@ -2026,7 +2032,7 @@ def _new_kpi(m: AppModel) -> None:
     if going is None or going.going or going.error is None or ss.get("nkpi_asked", asked) == asked:
         desk.show(m, "draft_kpi", taken=True)
     if any((name, words, asset)):
-        row.button("Start over", key="nkpi_over", type="tertiary", on_click=_forget_new_kpi)
+        row.button("Start over", key="nkpi_over", type="tertiary", on_click=_forget_new_kpi, args=(m,))
     if not opened:
         if need.button(
             "Write the formula",
@@ -2169,12 +2175,18 @@ def _take_meaning(said: str) -> None:
     st.session_state["nkpi_def"] = said
 
 
-def _forget_new_kpi() -> None:
+def _forget_new_kpi(m: AppModel) -> None:
     """A new KPI starts empty, the table too: a table left from the one before gave the next one a wrong number."""
     ss = st.session_state
-    for k in ("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_unit", "nkpi_def"):
-        ss[k] = ""
-    ss["nkpi_asset"], ss["nkpi_dims"] = None, []
+    ui._keep_no_more(*NEW_KPI)
+    ss["nkpi_name"], ss["nkpi_words"], ss["nkpi_asset"] = "", "", None
+    # These aren't drawn after this. An empty value set for a field that isn't drawn stays behind the one its box gets
+    # later, and came back as "what was typed" when the page was left and opened again.
+    for k in ("nkpi_sql", "nkpi_unit", "nkpi_def", "nkpi_dims"):
+        ss.pop(k, None)
+    if (w := desk.get(m, "draft_kpi")) is not None and w.going:
+        ss["nkpi_dropped"] = w.started  # what it writes is for the KPI that was dropped
+    desk.drop(m, "draft_kpi")
     for k in (*NEW_KPI_SEEN, "nkpi_open"):
         ss.pop(k, None)
 
