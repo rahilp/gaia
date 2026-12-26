@@ -265,6 +265,12 @@ def said(line: Any) -> str:
     return text
 
 
+def note(text: Any) -> str:
+    """The note of a decision. Gaia's own note on what follows from table code names that by its number."""
+    m = re.fullmatch(r"follows map artifact \S+ v\d+ approved by (.+)", str(text or "").strip())
+    return f"Follows the table code that {m[1]} approved." if m else str(text or "")
+
+
 _ABOUT_TABLE = [
     (r"column", "what its columns mean"),
     (r"\bkeys?\b", "what tells its rows apart"),

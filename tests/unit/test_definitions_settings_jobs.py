@@ -223,7 +223,7 @@ def test_a_waiting_rule_is_edited_and_approved(g: Any) -> None:
 
 def test_an_edit_that_cannot_work_saves_nothing(g: Any) -> None:
     m, rid = AppModel(g, ADMIN), _rule(g)
-    with pytest.raises(ValueError, match="not declared"):
+    with pytest.raises(ValueError, match=r"which column \{code\}"):
         m.approve("business_rule", rid, edits={"expression_sql": "{code} = 'A'"})
     row = m.review.get("business_rule", rid)
     assert row["version"] == 1 and not row["statement_approved_by"]

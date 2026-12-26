@@ -181,6 +181,61 @@ def test_settings_roles_and_bulk(core) -> None:
     assert g.collector.primary_key(AssetRef.parse(LOC)) == []
 
 
+def test_a_key_that_has_to_wait_says_what_to_do_and_shows_its_rows(core) -> None:
+    """It explained an Approve that wasn't there, and didn't say which rows were meant."""
+    from gaia.ui import asks
+
+    m = AppModel(core, ENGINEER)
+    ask = asks.ask_for("table_key", _key(core, pk_id(HDR)))
+    assert ask and ask.yes == "Set aside for now" and "Gaia recommends setting it aside" in ask.why
+    assert "Approve" not in asks.outcome(ask)
+    (part,) = m.key_rows(pk_id(HDR))
+    assert part["got"]["samples"] and all(int(r["n"]) > 1 for r in part["got"]["samples"])
+    (blank,) = m.key_rows(pk_id(MBR))
+    assert blank["title"] == "Rows without a value in MBR_ID" and blank["got"]["rows_failed"] == 10
+    seen = core.store.select("gaia_access_log", {"entity_id": pk_id(HDR)})
+    assert seen and seen[0]["entity_type"] == "table_key"
+    stranger = AppModel(core, Actor(name="someone@x.example"))
+    assert all(not p["got"].get("samples") for p in stranger.key_rows(pk_id(HDR)))
+    # a key that is fine has its Approve
+    ok = asks.ask_for("table_key", _key(core, pk_id(LOC)))
+    assert ok and ok.yes == "Approve"
+
+
+def test_the_card_of_a_key_that_has_to_wait(core, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    def get():
+        return core
+
+    get.clear = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setattr(screens, "_gaia", get)
+    at = AppTest.from_function(_keys_list, default_timeout=180)
+    at.session_state["act_as"] = ENGINEER.groups[0]
+    at.session_state["t_find"] = "TXN_ID"
+    at.session_state["t_sel"] = pk_id(HDR) + "table_key"
+    at.run()
+    assert not at.exception, at.exception
+    said = " ".join(x.value for x in at.markdown)
+    assert said.count("40 rows repeat a value") <= 2  # in the list and in the card, not again as a reason
+    at.toggle(key=f"t_rows_{pk_id(HDR)}").set_value(True).run()
+    assert not at.exception, at.exception
+    assert "Values that more than one row has" in " ".join(x.value for x in at.markdown)
+
+
+def test_what_a_published_key_says_after_it_was_put_back(core) -> None:
+    g = core
+    _approve(g, pk_id(LOC))
+    g.publisher.platform.drop_constraint(LOC, "gaia_pk_loc")
+    job_drift(g)
+    m = AppModel(g, ENGINEER)
+    assert "no longer on the table" in str(m.item("table_key", pk_id(LOC))["evidence"])
+    _approve(g, pk_id(LOC))
+    assert "no longer on the table" not in str(m.item("table_key", pk_id(LOC))["evidence"])
+
+
 def test_a_key_just_approved_can_be_taken_back(core) -> None:
     """D-265: there was no Undo, only a hint to look for it on another page and retire it there."""
     from gaia.ui.model import AppModel

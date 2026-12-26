@@ -69,7 +69,10 @@ class BusinessRule(BaseModel):
             if re.fullmatch(r"[A-Za-z_]\w*(?:[ -]+\w+)+", t.strip())  # {Customer Status}: words, not a regex
         ]
         if missing:
-            out.append(f"inputs used in the SQL but not declared: {', '.join(missing)}")
+            out.append(
+                f"Gaia doesn't know which column {' and '.join(f'{{{x}}}' for x in missing)} in the SQL stands for. "
+                "Write the column itself, with its table, like orders.total"
+            )
         return out
 
 

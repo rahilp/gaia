@@ -234,6 +234,9 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
             if m.can_run_jobs():
                 act = st.container(horizontal=True, width="content")
                 _run_for(m, act, aid, "quality" in m.installed())
+        # its name isn't approved yet: the technical one stands there, so say where to give it one
+        if draft := None if name else m.name_draft(aid):
+            _name_waits(m, aid, draft)
         ui._description_panel(m, aid)
     rows = info.get("row_count_est")
     done = sum(1 for c in cols if c.get("status") in ("approved", "published"))
@@ -280,6 +283,17 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
         with tab["Where it comes from"], st.container(key="pad_lineage"):
             # last: Databricks takes seconds to say it, and the rest of the table needn't wait
             ui._asset_lineage({"lineage": m.asset_lineage(aid)})
+
+
+def _name_waits(m: AppModel, aid: str, draft: dict[str, Any]) -> None:
+    with st.container(horizontal=True, vertical_alignment="center", key=f"name_waits_{aid}"):
+        st.markdown(
+            f"Gaia suggests the name <b>{e(str(draft['business_name']))}</b>. It waits for approval.",
+            unsafe_allow_html=True,
+            width="content",
+        )
+        if st.button("Approve or change the name", key=f"name_open_{aid}", type="tertiary"):
+            ui._open_item("table_meaning", str(draft["asset_id"]))
 
 
 def _checking(m: AppModel, aid: str) -> bool:
@@ -909,11 +923,17 @@ def rules() -> None:
         if head.button("Write a rule", key="br_write"):
             _write_rule_dialog(m)
         desk.show(m, "business_rules")
+        if saved := st.session_state.pop("br_saved", None):  # typed with its SQL
+            fresh = {saved}
+            every = sorted(every, key=lambda r: str(r["rule_id"]) != saved)
+            st.success(f"Saved {every[0]['name']}. It waits for approval, first in the list below.")
+        waits = {str(r["rule_id"]) for r in every if r["status"] in ui.WAITING}
         if (res := desk.result(m, "business_rules")) is not None:
-            ui._draft_result(res)
+            if not res.proposed or waits & {str(x) for x in res.proposed}:  # not once they're all decided
+                ui._draft_result(res)
             said = str(st.session_state.get("br_said") or "")
             if res.proposed:
-                fresh = {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
+                fresh |= {str(x) for x in res.proposed}  # first in the list, so nobody has to look for them
                 every = sorted(every, key=lambda r: str(r["rule_id"]) not in fresh)
                 st.session_state.pop("br_said", None)
             elif said:

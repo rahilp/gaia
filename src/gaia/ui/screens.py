@@ -27,8 +27,8 @@ from gaia.domain import audit_context, own_words, rule_words
 from gaia.domain.contracts import RuleType, Severity, TransformType
 from gaia.domain.enums import PII, Role, SemanticType
 from gaia.domain.evidence import canonical_time
+from gaia.domain.keys import UNTIL_FIXED, checks_of, columns_of, data_problem
 from gaia.domain.keys import approval_problem as key_problem
-from gaia.domain.keys import checks_of, columns_of
 from gaia.domain.pipelines import Action
 from gaia.domain.review import Actor
 from gaia.domain.rule_words import share
@@ -265,7 +265,7 @@ COLUMN_LABELS = {
     "asset_id": "Table",
     "asset": "Table",
     "column_name": "Column",
-    "business_name": "Meaning",
+    "business_name": "Name",
     "semantic_type": "Kind of value",
     "scope_pattern": "Tables",
     "principal": "User or group",
@@ -1673,7 +1673,7 @@ ITEM_LABELS = {
 
 # Plain labels for proposal fields; anything else is shown with its name tidied up.
 FIELD_LABELS = {
-    "business_name": "Meaning",
+    "business_name": "Name",
     "semantic_type": "Kind of value",
     "pii": "Personal data",
     "expression": "Expression",
@@ -2106,7 +2106,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
             and _guard(m.reopen_item, item_type, item_id, note or None) is not None
         ):
             _run().clear()
-            st.rerun()
+            _done("Reopened. It waits for a decision again.")
     elif status == "drifted":
         st.caption("Someone changed this outside Gaia. Its newer version is waiting in the review queue.")
     else:
@@ -2232,7 +2232,13 @@ def _provenance(p: dict[str, Any]) -> None:
                 + "</div>"
             )
     if p.get("derived_from"):
-        st.caption(f"Derived from {p['derived_from']}")
+        kind, _, _ = str(p["derived_from"]).partition(":")
+        what = KIND_LABEL.get(kind, "item").lower()
+        st.caption(
+            "Gaia made this from an earlier version of it."
+            if kind == (st.session_state.get("item") or ("",))[0]
+            else f"Gaia made this from an approved {what}."
+        )
 
 
 def _item_address() -> dict[str, str]:
@@ -2551,7 +2557,7 @@ def _history(d: dict[str, Any]) -> None:
                     "Suggested": _near(r.get("proposed_at")),
                     "Decided by": _who_words(r.get("reviewer")),
                     "Decided": _near(r.get("reviewed_at")),
-                    "Note": r.get("review_note") or "",
+                    "Note": evidence_words.note(r.get("review_note")),
                 }
                 for r in d["history"]
             ]
@@ -2567,6 +2573,9 @@ def _who_words(by: Any) -> str:
         return "Gaia's AI"
     if name.startswith(("gaia:", "gaia-", "rule:")):
         return "Gaia"
+    if name.startswith("drift:"):  # drafted because of a change outside Gaia; who made it isn't always known
+        who = name.partition(":")[2]
+        return "Gaia, after a change in Databricks" + ("" if who in ("", "unknown") else f" by {who}")
     return name.removeprefix("user:")
 
 
@@ -2693,7 +2702,11 @@ def _item_details(
     edits: dict[str, Any] | None = None,
 ) -> None:
     """What else the proposal carries: its test run, side effects, code, and changes made outside Gaia."""
-    if row.get("rationale") and row["rationale"] != row.get("statement"):
+    told = (
+        row.get("statement"),
+        key_problem(row) if item_type == "table_key" else None,
+    )  # said on the page already
+    if row.get("rationale") and row["rationale"] not in told:
         by = by_a_person(item_type, row) and not evidence_words.by_gaia(row)
         why = " ".join(evidence_words.lines([row["rationale"]]))
         st.markdown(f"**{'Who wrote it and why' if by else 'Why'}:** {why}")
@@ -2776,6 +2789,7 @@ def _item_details(
         k = d["key"]
         if k["problem"]:
             st.warning(k["problem"])
+            key_rows(m, row, "item")
         elif k["kind"] == "primary":
             if said := key_effect(str(row["status"])):
                 st.info(said)
@@ -3107,6 +3121,18 @@ def _decide(
     elif other:
         yes = f"Use “{row['business_name']}”"
     foot = st.container(key="decide_buttons")
+    if (
+        blocked and not changed and data_problem(row)
+    ):  # nothing to approve: the button does what Gaia recommends
+        if (
+            foot.button("Set aside for now", type="primary", width="stretch", key=f"item_later_{item_id}")
+            and _guard(m.reject, item_type, item_id, UNTIL_FIXED) is not None
+        ):
+            said = f"Set aside until the data is fixed: {name}."
+            _after_decision(m, item_type, item_id, said, int(row["version"]), rejected=True)
+        waits = True
+    else:
+        waits = False
     st.divider()
     on_behalf = _on_behalf_form(item_id, own.owner if owner_call else None)
     if item_type == "business_rule":
@@ -3135,7 +3161,7 @@ def _decide(
         is not None
     ):
         _after_decision(m, item_type, item_id, f"Approved as Gaia recommends: {name}.", _undoable(res, row))
-    if (
+    if not waits and (
         foot.button(
             "Save and approve" if changed and not other else yes,
             type="secondary"
@@ -3249,7 +3275,8 @@ def _decide(
             title = (
                 rule_words.said(row) if item_type == "dq_rule" else _item_title(item_type, row, d["asset"])[0]
             )
-            _after_decision(m, item_type, item_id, f"Rejected: {title}.", int(row["version"]), rejected=True)
+            said = f"Rejected: {title}." + back_in_use(m, item_type, item_id)
+            _after_decision(m, item_type, item_id, said, int(row["version"]), rejected=True)
     _ask_someone(m, d2, item_type, item_id, row, own, note)
 
 
@@ -3265,14 +3292,14 @@ def _count_words(sql: str) -> str:
 def ask_form(m: AppModel, key: str, assets: list[str], first: str = "") -> tuple[str, str, bool]:
     """Whom to ask and what, the same everywhere (D-258): (who, the question, whether Send was pressed). Never the
     person themselves. Someone who couldn't answer is said before it is sent."""
-    people = [p for p in dict.fromkeys([first, *m.reviewers()]) if p and not m.is_me(p)]
+    people = [p for p in dict.fromkeys([first, *m.reviewers(), *m.role_holders()]) if p and not m.is_me(p)]
     who = st.selectbox(
         "Who decides",
         people,
         index=0 if first and people and people[0] == first else None,
         key=f"{key}_who",
         accept_new_options=True,
-        placeholder="Pick or type a name or email" if people else "Type a name or email",
+        placeholder="Pick or type a name or email" if people else "Type an email address or a group",
         help="Business owners and their helpers. You can type someone else. They need access to this app.",
     )
     ask = st.text_input("What do you want to know? (optional)", key=f"{key}_say")
@@ -3307,6 +3334,13 @@ def answer_form(m: AppModel, item_type: str, item_id: str, row: dict[str, Any]) 
     ):
         _run().clear()
         _done(f"Sent to {who}, who decides it.")
+
+
+def back_in_use(m: AppModel, item_type: str, item_id: str) -> str:
+    """After a change was rejected: that what was approved before it still counts. "" when nothing was."""
+    now = _guard(m.item, item_type, item_id)
+    on = now is not None and now["row"]["status"] in ("approved", "published")
+    return " The version approved before it stays in use." if on else ""
 
 
 def _ask_someone(
@@ -3641,6 +3675,12 @@ RULE_ORIGIN = {
 }
 
 
+def _rule_from(r: dict[str, Any]) -> str:
+    if r.get("origin") == "typed" and str(r.get("proposed_by") or "").startswith("user:"):
+        return "SQL a person wrote"
+    return RULE_ORIGIN.get(str(r.get("origin")), str(r.get("origin")))
+
+
 def _rule_today(m: AppModel, r: dict[str, Any]) -> None:
     """What someone should know before they approve a rule: how many rows it matches today, a condition that can
     never be true, and SQL that is older than the words."""
@@ -3731,7 +3771,7 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
             hide_index=True,
         )
     st.caption(
-        f"{RULE_TYPE.get(str(r['rule_type']), r['rule_type'])} · from {RULE_ORIGIN.get(str(r.get('origin')), r.get('origin'))}"
+        f"{RULE_TYPE.get(str(r['rule_type']), r['rule_type'])} · from {_rule_from(r)}"
         + (f" · owner {r['owner']}" if r.get("owner") else "")
         + f" · version {r['version']}"
     )
@@ -3835,37 +3875,74 @@ def _rule_card(m: AppModel, r: dict[str, Any]) -> None:
 
 
 def _write_business_rule(m: AppModel) -> None:
-    with st.form("br_add", border=False):
-        a = st.columns([2, 2, 1])
-        name = a[0].text_input("Name", placeholder="Active customer")
-        rtype = a[1].selectbox("Kind", list(RULE_TYPE), format_func=lambda k: RULE_TYPE[k])
-        owner = a[2].text_input("Business owner (optional)")
-        stmt = st.text_area(
-            "Statement, in the business owner's words",
-            placeholder="Customers with status A or F count as active.",
-            height=70,
+    a = st.columns([2, 2])
+    name = a[0].text_input("Name", placeholder="Large order", key="br_sql_name")
+    rtype = a[1].selectbox("Kind", list(RULE_TYPE), format_func=lambda k: RULE_TYPE[k], key="br_sql_kind")
+    stmt = st.text_area(
+        "Statement, in the business owner's words",
+        placeholder="An order is large when its total is 1,000 or more.",
+        height=70,
+        key="br_sql_words",
+    )
+    sql = st.text_area("SQL", placeholder="orders.total >= 1000", height=70, key="br_sql")
+    st.caption("Write the columns as you know them. Gaia finds them in your tables.")
+    inputs, missing = _rule_columns(m, sql) if sql.strip() else ([], "")
+    owner = st.text_input("Business owner (optional)", key="br_sql_owner")
+    st.caption("The rule then waits in the list. The words are approved first, then the SQL.")
+    left = (
+        "Give the rule a name."
+        if not name.strip()
+        else "Write the statement."
+        if not stmt.strip()
+        else missing
+    )
+    if (
+        need.button("Save the rule", type="primary", key="br_sql_go", needs=not left, say=left)
+        and (row := _guard(m.propose_business_rule, name, stmt, rtype, sql, inputs, owner)) is not None
+    ):
+        for k in ("br_sql_name", "br_sql_words", "br_sql", "br_sql_owner"):
+            st.session_state.pop(k, None)
+        st.session_state["br_saved"] = str(row["rule_id"])
+        _run().clear()
+        st.rerun()
+
+
+def _rule_columns(m: AppModel, sql: str) -> tuple[list[dict[str, Any]], str]:
+    """The columns Gaia finds in typed SQL: said when it is sure, asked with its best guess when it isn't. Returns
+    them, and what is still missing."""
+    got = m.rule_sql(sql)
+    if got.problem:
+        st.warning(got.problem)
+        return [], got.problem
+    found = [x for x in got.inputs if x.sure]
+    if found:
+        lines = [
+            f"<b>{html.escape(_short(x.column))}</b>" + (f", {html.escape(x.term)}" if x.term else "")
+            for x in found
+        ]
+        st.markdown(
+            f'<div class="gaia-meta">Gaia found {"this column" if len(found) == 1 else "these columns"}:<br>'
+            + "<br>".join(lines)
+            + "</div>",
+            unsafe_allow_html=True,
         )
-        sql = st.text_area(
-            "SQL, with named inputs in braces", placeholder="{status} IN ('A', 'F')", height=70
+    out = [{"name": x.name, "column": x.column} for x in found]
+    missing = ""
+    for x in got.inputs:
+        if x.sure:
+            continue
+        pick = st.selectbox(
+            f"Which column is {x.name}?",
+            x.options,
+            index=0 if x.column else None,
+            format_func=_short,
+            placeholder="Choose a column",
+            key=f"br_col_{x.name}_{x.column}",
+            help="Gaia isn't sure, so check this one. You can type to search.",
         )
-        st.caption("Inputs: each name in braces, the business term, and the column that carries it.")
-        inputs = st.data_editor(
-            pd.DataFrame([{"name": "", "term": "", "column": ""}]),
-            num_rows="dynamic",
-            hide_index=True,
-            width="stretch",
-            column_config={
-                "name": st.column_config.TextColumn("Input", help="The name in braces, e.g. status"),
-                "term": st.column_config.TextColumn("Business term", help="e.g. Customer status"),
-                "column": st.column_config.TextColumn("Column", help="catalog.schema.table.column"),
-            },
-            key="br_inputs",
-        )
-        st.caption("The business owner approves the statement first, then an engineer approves the SQL.")
-        if st.form_submit_button("Propose the rule", type="primary"):
-            rows = inputs.fillna("").to_dict("records")
-            if _guard(m.propose_business_rule, name, stmt, rtype, sql, rows, owner) is not None:
-                st.rerun()
+        out.append({"name": x.name, "column": pick})
+        missing = missing or ("" if pick else f"Say which column {x.name} is.")
+    return out, missing
 
 
 def business_rules_screen() -> None:
@@ -3906,9 +3983,11 @@ def _comment_compare(plan: dict[str, Any], key: str) -> None:
     """The table comment now, and what it becomes once the description is published (D-140)."""
     with st.expander("Compare with the comment in Unity Catalog"):
         a, b = st.columns(2)
-        a.text_area("Now", plan.get("current") or "(no comment)", disabled=True, key=f"cmt_now_{key}")
+        # a box keeps the text it was first drawn with, so its key changes with the text
+        v = hash((plan.get("current"), plan.get("proposed"), plan.get("action")))
+        a.text_area("Now", plan.get("current") or "(no comment)", disabled=True, key=f"cmt_now_{key}_{v}")
         after = plan.get("proposed") if plan.get("action") in ("write", "same") else plan.get("current")
-        b.text_area("After publishing", after or "(no comment)", disabled=True, key=f"cmt_after_{key}")
+        b.text_area("After publishing", after or "(no comment)", disabled=True, key=f"cmt_after_{key}_{v}")
         st.caption(COMMENT_ACTION.get(str(plan.get("action")), ""))
 
 
@@ -4007,7 +4086,9 @@ def _description_panel(m: AppModel, aid: str) -> None:
             with bar.popover("Edit" if has_text else "Write one", icon=":material/edit:"):
                 text = st.text_area(
                     "Description",
-                    str(row.get("description") or "") if has_text and row else "",
+                    str(row.get("description") or "")
+                    if has_text and row
+                    else str(d.get("current_comment") or "")[:1000],  # what people read now, to start from
                     key=f"desc_text_{aid}",
                     height=120,
                     max_chars=1000,
@@ -4257,7 +4338,8 @@ def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
     if by_a_person(str(r["item_type"]), r):
         return f'<span class="gaia-chip">{"Formula written by Gaia" if evidence_words.by_gaia(r) else "Written by a person"}</span>'
     if _doubted(r):  # the second model's doubt counts, whatever the first one's confidence
-        return f'<span class="gaia-chip mid">Look closely, {_conf_word(r.get("confidence"))[0]}</span>'
+        said = "" if r.get("confidence") is None else f", {_conf_word(r['confidence'])[0]}"
+        return f'<span class="gaia-chip mid">Check this one{said}</span>'
     return _conf_chip(r.get("confidence"), sure)
 
 
@@ -4322,6 +4404,20 @@ def by_a_person(item_type: str, r: dict[str, Any]) -> bool:
     )
 
 
+def doubt_says(op: dict[str, Any], sure: Any) -> str:
+    """What to make of a second model's doubt, and what Gaia recommends."""
+    how = _conf_word(sure)[0]
+    if op.get("verdict") == "disagree":
+        return (
+            f"The first model was {how}, but don't go by that alone. Gaia recommends reading the reason above: if it "
+            "is right, change the text and approve. If you know the draft is right, approve it as it is."
+        )
+    return (
+        f"The first model was {how}, and nothing contradicts it. Gaia recommends approving it if it fits what you "
+        "know. If you don't know this column, ask someone who does."
+    )
+
+
 def why_title(item_type: str, r: dict[str, Any]) -> str:
     """Over the reasons for a draft: Gaia's own, or a person's."""
     if str(r.get("proposed_by") or "").startswith("drift:"):
@@ -4383,6 +4479,26 @@ KEY_EFFECT = (
     "Unity Catalog will show this as the table's key. From then on, a load that leaves the key blank fails. "
     "Repeated values aren't blocked."
 )
+
+
+def key_rows(m: AppModel, r: dict[str, Any], key: str) -> None:
+    """The rows that keep a key from being approved, for whoever has to fix them."""
+    from gaia.ui import rule_rows
+
+    checks = checks_of(r)
+    if r.get("kind") != "primary" or r.get("status") not in WAITING or not key_problem(r):
+        return
+    if not (checks.get("blank_rows") or checks.get("repeated_rows")) or m.read_only():
+        return
+    if not st.toggle("Show the rows to fix", key=f"{key}_rows_{r.get('item_id') or r.get('key_id')}"):
+        return
+    with st.spinner("Reading the rows…"):
+        found = m.key_rows(str(r.get("item_id") or r.get("key_id")))
+    if not found:
+        st.caption("Gaia can't show them right now. Try again, or look at the table in Databricks.")
+    for part in found:
+        st.markdown(f"**{html.escape(part['title'])}**", unsafe_allow_html=True)
+        rule_rows.draw(part["got"], part["rule"])
 
 
 def key_effect(status: str) -> str:
@@ -4450,7 +4566,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         name = e(str(tlabel or table))
         checks = checks_of(r)
         if r.get("kind") == "primary":
-            title = f"{e(cols)} identifies each row of {name}"
+            title = f"Key of {name}: {e(cols)}"
             sub = ["Primary key", _raw(table)]
             body = e(key_problem(r) or unique_note(checks))
         else:
@@ -6079,7 +6195,7 @@ def _control_history(d: dict[str, Any]) -> None:
                     "Asked": _near(r.get("proposed_at")),
                     "Decided by": _who_words(r.get("reviewer")),
                     "Decided": _near(r.get("reviewed_at")),
-                    "Note": r.get("review_note") or "",
+                    "Note": evidence_words.note(r.get("review_note")),
                 }
                 for r in d["history"]
             ]

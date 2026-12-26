@@ -189,10 +189,59 @@ def test_the_prompt_sees_names_meanings_and_stats_but_no_values(core) -> None:
 
 def test_known_quality_caveats_reach_the_description(core) -> None:
     ctx = description_context(core, MBR)
-    assert ctx["keys"] == ["MBR_ID"]
-    assert any("no Member ID" in n or "repeats" in n for n in ctx["quality_notes"]), ctx["quality_notes"]
+    assert ctx["keys"] == []  # ten rows have no MBR_ID, so it isn't what identifies a row
+    assert any("no Member ID" in n for n in ctx["quality_notes"]), ctx["quality_notes"]
+    assert not any("%" in n for n in ctx["quality_notes"])  # the text stays when the numbers change
     row = AppModel(core, ENGINEER).regenerate_description(MBR)
-    assert "Note:" in row["description"] and "(MBR_ID)" in row["description"]
+    assert "Note: some rows have no Member ID" in row["description"]
+    assert "identified by" not in row["description"] and json.loads(row["key_columns_json"]) == []
+
+
+def test_a_model_that_names_a_broken_key_is_not_believed(core, monkeypatch) -> None:
+    """A draft said a table was identified by a column that was blank in 61% of its rows."""
+    from gaia.llm.backends.fake_heuristics import DEFAULT_RESPONDERS
+
+    def wrong(ctx):
+        return {
+            "description": "One row per member record, identified by Member ID (MBR_ID). 0.5% of rows have no "
+            "Member ID. Column definitions are still draft. It holds names and the join date.",
+            "grain": "one row per member record",
+            "key_columns": ["MBR_ID"],
+            "source_system": "CRM",
+            "confidence": 0.9,
+            "evidence": ["row_count"],
+        }
+
+    monkeypatch.setitem(DEFAULT_RESPONDERS, "table_description", wrong)
+    m = AppModel(core, ENGINEER)
+    row = m.regenerate_description(MBR)
+    assert row["description"] == "One row per member record. It holds names and the join date."
+    assert json.loads(row["key_columns_json"]) == []
+    # nor is one that is stored from before
+    core.store.update("gaia_table_descriptions", {"key_columns_json": '["MBR_ID"]'}, {"asset_id": MBR})
+    core.store.delete("gaia_table_keys", {"asset_id": MBR})
+    assert m.table_description(MBR)["keys"] == ("", [])
+
+
+def test_a_table_nobody_looked_at_yet_is_looked_at_when_someone_asks(core) -> None:
+    """It said that Gaia couldn't read the table."""
+    core.store.delete("gaia_profiles", {"asset_id": MBR})
+    row = AppModel(core, ENGINEER).regenerate_description(MBR)
+    assert row["description"] and core.store.select("gaia_profiles", {"asset_id": MBR})
+
+
+def test_a_table_that_cannot_be_looked_at_says_so(core, monkeypatch) -> None:
+    from gaia.services import discovery
+
+    def no(*a, **k):
+        raise RuntimeError("PERMISSION_DENIED")
+
+    monkeypatch.setattr(discovery, "profile_table", no)
+    core.store.delete("gaia_profiles", {"asset_id": MBR})
+    with pytest.raises(
+        ValueError, match=r"hasn't looked at the data of this table yet, and couldn't just now: .*DENIED"
+    ):
+        AppModel(core, ENGINEER).regenerate_description(MBR)
 
 
 def test_grants_cover_table_comments(cfg) -> None:

@@ -239,7 +239,7 @@ def test_app_model_rules_library(rg) -> None:
     from gaia.ui.model import AppModel
 
     eng = AppModel(rg, ENGINEER)
-    with pytest.raises(ValueError, match="not declared: code"):
+    with pytest.raises(ValueError, match="Say which column code is"):
         eng.propose_business_rule(
             "Paying member", "Members on a paid plan.", "classification", "{code} = 'P'", [], ""
         )
@@ -269,6 +269,29 @@ def test_app_model_rules_library(rg) -> None:
             if r["target_column"] == "member_status"
         ),
     )["rules"] == ["Active member"]
+
+
+def test_a_rule_typed_as_sql_needs_no_list_of_columns(rg) -> None:
+    from gaia.ui.model import AppModel
+
+    eng = AppModel(rg, ENGINEER)
+    got = eng.rule_sql("crm.mbr_mstr.MBR_STS_CD IN ('A') AND JN_DT IS NOT NULL")
+    assert [(x.column, x.sure) for x in got.inputs] == [
+        (f"{MSTR}.MBR_STS_CD", True),
+        (f"{MSTR}.JN_DT", True),
+    ]
+    row = eng.propose_business_rule(
+        "Active and joined", "Active members with a join date.", "classification",
+        "crm.mbr_mstr.MBR_STS_CD IN ('A') AND JN_DT IS NOT NULL", [],
+    )  # fmt: skip
+    assert row["expression_sql"] == "{mbr_sts_cd} IN ('A') AND {jn_dt} IS NOT NULL"
+    assert row["asset_id"] == MSTR and eng.rule_matches(row)["matching"] > 0
+    # the same when the SQL of a waiting rule is changed: a column typed into it is found
+    AppModel(rg, OWNER).approve("business_rule", str(row["rule_id"]))
+    sql = "{mbr_sts_cd} IN ('A') AND mbr_mstr.MBR_ID IS NOT NULL"
+    done = eng.approve("business_rule", str(row["rule_id"]), edits={"expression_sql": sql})
+    assert done["expression_sql"] == "{mbr_sts_cd} IN ('A') AND {mbr_id} IS NOT NULL"
+    assert [i["column"] for i in items.loads(done["inputs_json"])] == [f"{MSTR}.MBR_STS_CD", f"{MSTR}.MBR_ID"]
 
 
 def test_who_approved_the_words_is_told_someone_else_checks_the_sql(rg) -> None:

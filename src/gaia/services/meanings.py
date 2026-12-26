@@ -404,6 +404,8 @@ def infer_table(
             _mark(g, asset.asset_id, batch, dtypes, current, Status.PENDING_AI, "token budget reached", stats)
             continue
         ctx = prompt_context(packet, cfg.privacy, batch, approved_types, verdicts)
+        if in_use := names_like(g, asset.asset_id):
+            ctx["table_names_in_use"] = in_use
         prompt = render(PURPOSE, ctx, manifest_extra=profile_evidence(g, [asset.asset_id]))
         try:
             resp = gateway.complete_json(PURPOSE, prompt, ColumnMeaningsResponse)
@@ -469,11 +471,14 @@ def _name_only(
     cols = [c.name for c in packet.schema_.columns if c.name not in unread][
         : max(1, g.cfg.llm.max_columns_per_call)
     ]
+    ctx = prompt_context(
+        packet, g.cfg.privacy, cols, approved_types, Sensitivity(g).for_schema(packet.schema_)
+    )
+    if in_use := names_like(g, packet.schema_.asset.asset_id):
+        ctx["table_names_in_use"] = in_use
     prompt = render(
         PURPOSE,
-        prompt_context(
-            packet, g.cfg.privacy, cols, approved_types, Sensitivity(g).for_schema(packet.schema_)
-        ),
+        ctx,
         manifest_extra=profile_evidence(g, [packet.schema_.asset.asset_id]),
     )
     try:
@@ -487,6 +492,58 @@ def _name_only(
         return
     with ai_lineage.drafted_by(getattr(gateway, "last_call", None)):
         _propose_table_name(g, packet.schema_.asset.asset_id, resp, prompt.template, owner, False)
+
+
+def _names(g: Gaia, asset_id: str) -> dict[str, str]:
+    """The names other tables have, drafts included."""
+    if not g.store.table_exists("gaia_table_meanings"):
+        return {}
+    gone = (Status.REJECTED.value, Status.RETIRED.value, Status.SUPERSEDED.value, "paused", "paused_owner")
+    return {
+        str(r["asset_id"]): str(r["business_name"])
+        for r in g.store.select("gaia_table_meanings", {"is_current": True})
+        if r.get("business_name")
+        and r["status"] not in gone
+        and str(r["asset_id"]).lower() != asset_id.lower()
+    }
+
+
+def names_like(g: Gaia, asset_id: str) -> list[str]:
+    """Names in use that a draft for this table could repeat."""
+    table = AssetRef.parse(asset_id).table
+    return sorted(
+        {n for a, n in _names(g, asset_id).items() if shares_a_word(f"{n} {a.split('.')[-1]}", table)}
+    )[:30]
+
+
+def same_name(g: Gaia, asset_id: str, name: str) -> list[str]:
+    """The other tables that have this name."""
+    return sorted(a for a, n in _names(g, asset_id).items() if n.strip().lower() == name.strip().lower())
+
+
+def _label(part: str) -> str:
+    """``erp`` -> ERP, ``fleet_ops`` -> Fleet Ops."""
+    return " ".join(w.upper() if len(w) <= 3 else w.capitalize() for w in re.split(r"[_\W]+", part) if w)
+
+
+def distinct_name(asset_id: str, name: str, others: list[str]) -> str:
+    """``name`` with what tells this table from ``others``: its schema, else the words of its own name, else its
+    catalog. "Customers" becomes "Customers (ERP)" or "Customers (Test Addresses)"."""
+    me, them = AssetRef.parse(asset_id), [AssetRef.parse(o) for o in others]
+    if not them:
+        return name
+    if me.schema_.lower() not in {o.schema_.lower() for o in them}:
+        return f"{name} ({_label(me.schema_)})"
+    beside = [o for o in them if o.schema_.lower() == me.schema_.lower()]
+    if any(o.catalog.lower() == me.catalog.lower() for o in beside):
+        known = {w for o in beside for w in re.split(r"[_\W]+", o.table.lower())}
+        own = [
+            w
+            for w in re.split(r"[_\W]+", me.table)
+            if w and w.lower() not in known and not shares_a_word(w, name)
+        ]
+        return f"{name} ({_label(' '.join(own) or me.table)})"
+    return f"{name} ({_label(me.catalog)})"
 
 
 TABLE_KEEP = {Status.APPROVED.value, Status.PUBLISHED.value}
@@ -507,6 +564,18 @@ def _propose_table_name(
         return True
     confs = [p.confidence for p in resp.columns] or [0.5]
     conf = round(min(0.9, sum(confs) / len(confs)), 2)
+    evidence = [
+        f"Drafted with the meanings of {len(resp.columns)} column{'' if len(resp.columns) == 1 else 's'}"
+    ]
+    if others := same_name(g, asset_id, name):
+        told_apart = distinct_name(asset_id, name, others)
+        evidence.insert(
+            0,
+            f"{', '.join(o.split('.', 1)[-1] for o in others[:3])} "
+            f"{'is' if len(others) == 1 else 'are'} called {name} too"
+            + (f", so Gaia added what is different here: {told_apart}" if told_apart != name else ""),
+        )
+        name, conf = told_apart, min(conf, 0.8)  # a person looks at it: Gaia only knows where it stands
     rv = g.cfg.review
     routing = route_proposal(
         conf,
@@ -529,11 +598,7 @@ def _propose_table_name(
             "description": (resp.table_summary or "").strip() or None,
             "status": routing.status.value,
             "confidence": conf,
-            "evidence_json": items.dumps(
-                [
-                    f"Drafted with the meanings of {len(resp.columns)} column{'' if len(resp.columns) == 1 else 's'}"
-                ]
-            ),
+            "evidence_json": items.dumps(evidence),
             "rationale": "Named from what its columns mean.",
             "proposed_by": by,
             "proposed_at": items.now(),

@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "Alternative": {
+      "properties": {
+        "business_name": {
+          "title": "Business Name",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        }
+      },
+      "required": [
+        "business_name",
+        "confidence"
+      ],
+      "title": "Alternative",
+      "type": "object"
+    },
+    "CodeGuess": {
+      "description": "What a code may stand for, from its letters alone. Shown as a guess to correct, never published (D-268).",
+      "properties": {
+        "meaning": {
+          "title": "Meaning",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "meaning"
+      ],
+      "title": "CodeGuess",
+      "type": "object"
+    },
+    "ColumnMeaningProposal": {
+      "properties": {
+        "alternatives": {
+          "items": {
+            "$ref": "#/$defs/Alternative"
+          },
+          "title": "Alternatives",
+          "type": "array"
+        },
+        "business_name": {
+          "title": "Business Name",
+          "type": "string"
+        },
+        "code_guesses": {
+          "items": {
+            "$ref": "#/$defs/CodeGuess"
+          },
+          "title": "Code Guesses",
+          "type": "array"
+        },
+        "column_name": {
+          "title": "Column Name",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 2,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "pii": {
+          "$ref": "#/$defs/PII",
+          "default": "none"
+        },
+        "question_for_owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question For Owner"
+        },
+        "semantic_type": {
+          "$ref": "#/$defs/SemanticType"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        }
+      },
+      "required": [
+        "column_name",
+        "business_name",
+        "description",
+        "semantic_type",
+        "confidence",
+        "evidence"
+      ],
+      "title": "ColumnMeaningProposal",
+      "type": "object"
+    },
+    "PII": {
+      "enum": [
+        "none",
+        "possible",
+        "likely"
+      ],
+      "title": "PII",
+      "type": "string"
+    },
+    "SemanticType": {
+      "enum": [
+        "identifier",
+        "foreign_key",
+        "date",
+        "timestamp",
+        "amount",
+        "quantity",
+        "percentage",
+        "code",
+        "category",
+        "flag",
+        "name",
+        "address",
+        "email",
+        "phone",
+        "free_text",
+        "other"
+      ],
+      "title": "SemanticType",
+      "type": "string"
+    }
+  },
+  "description": "Output of prompt ``column_meanings.v1``.",
+  "properties": {
+    "columns": {
+      "items": {
+        "$ref": "#/$defs/ColumnMeaningProposal"
+      },
+      "title": "Columns",
+      "type": "array"
+    },
+    "table_business_name": {
+      "default": "",
+      "title": "Table Business Name",
+      "type": "string"
+    },
+    "table_summary": {
+      "title": "Table Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "table_summary",
+    "columns"
+  ],
+  "title": "ColumnMeaningsResponse",
+  "type": "object"
+}
