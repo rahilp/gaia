@@ -101,13 +101,24 @@ def test_a_check_many_rows_break_and_two_rules_that_disagree(world, monkeypatch)
     assert (
         got["verdict"] == "reject"
         and "don't follow it today" in said
-        and "“Late invoice” says something" in said
+        and "“Late invoice” is about the opposite" in said
     )
     assert "0 to 15 minutes apart count for neither" in said
     other = m.rule_doubts(_row(m, late))
-    # both cards recommend the same one, and never the one that most rows break
-    assert "Gaia recommends keeping “Late invoice”, because nothing else speaks against it" in said
-    assert "Gaia recommends keeping this one" in " ".join(other["why"]) and other["verdict"] == "approve"
+    # what lies between two opposites can be meant, so it is said on both cards and neither goes for it
+    assert "keeping" not in said and "Check that this is meant" in " ".join(other["why"])
+    assert other["verdict"] == "approve"
+    very = _biz(m, t, "Very late invoice", "An invoice is very late when it is paid 20 minutes after it is due.", "classification", "{paid} > {due} + INTERVAL 20 MINUTES")  # fmt: skip
+    assert m.rule_doubts(_row(m, very)) is None
+    m.reject("business_rule", very, "only for this test")
+    # rows that count for both: one has to go, the same one on both cards
+    early = _biz(m, t, "On-time invoice rule", "On time: up to 20 minutes after it is due.", "classification", "{paid} <= {due} + INTERVAL 20 MINUTES", 0.7)  # fmt: skip
+    both, kept = m.rule_doubts(_row(m, early)), m.rule_doubts(_row(m, late))
+    assert both["verdict"] == "reject" and "keeping “Late invoice”, because Gaia is surer" in " ".join(
+        both["why"]
+    )
+    assert "Gaia recommends keeping this one" in " ".join(kept["why"]) and kept["verdict"] == "approve"
+    m.reject("business_rule", early, "only for this test")
     at = _app(m, monkeypatch, _item_screen, ("business_rule", fine))
     assert any("don't follow it today" in w.value for w in at.warning)
     # one of them goes: the other has nothing against it any more

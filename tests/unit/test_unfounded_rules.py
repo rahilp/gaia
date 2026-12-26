@@ -87,3 +87,21 @@ def test_a_waiting_check_of_the_wrong_table_goes_once_the_link_is_known() -> Non
     assert "points to c.s.agents" in str(no_longer_asked(wrong, "claims", None, keys, []))
     right = _rule("referential", "agent_id", ref_asset="c.s.agents", ref_column="agent_id")
     assert no_longer_asked(right, "claims", None, keys, []) is None
+
+
+def test_a_limit_in_an_approved_meaning_is_a_reason() -> None:
+    def mean(
+        status: str, says: str = "Speed in km/h. The device never reports more than 120."
+    ) -> dict[str, Any]:
+        speed = {"semantic_type": "quantity", "business_name": "Speed", "description": says, "status": status}
+        return {**MEAN, "speed": speed}
+
+    keys = Keys([], {}, {})
+    for rule in (_rule("range", "speed", min=0, max=120), _sql("speed <= 120"), _sql("speed % 120 = 0")):
+        assert _no_reason(rule, mean("approved"), Said(), keys) is None
+        assert _no_reason(rule, mean("proposed"), Said(), keys)  # Gaia's own draft can repeat today's values
+    assert _no_reason(
+        _rule("range", "net", min=0, max=120), mean("approved"), Said(), keys
+    )  # another column's
+    cold = mean("published", "Between -40 and 60 degrees.")
+    assert _no_reason(_rule("range", "speed", min=-40, max=60), cold, Said(), keys) is None

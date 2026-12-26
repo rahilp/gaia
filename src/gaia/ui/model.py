@@ -4237,7 +4237,7 @@ class AppModel:
             from gaia.services.semantics.decide import name_is_free
 
             row = self.review.get("kpi", item_id)
-            name_is_free(self.g, str(row["source_asset"]), item_id, str(edits["name"] or ""))
+            name_is_free(self.g.store, str(row["source_asset"]), item_id, str(edits["name"] or ""))
         if item_type == "business_rule" and edits:
             edits = self._sql_for_the_words(item_id, edits)
         self._look_first([(item_type, item_id, edits)])

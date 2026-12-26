@@ -141,6 +141,23 @@ def taken_back(pair: Row, since: str) -> bool:
     )
 
 
+def in_the_table(g: Gaia, pairs: list[Row], written: str) -> dict[str, str]:
+    """Pair -> the answer it had when the table was written, for pairs taken back since. One that was given and taken
+    back after that was never in the table. The audit log knows: the first change since says what was there."""
+    ids = [str(r["pair_id"]) for r in pairs if taken_back(r, written)]
+    if not ids:
+        return {}
+    log = g.store.select(
+        "gaia_audit_log", {"entity_type": "match_pair", "entity_id": ids}, order_by="event_at"
+    )
+    first: dict[str, str] = {}
+    for e in log:
+        if (canonical_time(e.get("event_at")) or "") > written and str(e["action"]).startswith("match:"):
+            had = json.loads(e.get("before_json") or "{}") or {}
+            first.setdefault(str(e["entity_id"]), str(had.get("status") or ""))
+    return {k: v for k, v in first.items() if v in DECIDED}
+
+
 def may_decide(review: ReviewService, actor: Actor, assets: list[str]) -> bool:
     """Owners and engineers decide, and only for tables they have that role on."""
     return all(review.roles_for(actor, a) & {Role.ADMIN, Role.ENGINEER, Role.OWNER} for a in assets)

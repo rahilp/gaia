@@ -1661,17 +1661,20 @@ def _will_change(answers: list[dict[str, Any]]) -> str:
 
 def _goes_back(m: AppModel, sid: str, written: Any) -> str:
     """What the next update does about answers the table has and somebody took back."""
-    from gaia.services.matching.sets import taken_back
+    from gaia.services.matching.sets import in_the_table
 
     at = canonical_time(written) or ""
-    kinds = [r["kind"] for r in m.match_pairs(sid, ["open", "joined"]) if taken_back(r, at)]
+    pairs = m.match_pairs(sid, ["open", "joined"])
+    had = in_the_table(m.g, pairs, at)
+    # what an answer changes shows only where the rules alone say something else
+    kinds = [(r["kind"], had.get(str(r["pair_id"]))) for r in pairs]
     says = ""
-    if n := sum(k == "ask" for k in kinds):
+    if n := kinds.count(("ask", "same")):
         says += (
             f" {_count(n, 'answer')} you took back no longer {'counts' if n == 1 else 'count'}: two records that share an "
             "ID only because of such an answer get separate IDs again."
         )
-    if n := len(kinds) - n:
+    if n := sum(k != "ask" and was == "different" for k, was in kinds):
         says += (
             f" {_count(n, 'pair')} you had separated will share one ID again, because the rules match them."
         )

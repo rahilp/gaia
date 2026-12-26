@@ -616,6 +616,12 @@ class ReviewService:
             raise ValueError(PERSONAL_UNANSWERED)
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
+        if item_type == "kpi":  # one reopened or restored may find its name taken since
+            from gaia.services.semantics.decide import name_is_free
+
+            name_is_free(
+                self.store, str(row["source_asset"]), str(row["kpi_id"]), str(merged["name"]), official=True
+            )
         if item_type == "map_join":
             from gaia.services.mapping.joins import approval_problem
 

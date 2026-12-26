@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from gaia.domain.rule_agree import disagreement, line, opposites, unused_columns, unused_values
+from gaia.domain.rule_agree import disagreement, gap, line, only_opposite, unused_columns, unused_values
 
 COLS = {"is_paid": "Paid Flag", "due_ts": "Due Time", "paid_ts": "Payment Time", "amount": "Amount"}
 
@@ -72,6 +72,45 @@ def test_one_thing_with_two_limits() -> None:
 
 
 def test_what_is_an_opposite() -> None:
-    assert opposites("Late payment", "On-time payment") and opposites("Active member", "Inactive member")
-    assert not opposites("Large order", "Small order")  # an order can be neither
-    assert not opposites("Late payment", "Late delivery")
+    assert only_opposite("Late payment", "On-time payment")
+    assert only_opposite("Active member", "Inactive member rule")
+    assert not only_opposite("Large order", "Small order")  # an order can be neither
+    assert not only_opposite("Late payment", "Late delivery")
+    # these say more than the opposite, so something can lie in between
+    assert not only_opposite("On time payment", "Very late payment")
+    assert not only_opposite("Valid amount", "Invalid amount review")
+
+
+def test_a_gap_between_two_opposites_is_told_from_an_overlap() -> None:
+    def between(a: str, b: str) -> bool:
+        one, two = line(a, IN), line(b, IN)
+        assert one and two and gap(one, two) == gap(two, one)
+        return gap(one, two)
+
+    assert between("{p} <= {d}", "{p} > {d} + INTERVAL 3 DAYS") and between("{p} < {d}", "{p} > {d}")
+    assert not between("{p} <= {d} + INTERVAL 3 DAYS", "{p} > {d}") and not between(
+        "{p} <= {d}", "{p} >= {d}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("statement", "sql"),
+    [
+        ("Within 2 weeks of the order.", "a <= b + INTERVAL 14 DAYS"),
+        ("No order for 12 months.", "a < current_date() - INTERVAL 1 YEAR"),
+        ("Paid 2 quarters late.", "a > add_months(b, 6)"),
+        ("Within 10% of the quote.", "a BETWEEN b * 0.9 AND b * 1.1"),
+        ("Orders over $1.5 million.", "a > 1500000"),
+        ("Rows where 'Paid Flag' is 'Yes'.", "is_paid = TRUE"),
+        ("Rows where 'is_paid' is set.", "{flag}"),
+        ("Opens at 08:00.", "HOUR(a) >= 8"),
+    ],
+)
+def test_one_value_written_two_ways_is_no_doubt(statement: str, sql: str) -> None:
+    assert unused_values(statement, sql, [*COLS, *COLS.values()]) == []
+
+
+def test_another_unit_or_number_is_still_a_doubt() -> None:
+    assert unused_values("Within 2 weeks.", "a <= b + INTERVAL 7 DAYS") == ["2"]
+    assert unused_values("Within 10% of the quote.", "a <= b * 1.2") == ["10"]
+    assert unused_values("Orders over 12.", "a > 1") == ["12"]

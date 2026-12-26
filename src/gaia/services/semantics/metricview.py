@@ -426,7 +426,14 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         if not published:
             continue
         # its measure has the name of the version that was written, and the KPI may have a new one since
-        mine = live.get(measure_name(str(published[-1]["name"]))) or live.get(measure_name(str(k["name"])))
+        # (a name it had before can be another KPI's by now, and then that measure isn't its own)
+        others = {
+            measure_name(str(o["name"]))
+            for o in kpis
+            if o["kpi_id"] != k["kpi_id"] and o["status"] == Status.PUBLISHED.value
+        }
+        names = [measure_name(str(x["name"])) for x in (published[-1], k)]
+        mine = next((live[n] for n in names if n in live and n not in others), None)
         # Retired since it was last written: Gaia took it out itself, and now it is wanted again (D-261). The
         # retired version is a later one when the KPI was retired while Gaia was still writing it (D-283).
         # A reopened version has the hash of the one before it and was never written itself, so what counts is the

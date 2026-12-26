@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from gaia.adapters.base import Row
+from gaia.adapters.base import Row, StateStore
 from gaia.domain import ai_lineage
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
@@ -70,22 +70,30 @@ def kpi_id(source_asset: str, name: str) -> str:
     return f"{source_asset}:{slug(name)}"
 
 
-def name_is_free(g: Gaia, source_asset: str, kpi: str, name: str) -> None:
-    """A KPI's name is its measure's name in the metric view of its table, so two KPIs there can't have the same."""
+def name_is_free(
+    store: StateStore, source_asset: str, kpi: str, name: str, *, official: bool = False
+) -> None:
+    """A KPI's name is its measure's name in the metric view of its table, so two KPIs there can't have the same.
+    A KPI whose change waits still has its official name there. ``official``: only names in use there count."""
     from gaia.services.semantics.metricview import measure_name
 
     if not measure_name(name):
         raise ValueError("give the KPI a name")
-    for k in g.store.select("gaia_kpis", {"source_asset": source_asset, "is_current": True}):
-        over = k["status"] in (Status.REJECTED.value, Status.RETIRED.value)
-        if not over and k["kpi_id"] != kpi and measure_name(str(k["name"])) == measure_name(name):
-            raise ValueError(f"{k['name']} already exists on this table. Give this KPI another name.")
+    for k in store.select("gaia_kpis", {"source_asset": source_asset, "is_current": True}):
+        if k["kpi_id"] == kpi or k["status"] in (Status.REJECTED.value, Status.RETIRED.value):
+            continue
+        used = [k] if not official or k["status"] not in items.WAITING else []
+        if (standing := items.standing_version(store, "kpi", k)) is not None:
+            used.append(standing)
+        for u in used:
+            if measure_name(str(u["name"])) == measure_name(name):
+                raise ValueError(f"{u['name']} already exists on this table. Give this KPI another name.")
 
 
 def _new_name(g: Gaia, source_asset: str, name: str) -> None:
     """The same for a name that a KPI gets when it is made. One that was renamed keeps the ID of its first name."""
     kid = kpi_id(source_asset, name)
-    name_is_free(g, source_asset, kid, name)
+    name_is_free(g.store, source_asset, kid, name)
     had = items.get_current(g.store, "kpi", kid)
     over = had is None or had["status"] in (Status.REJECTED.value, Status.RETIRED.value)
     if had is not None and not over and slug(str(had["name"])) != slug(name):
@@ -528,7 +536,7 @@ def fix_kpi(
     asset = str(current["source_asset"])
     name = str(current["name"]) if name is None else name.strip()
     if name != current["name"]:
-        name_is_free(g, asset, kpi, name)
+        name_is_free(g.store, asset, kpi, name)
     # words and breakdowns alone don't have to wait for a table that gives nothing today
     same = same_formula(expression_sql, current["expression_sql"])
     sql = (check_measure if same else checked_formula)(g, asset, expression_sql)

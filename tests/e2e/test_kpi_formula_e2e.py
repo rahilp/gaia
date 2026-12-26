@@ -436,6 +436,34 @@ def test_a_new_name_is_saved_and_the_view_follows(fg) -> None:
     assert "tax_third_name" in measures(fg) and "tax_new_name" not in measures(fg)
 
 
+def test_a_reopened_kpi_whose_name_is_taken_needs_another_one(fg) -> None:
+    """Its measure would be the other KPI's: that one's formula was then reported as a change made outside."""
+    m = AppModel(fg, ADMIN)
+    old = str(m.define_kpi("Tax first", TXN, "SUM(TAX_AMT)", "Tax on sales.", [])["kpi_id"])
+    m.approve("kpi", old)
+    m.change_item("kpi", old, {"name": "Tax shared"}, None)
+    m.retire_item("kpi", old, "not used")
+    new = str(m.define_kpi("Tax shared", TXN, "SUM(AMT)", "Another one.", [])["kpi_id"])
+    m.approve("kpi", new)
+    m.reopen_kpi("kpi", old)
+    with pytest.raises(ValueError, match="Tax shared already exists"):
+        m.approve("kpi", old)
+    assert current(fg, old)["expression_sql"] == "SUM(TAX_AMT)" and current(fg, old)["status"] in WAITING
+    assert current(fg, new)["status"] == "published"
+    m.approve("kpi", old, edits={"name": "Tax first again"})
+    assert measures(fg)["tax_first_again"] == "SUM(TAX_AMT)" and measures(fg)["tax_shared"] == "SUM(AMT)"
+    # while a change waits, the official name is still in the view, so nobody else can take it
+    row = current(fg, old)
+    ReviewService(fg.store).propose_formula(
+        row, ADMIN, {"name": "Tax later", "expression_sql": "SUM(TAX_AMT) + 1"}
+    )
+    with pytest.raises(ValueError, match="Tax first again already exists"):
+        m.define_kpi("Tax first again", TXN, "SUM(AMT)", "Another one.", [])
+    m.reject("kpi", old, "not needed")
+    for kid in (old, new):
+        m.retire_item("kpi", kid, "test")
+
+
 def test_a_changed_formula_shows_both_numbers_and_can_be_undone(fg) -> None:
     m = AppModel(fg, ADMIN)
     kid = str(
