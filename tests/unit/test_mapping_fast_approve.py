@@ -71,6 +71,22 @@ def test_the_second_press_cuts_the_first_one_short(page: Any) -> None:
     assert page.told[0][2] == [("mapping", "a", 1), ("map_join", "j", 4)]
 
 
+def test_a_draft_that_changed_since_is_not_approved(page: Any, monkeypatch: Any) -> None:
+    """The press was for version 1, and by the time Gaia looked, version 2 with other SQL stood there."""
+    said: list[str] = []
+    monkeypatch.setattr(workbench.st, "warning", said.append)
+    m: Any = SimpleNamespace(approve=lambda t, iid: page.asked.append(iid) or True)
+    now = {"mapping_id": "a", "status": "proposed", "version": 2, "target_column": "city"}
+    _press("k", "mapping", "a", 1, "city approved.")
+    _decide_pressed(m, {"mappings": [now]}, [], "k")
+    assert page.asked == [] and page.state["k_pressed"] == [] and page.told == []
+    assert said and said[0].startswith("city changed while you were looking")
+    _press("k", "mapping", "a", 2, "city approved.")
+    with pytest.raises(Again):
+        _decide_pressed(m, {"mappings": [now]}, [], "k")
+    assert page.asked == ["a"]
+
+
 def test_one_that_cant_be_approved_stays_and_isnt_tried_forever(page: Any) -> None:
     m: Any = SimpleNamespace(approve=lambda *_: None)
     _press("k", "mapping", "a", 1, "city approved.")

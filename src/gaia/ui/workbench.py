@@ -882,6 +882,13 @@ def _decide_pressed(m: AppModel, w: dict[str, Any], joins: list[dict[str, Any]],
                 done.append((t, iid, version, said))
             line.pop(0)
             continue
+        if row.get("version") not in (None, version):  # another draft was written in the meantime
+            line.pop(0)
+            what = row.get("target_column") or "This join"
+            st.warning(
+                f"{what} changed while you were looking, so it isn't approved yet. Here is the new draft."
+            )
+            continue
         ok = ui._guard(m.approve, t, iid)
         line.pop(0)
         if ok is None:  # it says why, or shows the rows to look at first
