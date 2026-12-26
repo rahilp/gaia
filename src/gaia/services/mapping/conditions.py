@@ -39,10 +39,61 @@ PLAIN = {"leave", "leaves", "leaving", "exclude", "excluded", "excluding", "with
          "want", "please", "should", "each", "every", "them", "they", "which", "used"}  # fmt: skip
 
 
+YEAR = r"\b(?:19|20)\d\d\b"
+SETS_DATES = re.compile(
+    rf"\b(?:since|after|before|until|from|between|in|during)\b[^,;.]*{YEAR}|"
+    r"\b(?:last|past|previous)\s+(?:\d+|\w+)\s+(?:days?|weeks?|months?|quarters?|years?)\b",
+    re.I,
+)
+TAKES_OUT = re.compile(
+    r"\b(?:leav(?:e|es|ing) out|exclud\w+|without|except|ignor\w+|skip\w*|omit\w*|never|not|don't|doesn't|no)\b",
+    re.I,
+)
+
+
 def clauses(text: str) -> list[str]:
     """The parts of a purpose that say which rows count, as far as their words show it."""
-    parts = re.split(r"(?<=[.;!?])\s+|\n+", text or "")
-    return [p.strip(" .;") for p in parts if SETS_ROWS.search(p) and not NOT_ROWS.search(p)]
+    return [
+        x
+        for p in re.split(r"(?<=[.;!?])\s+|\n+", text or "")
+        for x in split(p)
+        if (SETS_ROWS.search(x) or SETS_DATES.search(x)) and not NOT_ROWS.search(x)
+    ]
+
+
+def split(text: str) -> list[str]:
+    """One sentence as the conditions in it: "Active members only, with their sales since 2025" is two, and one filter
+    answers only one of them. "Only EUR and USD" is one. So is "leave out returns and orders before 2024", where the
+    second half on its own would say the opposite."""
+    parts: list[str] = []
+    sep = ""
+    for i, x in enumerate(re.split(r"(\s*[,;]\s*(?:(?:and|but)\s+)?|\s+(?:and|but)\s+)", text.strip(" .;"))):
+        if i % 2:
+            sep = x
+            continue
+        if not x:
+            continue
+        own = SETS_ROWS.search(x) or SETS_DATES.search(x) or NOT_ROWS.search(x)
+        if not parts:
+            parts.append(x)
+            continue
+        last = parts[-1]
+        said = SETS_ROWS.search(last) or SETS_DATES.search(last) or NOT_ROWS.search(last)
+        if own and said and (SETS_ROWS.search(x) or NOT_ROWS.search(x) or not TAKES_OUT.search(last)):
+            parts.append(x)
+        else:
+            parts[-1] = last + sep + x
+    return parts or [text]
+
+
+def _answers(part: str, sql: str) -> bool:
+    """Whether a condition does this part of a sentence that sets several: a date needs its year in it, and anything
+    else needs a comparison besides the one on the date."""
+    dated = re.compile(rf"{YEAR}|current_date|interval|add_months|date_sub|months_between", re.I)
+    if SETS_DATES.search(part) and not SETS_ROWS.search(part):
+        years = re.findall(YEAR, part)
+        return all(y in sql for y in years) if years else bool(dated.search(sql))
+    return any(not dated.search(x) for x in re.split(r"\bAND\b", sql, flags=re.I))
 
 
 def _words(text: str) -> set[str]:
@@ -51,6 +102,8 @@ def _words(text: str) -> set[str]:
 
 def _spoken_for(clause: str, said: list[str]) -> bool:
     mine = _words(clause)
+    if any(not any(y in s for s in said) for y in re.findall(YEAR, clause)):
+        return False
     return any(_words(s) & mine or s.lower() in clause.lower() for s in said if s.strip()) or not mine
 
 
@@ -73,7 +126,12 @@ def _have(g: Gaia, project: Project) -> list[dict[str, str]]:
         if r["status"] != Status.SUPERSEDED.value and not copies.is_copies(r)
     ]
     return out + [
-        {"id": str(j["join_id"]), "keeps": str(j["join_filter_sql"]), "says": "rows used by a join"}
+        {
+            "id": str(j["join_id"]),
+            "keeps": str(j["join_filter_sql"]),
+            "says": "rows used by a join"
+            + ("" if j["join_type"] == "inner" else "; it leaves no row of the main table out"),
+        }
         for j in current_joins(g, project)
         if j.get("join_filter_sql")
     ]
@@ -107,14 +165,19 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
         resp = gateway.complete_json(PROMPT, render(PROMPT, ctx), PurposeConditionsResponse)
         stats.llm_calls += 1
         ai_lineage.adopt(getattr(gateway, "last_call", None))
-        ids = {h["id"] for h in have}
+        by_id = {h["id"]: h for h in have}
         for c in resp.conditions:
-            said.append(c.words)
-            if c.covered_by in ids:
-                continue
-            why = _draft(g, project, c, stats)
+            there = by_id.get(c.covered_by or "")
+            sql, parts = there["keeps"] if there else c.filter_sql or "", split(c.words)
+            said += parts
+            why = "" if there else _draft(g, project, c, stats)
+            if there:
+                _leaves_them_out(g, project, there["id"], stats)
             if why:
-                left.append({"words": c.words.strip(" ."), "why": why})
+                left += [{"words": x, "why": why} for x in parts]
+            elif len(parts) > 1:
+                other = "The filter for this sentence does only the other part of it."
+                left += [{"words": x, "why": other} for x in parts if not _answers(x, sql)]
     except (AIFailed, BudgetExceeded) as e:
         stats.errors.append(f"{project.name}: the conditions in the purpose were not checked: {e}")
         said = [f"{h['says']} {h['keeps']}" for h in have]
@@ -139,6 +202,13 @@ def follow_up(g: Gaia, gateway: Gateway, project: Project, stats: Any) -> list[d
     return left
 
 
+def _leaves_them_out(g: Gaia, project: Project, filter_id: str, stats: Any) -> None:
+    """The filter that answers a condition has to leave the rows out, and not only blank what is joined to them."""
+    row = items.get_current(g.store, "map_filter", filter_id)
+    if row is not None and filters.take_rows(g, project, row):
+        stats.filters_proposed += 1
+
+
 def _draft(g: Gaia, project: Project, c: PurposeCondition, stats: Any) -> str:
     """Propose the condition as a filter. Returns why it can't be one, or ""."""
     none = "Gaia found no column that marks these rows."
@@ -154,21 +224,29 @@ def _draft(g: Gaia, project: Project, c: PurposeCondition, stats: Any) -> str:
     if total and removed == total:
         return "Gaia's filter for it would leave out every row."
     prior = g.store.select("gaia_map_filters", {"project_id": project.project_id, "is_current": True})
-    if any(
-        str(r["filter_sql"]).lower() == q.lower() and r["status"] != Status.SUPERSEDED.value for r in prior
-    ):
+    twins = [
+        r
+        for r in prior
+        if str(r["filter_sql"]).lower() == q.lower() and r["status"] != Status.SUPERSEDED.value
+    ]
+    if twins:
+        if all(filters.only_blanks(g, project, r) for r in twins):
+            _leaves_them_out(g, project, str(twins[0]["filter_id"]), stats)
         return ""
     stands = [
         str(r["filter_sql"])
         for r in prior
-        if r["asset_id"] == aid and r["status"] in (*items.WAITING, *filters.APPROVED)
+        if r["asset_id"] == aid
+        and r["status"] in (*items.WAITING, *filters.APPROVED)
+        and not filters.only_blanks(g, project, r)
     ]
     if removed and stands and filters.beyond(g, project, aid, q, stands) == 0:
         return ""  # other filters leave these rows out already
     by = f"ai:{g.llm_backend.name}:{versioned(PROMPT)}"
     why = f"The purpose says: {c.words.strip(' .')}. {c.reason}".strip()
     conf = min(c.confidence, filters.MAX_CONFIDENCE)
-    filters.add_filter(g, project, aid, c.filter_sql, c.description or c.words, by, ai=(by, why, conf))
+    said = c.description or c.words
+    filters.add_filter(g, project, aid, c.filter_sql, said, by, ai=(by, why, conf), rows=True)
     stats.filters_proposed += 1
     return ""
 
@@ -185,7 +263,8 @@ def read(g: Gaia, project_id: str, purpose: str, *, settled: bool = False) -> li
     for r in rows:
         after = items.loads(r.get("after_json"), {}) or {}
         if r["action"] == FOUND:
-            left = list(after.get("open") or []) if after.get("purpose") == purpose.strip() else []
+            open_ = list(after.get("open") or []) if after.get("purpose") == purpose.strip() else []
+            left = [{**x, "words": w} for x in open_ for w in split(str(x["words"]))]
         else:
             done.append(str(after.get("words") or ""))
     return left if settled else [x for x in left if not any(same(str(x["words"]), w) for w in done)]

@@ -19,18 +19,37 @@ from gaia.services.mapping.regroup import NotGrouped, Regroup
 e = html.escape
 
 
+OUT_WORDS = (
+    "If you approve, these rows won't be in the result. They stay in the table they come from. "
+    "If one of them should count, close this and change it first."
+)
+
+
+def blank_words(main: str) -> str:
+    """For a filter on a joined table that keeps every main row."""
+    return (
+        f"If you approve, every row of {e(main)} stays in the new table. What comes from the rows below is left blank. "
+        "To leave the rows out of the new table too, close this and add a filter for that."
+    )
+
+
 def look(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     (_deleted if x.deletes else _left_out)(x, fn, args, kwargs)
 
 
 @st.dialog("Look at these rows first", width="large")
 def _left_out(x: LookFirst, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-    st.markdown(
-        "If you approve, these rows won't be in the result. They stay in the table they come from. "
-        "If one of them should count, close this and change it first."
-    )
+    blanks = bool(x.parts) and all(p.blanks for p in x.parts)
+    st.markdown(blank_words(x.parts[0].blanks) if blanks else OUT_WORDS)
     rows_of(x.parts)
-    _go(x, "Leave these rows out and approve", "Approved.", fn, args, kwargs)
+    _go(
+        x,
+        "Leave these values blank and approve" if blanks else "Leave these rows out and approve",
+        "Approved.",
+        fn,
+        args,
+        kwargs,
+    )
 
 
 @st.dialog("Rows that will be deleted", width="large")

@@ -41,7 +41,8 @@ class Plan:
     driving: str
     joins: list[dict[str, Any]]
     keys: list[str]
-    filters: list[tuple[str, str]] = field(default_factory=list)
+    # (table, condition, whether it leaves the rows out also when that table is a joined one)
+    filters: list[tuple[str, str, bool]] = field(default_factory=list)
 
     def same_rows(self, other: Plan) -> bool:
         def sig(p: Plan) -> Any:
@@ -69,11 +70,12 @@ class Changed:
         )
 
 
-def _filters(g: Gaia, project: Project) -> list[tuple[str, str]]:
-    from gaia.services.mapping.filters import current
+def _filters(g: Gaia, project: Project) -> list[tuple[str, str, bool]]:
+    from gaia.services.mapping.filters import current, leaves_rows
 
     return [
-        (str(f["asset_id"]).lower(), str(f["filter_sql"])) for f in current(g, project, approved_only=True)
+        (str(f["asset_id"]).lower(), str(f["filter_sql"]), leaves_rows(f))
+        for f in current(g, project, approved_only=True)
     ]
 
 
@@ -121,11 +123,12 @@ def _values(g: Gaia, project: Project, plan: Plan, sql: str) -> str:
         used |= more
     where: list[str] = []
     narrowed: dict[str, list[str]] = {}
-    for asset, cond in plan.filters:
+    for asset, cond, takes_rows in plan.filters:
         q, more = qualify_expr(
             business_rules.expand_refs(g.store, cond, lambda r: written(tuple(parts_of(r)[3:])), {}), cols
         )
-        if asset != plan.driving.lower() and {assets[a].lower() for a in more} <= {asset}:
+        own = {assets[a].lower() for a in more} <= {asset}
+        if asset != plan.driving.lower() and own and not takes_rows:
             narrowed.setdefault(asset, []).append(f"({q})")
         else:
             where.append(f"({q})")
@@ -222,14 +225,14 @@ def put_on_join(
     items.set_fields(g.store, "map_join", row, fields, actor="rule:join-plan", action="recount")
 
 
-def by_filter(g: Gaia, project: Project, asset_id: str, filter_sql: str) -> str:
+def by_filter(g: Gaia, project: Project, asset_id: str, filter_sql: str, *, rows: bool = False) -> str:
     """What a new filter changes of the approved columns, in words, or ""."""
     if not approved_over_rows(g, project):
         return ""
     before = plan_now(g, project)
     if before is None:
         return ""
-    after = replace(before, filters=[*before.filters, (asset_id.lower(), filter_sql)])
+    after = replace(before, filters=[*before.filters, (asset_id.lower(), filter_sql, rows)])
     found = [c for c, _, _ in changed(g, project, before, after).values()]
     return say(project.entity, found) if found else ""
 

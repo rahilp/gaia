@@ -293,3 +293,177 @@ def test_tables_gaia_built_are_marked_and_come_last(pk, monkeypatch):
     monkeypatch.setattr(AppModel, "built_by_gaia", lambda _s: {ADDR.lower()})
     got = AppModel(pk, ADMIN).mapping_source_options()
     assert got[-1]["asset_id"] == ADDR and [o["asset_id"] for o in got if o["built_by_gaia"]] == [ADDR]
+
+
+TXN, LINES, LOC = "gaia_demo.pos.txn_hdr", "gaia_demo.pos.txn_dtl", "gaia_demo.erp.loc"
+
+
+def _from(pk, monkeypatch, main: str, columns: dict[str, tuple[str, str]]):
+    """Gaia with a plan that starts from ``main`` and a model that copies each column from the place given."""
+
+    def answer(ctx):
+        short = {s["asset"]: s["alias"] for s in ctx["sources"]}
+        return {
+            "target_entity": ctx["target_entity"],
+            "mappings": [
+                {
+                    "target_column": c["name"],
+                    "source_refs": [".".join(columns[c["name"]])],
+                    "transform_type": "direct",
+                    "transform_expr": f"{short[columns[c['name']][0]]}.{columns[c['name']][1]}",
+                    "rationale": "It holds it.",
+                    "confidence": 0.94,
+                    "question_for_owner": None,
+                }
+                for c in ctx["columns"]
+            ],
+        }
+
+    monkeypatch.setattr(proposing, "driving_source", lambda *_a, **_k: main)
+    said = {**DEFAULT_RESPONDERS, **pk.llm_backend.responders, "mappings": answer}
+    return dataclasses.replace(pk, llm_backend=FakeBackend(responders=said))
+
+
+def test_a_looked_up_value_goes_by_the_same_order_as_the_other_columns(pk, monkeypatch):
+    """The home region went by the store that opened last, and the payment type by the member's newest order."""
+    text = """target: member_latest
+description: One row for each member.
+columns:
+  - {name: member_id, type: string, required: true, business_key: true}
+  - {name: payment_type, type: string}
+  - {name: home_region, type: string}
+  - {name: location_name, type: string}
+"""
+    places = {
+        "member_id": (TXN, "MBR_ID"),
+        "payment_type": (TXN, "PMT_TYP"),
+        "home_region": (LOC, "REGION"),
+        "location_name": (LOC, "LOC_NM"),
+    }
+    g = _from(pk, monkeypatch, TXN, places)
+    p = create_project(g, "latest", text, [TXN, LOC], "eng")
+    assert not propose(g, ["latest"]).errors
+    maps = _maps(g, p.project_id)
+    order = {n: maps[n]["transform_expr"].split(", STRUCT", 1)[1] for n in places if n != "member_id"}
+    assert len(set(order.values())) == 1 and "txn_hdr." in order["home_region"], order
+    assert "loc." not in order["home_region"]
+    asked = maps["home_region"]["question_for_owner"]
+    assert "the one of the txn_hdr row with the newest" in asked
+
+
+def test_a_quantity_behind_a_one_row_join_says_what_it_leaves_uncounted(pk, monkeypatch):
+    text = """target: order_facts
+description: One row for each order.
+columns:
+  - {name: order_id, type: string, required: true, business_key: true}
+  - {name: qty, type: bigint, description: Quantity sold}
+"""
+    g = _from(pk, monkeypatch, TXN, {"order_id": (TXN, "TXN_ID"), "qty": (LINES, "QTY")})
+    p = create_project(g, "order facts", text, [TXN, LINES], "eng")
+    assert not propose(g, ["order facts"]).errors
+    join = g.store.select("gaia_map_joins", {"project_id": p.project_id, "is_current": True})[0]
+    assert not join["fan_out"] and json.loads(join["fix_json"])["applied"]
+    r = _maps(g, p.project_id)["qty"]
+    n = g.engine.sql("SELECT COUNT(*) AS n, COUNT(DISTINCT TXN_ID) AS d FROM `pos`.`txn_dtl`")[0]
+    assert f"{int(n['n']) - int(n['d']):,} of {int(n['n']):,} txn_dtl rows aren't counted in qty" in str(
+        r["question_for_owner"]
+    )
+    assert not approvable_together("mapping", r, 0.9) and r["status"] in items.WAITING
+
+
+def _built(pk, name: str) -> int:
+    plan = build_plan(pk, load_project(pk, name))
+    assert not isinstance(plan, list), plan
+    return int(pk.engine.sql(f"SELECT COUNT(*) AS n FROM ({plan.select_sql}) t")[0]["n"])
+
+
+def _two_tables(pk, monkeypatch, name: str, purpose: str = ""):
+    monkeypatch.setattr(proposing, "driving_source", lambda *_a, **_k: HDR)
+    # without the count of a customer's addresses: a filter on those would say which ones count
+    text = "".join(x for x in TARGET.splitlines(True) if "address_count" not in x)
+    p = create_project(pk, name, text + MORE + purpose, [HDR, ADDR], "eng")
+    stats = propose(pk, [name])
+    assert not stats.errors, stats.errors
+    return p
+
+
+def test_a_condition_of_the_purpose_leaves_rows_out_through_a_join_too(pk, monkeypatch):
+    """ "Active members only" was approved, and every order stayed with blanks."""
+    from gaia.services import leftout
+    from gaia.services.mapping import filters
+
+    c = {"words": "Use only NY customers", "confidence": 0.8, "reason": "STATE says it.", "asset_id": ADDR}
+    g = _with(pk, lambda _c: {"conditions": [{**c, "filter_sql": "STATE = 'NY'", "description": "only NY"}]})
+    p = _two_tables(g, monkeypatch, "through", "purpose: Use only NY customers.\n")
+    row = next(
+        r
+        for r in g.store.select("gaia_map_filters", {"project_id": p.project_id, "is_current": True})
+        if "NY" in r["filter_sql"]
+    )
+    assert filters.leaves_rows(row) and int(row["rows_total"]) == 800, row["evidence_json"]
+    m = AppModel(g, ADMIN)
+    assert (
+        m.waiting(["map_filter"])
+        and next(r for r in m.waiting(["map_filter"]) if r["item_id"] == row["filter_id"])["only_blanks"]
+        is None
+    )
+    _approve_all(g, p.project_id)
+    before = _built(g, "through")
+    with pytest.raises(leftout.LookFirst) as said:
+        m.approve("map_filter", row["filter_id"])
+    out = int(row["rows_removed"])
+    assert 0 < out < 800 and [x.total for x in said.value.parts] == [out]
+    assert "Rows of cust_hdr" in said.value.parts[0].why and not said.value.parts[0].blanks
+    with said.value.agreed():
+        m.approve("map_filter", row["filter_id"])
+    assert _built(g, "through") == before - out
+
+
+def test_a_filter_that_only_blanks_joined_values_says_so_and_never_changes_by_itself(pk, monkeypatch):
+    from gaia.services import leftout
+    from gaia.services.mapping import filters
+    from gaia.ui import asks, leaving, screens
+
+    p = _two_tables(pk, monkeypatch, "blanks")
+    old = filters.add_filter(pk, load_project(pk, "blanks"), ADDR, "STATE = 'NY'", "Only NY", "eng")
+    _approve_all(pk, p.project_id)
+    m = AppModel(pk, ADMIN)
+    shown = next(r for r in m.waiting(["map_filter"]) if r["item_id"] == old["filter_id"])
+    assert shown["only_blanks"] == "cust_hdr"
+    assert "It leaves no row of cust_hdr out" in str(asks.ask_for("map_filter", shown))
+    card = str(screens._card_parts(shown))
+    assert "Every row of cust_hdr stays" in card and "Leaves out" not in card
+    before = _built(pk, "blanks")
+    with pytest.raises(leftout.LookFirst) as said:
+        m.approve("map_filter", old["filter_id"])
+    assert said.value.parts[0].blanks == "cust_hdr"
+    assert "stays in the new table" in leaving.blank_words("cust_hdr")
+    with said.value.agreed():
+        m.approve("map_filter", old["filter_id"])
+    assert _built(pk, "blanks") == before
+    row = items.get_current(pk.store, "map_filter", old["filter_id"])
+    assert filters.take_rows(
+        pk, load_project(pk, "blanks"), row
+    )  # the purpose asks for it: a new one, to approve
+    assert not filters.take_rows(pk, load_project(pk, "blanks"), row)  # once
+    assert _built(pk, "blanks") == before
+    new = [
+        r
+        for r in pk.store.select("gaia_map_filters", {"project_id": p.project_id, "is_current": True})
+        if r["filter_id"] != old["filter_id"] and "NY" in r["filter_sql"]
+    ]
+    assert len(new) == 1 and new[0]["status"] in items.WAITING and filters.leaves_rows(new[0])
+    assert leftout.signature("map_filter", "x", new[0]) != leftout.signature("map_filter", "x", row)
+
+
+def test_a_filter_for_half_a_sentence_leaves_the_other_half_open(pk):
+    c = {"words": "Use only BIL addresses, with their sales since 2025", "confidence": 0.8, "reason": "x"}
+    c |= {"asset_id": ADDR, "filter_sql": "ADDR_TYPE = 'BIL'", "description": "only BIL"}
+    g = _with(pk, lambda _c: {"conditions": [c]})
+    say = "purpose: Use only BIL addresses, with their sales since 2025.\n"
+    p = create_project(g, "halves", TARGET + say, [ADDR], "eng")
+    propose(g, ["halves"])
+    m = AppModel(g, ADMIN)
+    assert [x["words"] for x in m.open_conditions(p.project_id)] == ["with their sales since 2025"]
+    m.settle_condition(p.project_id, "Use only BIL addresses", "filter")
+    assert [x["words"] for x in m.open_conditions(p.project_id)] == ["with their sales since 2025"]

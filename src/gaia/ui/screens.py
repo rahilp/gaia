@@ -38,6 +38,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.mapping.affected import CHANGES
 from gaia.services.mapping.copies import is_copies
+from gaia.services.mapping.filters import leaves_rows
 from gaia.services.mapping.regroup import NotGrouped
 from gaia.services.review import (
     PermissionDenied,
@@ -4696,8 +4697,17 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         sub = [e(_short(r.get("asset_id")))]
         if r.get("target_entity"):  # two new tables can leave out the same rows of one source
             sub.append(f"for {e(str(r['target_entity']))}")
-        if r.get("rows_total"):
-            meta.append(f"Leaves out {int(r.get('rows_removed') or 0):,} of {int(r['rows_total']):,} rows")
+        counted = f"{int(r.get('rows_removed') or 0):,} of {int(r.get('rows_total') or 0):,}"
+        said = json.loads(r.get("evidence_json") or "[]")
+        if main := r.get("only_blanks"):
+            meta.append(
+                f"Doesn't use {counted} rows of {e(_short(r.get('asset_id')))}. Every row of {e(str(main))} stays, "
+                "and what comes from the rows not used is left blank"
+            )
+        elif said and leaves_rows(r):  # it names the table whose rows it counted
+            meta.append(e(str(said[0])[:1].upper() + str(said[0])[1:]))
+        elif r.get("rows_total"):
+            meta.append(f"Leaves out {counted} rows")
         meta += [e(x) for x in json.loads(r.get("evidence_json") or "[]") if str(x).startswith(CHANGES)]
     elif t == "map_aggregation":
         title = f"Aggregate into {e(str(r.get('target_grain') or r.get('target_entity') or ''))}"
@@ -5977,9 +5987,17 @@ def _row_filter_form(m: AppModel, pid: str, key: str = "rf", said: str = "") -> 
 
     srcs = json.loads(m.project(pid).get("sources_json") or "[]")
     a = st.selectbox("Source table", srcs, format_func=_short, key=f"{key}_asset")
-    dsc = st.text_input(
-        "Which rows should be left out?", said, placeholder="Leave out test customers", key=f"{key}_desc"
+    dsc = st.text_input(  # the purpose can say which rows to keep, so the question fits both
+        "What should this filter do?" if said else "Which rows should be left out?",
+        said,
+        placeholder="Leave out test customers",
+        key=f"{key}_desc",
     )
+    if len(srcs) > 1:
+        st.caption(
+            "The filter leaves rows out of the new table. To keep them and only leave blank what comes from a joined "
+            "table, use Change the join."
+        )
     if not st.toggle("Write the SQL myself", key=f"{key}_own"):
         st.caption("Gaia writes the condition, measures it, and adds it here to approve.")
         work = f"row_filter_{pid}" + (f"_{key}" if said else "")

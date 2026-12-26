@@ -3,14 +3,15 @@
 "billing city" was filled with MAX(CITY) over every address of a customer, and Gaia called it sure. The data says
 when there is something to pick (how many keys have more than one different value). Then the pick follows the column's
 meaning: the rows a small code column marks as billing. Without such a column it is the newest row. All columns taken
-from one table come from the same row, and it is always a question with a recommendation, never a sure draft."""
+from one table come from the same row, and what is looked up in another table goes by that row too: the order that gives
+the payment type also gives the store. It is always a question with a recommendation, never a sure draft."""
 
 from __future__ import annotations
 
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlglot import exp
@@ -30,6 +31,7 @@ from gaia.services.mapping.project import Project, source_meanings
 from gaia.services.mapping.sqlbuild import (
     ExprError,
     asset_by_alias,
+    checked,
     from_clause,
     join_path,
     qualify_expr,
@@ -243,11 +245,12 @@ def settle(
     by_alias: dict[str, set[str]],
 ) -> int:
     """Change the open drafts that would take one of several values. Returns how many."""
+    n = 0
     try:
-        return _settle(g, project, driving, joins, attempts, decided, by_alias)
+        n = _settle(g, project, driving, joins, attempts, decided, by_alias)
     except ExprError as e:
         log.info("no look at repeated values for %s: %s", project.name, scrub_error(e, 200))
-        return 0
+    return n + _not_added_up(g, project, joins, attempts, decided)
 
 
 def key_of(
@@ -307,11 +310,28 @@ def _settle(
     if not found or keygap.find(g, driving, on):  # rows of different things: the key is the question
         return _other_kind(g, project, joins, attempts, decided)
     n = 0
-    for asset, picks in found.items():
+    # without a key of the main table, rows that tie on all of these give the same values in every column
+    reads = {
+        colref(project.aliases()[driving], str(k[0]))
+        for asset in found
+        if asset.lower() != driving.lower()
+        for j in join_path(joins, driving, {asset})
+        if str(j["left_asset"]).lower() == driving.lower()
+        for k in items.loads(j.get("keys_json"), []) or []
+    }
+    every = [
+        *sorted(reads),
+        *(p.sql for a, picks in found.items() if a.lower() == driving.lower() for p in picks),
+    ]
+    lead: Way | None = None  # how the row of the main table is chosen, which joined values follow
+    for asset, picks in sorted(found.items(), key=lambda x: x[0].lower() != driving.lower()):
         path = join_path(joins, driving, {asset} - {driving})
         if any(j.get("fan_out") for j in path):
             continue  # that join is stopped already, and its fix decides this
-        n += _of_table(g, project, driving, path, asset, picks, attempts, keys)
+        some, way = _of_table(g, project, driving, path, asset, picks, attempts, keys, every, lead)
+        n += some
+        if asset.lower() == driving.lower():
+            lead = way
     return n + _other_kind(g, project, joins, attempts, decided)
 
 
@@ -324,7 +344,11 @@ def _of_table(
     picks: list[Pick],
     attempts: dict[str, Attempt],
     keys: list[str],
-) -> int:
+    every: list[str],
+    lead: Way | None,
+) -> tuple[int, Way | None]:
+    """(how many drafts changed, how the row was chosen for the columns whose own words don't say). A joined table has
+    one row for each row of the main table, so which of its rows is used follows from the main table's row (``lead``)."""
     alias, table = project.aliases()[asset], AssetRef.parse(asset).table
     frm = from_clause(g, project, driving, path)
     where = " WHERE " + " AND ".join(f"({k}) IS NOT NULL" for k in keys)
@@ -339,22 +363,35 @@ def _of_table(
     total = int(got["n"] or 0)
     many = {p.name: int(got[f"d{i}"] or 0) for i, p in enumerate(picks)}
     if not any(many.values()):
-        return 0
+        return 0, None
     values = [p.sql for p in picks]
     skip = {table_and_column(r)[1].lower() for p in picks for r in p.refs}
     codes = _codes(g, asset, alias, keys, frm + where, values, skip)
-    order, date = _newest(g, asset, alias, values)
+    order, date = _newest(g, driving, project.aliases()[driving], every)
+    joined, main = asset.lower() != driving.lower(), AssetRef.parse(driving).table
     ways = {p.name: _choose(codes, p, order) for p in picks}
     # "postal_code" beside "billing_city": the same row, so the same address
     agreed = {w.when: w for w in ways.values() if w}
-    other = _main_row(codes, order)
+    if lead and joined:
+        said = lead.said.replace("the row", f"the one of the {main} row", 1)
+        other: Way | None = replace(lead, said=said, single=False, kinds="")
+    else:
+        other = None if joined else _main_row(codes, order)
     if other is None:
         kinds = [f"{c['column']} ({', '.join(v for v, _, _ in c['values'][:4])})" for c in codes[:2]]
         other = Way(
-            f"the row with the newest {date}" if date else "the last row by its key",
+            (f"the row with the newest {date}" if date else "the last row by its key")
+            if not joined
+            else f"the one of the {main} row with the newest {date}"
+            if date
+            else f"the one of the last {main} row by its key",
             order=order,
             confidence=NEWEST_CONFIDENCE,
-            kinds=f" {table} also has {' and '.join(kinds)}, which can tell the rows apart." if kinds else "",
+            kinds=""
+            if joined
+            else f" {table} also has {' and '.join(kinds)}, which can tell the rows apart."
+            if kinds
+            else "",
         )
     rest = next(iter(agreed.values())) if len(agreed) == 1 else other
     # the same column again under another name ("shipping_city" beside "billing_city") is another row's value
@@ -377,8 +414,85 @@ def _of_table(
             log.info("pick for %s: %s", p.name, scrub_error(str(e).splitlines()[0], 200))
             sql, blank = "", 0
         _put(attempts[p.name], p, way, sql, many[p.name], total, blank, table, project.entity)
+        if joined and sql:
+            a = attempts[p.name]
+            why = (
+                f"{main} has several rows for one row of {project.entity}, and each finds its own row of {table}. This "
+                f"takes {way.said}, so it fits the other columns that Gaia takes from that {main} row."
+            )
+            a.decision = a.decision.model_copy(update={"rationale": why})
         n += 1
+    return n, rest
+
+
+def _not_added_up(
+    g: Gaia,
+    project: Project,
+    joins: list[dict[str, Any]],
+    attempts: dict[str, Attempt],
+    decided: set[str],
+) -> int:
+    """A quantity read through a join that uses one row for each key: the other order lines are in no total. The join's
+    card asks which row to use, and the column's own card has to say what that costs."""
+    from gaia.services.mapping.joinfix import identical_repeats
+    from gaia.services.mapping.joins import _edge_from_row
+
+    n = 0
+    for j in joins:
+        if (items.loads(j.get("fix_json"), {}) or {}).get("applied") not in ("dedupe", "filter"):
+            continue
+        asset, alias = str(j["right_asset"]), project.aliases().get(str(j["right_asset"]))
+        found = []
+        for t in project.model.columns:
+            a = attempts.get(t.name.lower())
+            if a is None or t.name.lower() in decided or t.business_key or not a.val.get("compiled"):
+                continue
+            refs, expr = [table_and_column(r) for r in a.decision.source_refs], str(a.val.get("expr") or "")
+            if not refs or any(x.lower() != asset.lower() for x, _ in refs) or refdata.refs(expr):
+                continue
+            value = _one_value(expr, t.name, t.type)
+            adds = "SUM(" in expr.upper() if value is None else True
+            total = _over_rows(t.name, refs[0][1], True, value or expr)[0].startswith("SUM(")
+            if adds and total and t.type.lower().startswith(NUMERIC):
+                found.append((t, a, refs[0][1]))
+        if not found or alias is None:
+            continue
+        edge = _edge_from_row(j)
+        try:
+            if identical_repeats(g, edge, project.aliases()):
+                continue  # the rows not used are copies
+            every, used = _rows_used(g, j, alias)
+        except Exception as e:
+            log.info("rows of %s a join doesn't use: %s", asset, scrub_error(str(e).splitlines()[0], 200))
+            continue
+        if every <= used:
+            continue
+        table = AssetRef.parse(asset).table
+        for t, a, col in found:
+            a.val["one_of_many"] = (
+                f"The join uses one {table} row for each {AssetRef.parse(str(j['left_asset'])).table} row, so "
+                f"{every - used:,} of {every:,} {table} rows aren't counted in {t.name}. Gaia recommends adding {col} up "
+                f"in a table made from {table} first, and using that table here. Or is the value of one row right for "
+                f"{t.name}?"
+            )
+            a.decision = a.decision.model_copy(update={"confidence": min(a.decision.confidence, 0.4)})
+            n += 1
     return n
+
+
+def _rows_used(g: Gaia, j: dict[str, Any], alias: str) -> tuple[int, int]:
+    """(rows of the joined table with a key, those of them the join can use)."""
+    fix = items.loads(j.get("fix_json"), {}) or {}
+    keys = [colref(alias, str(rc)) for _, rc in items.loads(j.get("keys_json"), []) or []]
+    there = " AND ".join(f"{k} IS NOT NULL" for k in keys)
+    own = str(fix.get("own_filter") or "")  # the rows a person left out on purpose aren't missing
+    if own:
+        there += f" AND ({checked(own, 'join filter')})"
+    kept = f"({checked(str(j['join_filter_sql']), 'join filter')})" if j.get("join_filter_sql") else "TRUE"
+    one = f"COUNT(DISTINCT CASE WHEN {kept} THEN STRUCT({', '.join(keys)}) END)"
+    table = g.engine.table_name(AssetRef.parse(str(j["right_asset"])))
+    r = g.engine.sql(f"SELECT COUNT(*) AS n, {one} AS used FROM {table} AS {alias} WHERE {there}")[0]
+    return int(r["n"] or 0), int(r["used"] or 0)
 
 
 def _put(

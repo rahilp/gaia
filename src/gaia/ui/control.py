@@ -1692,6 +1692,8 @@ def _mapping_leaves_out(m: AppModel, pid: str) -> list[tuple[str, list[Any]]]:
             what = f"{mono(ui._short(r['asset_id']))}: extra copies of the same row are left out, so each row counts once"
         elif r["item_type"] == "map_filter":
             what = f"{mono(ui._short(r['asset_id']))} keeps only rows where {mono(r['filter_sql'])}"
+            if r.get("only_blanks"):
+                what = f"from the joined {mono(ui._short(r['asset_id']))}, only rows where {mono(r['filter_sql'])} are used"
         else:
             what = f"{mono(ui._short(r['left_asset']))} joined to {mono(ui._short(r['right_asset']))}"
             if r.get("join_filter_sql"):
@@ -1768,6 +1770,11 @@ def _out_words(seen: list[Any]) -> str:
     if any(x.rows is None for x in seen):
         return "Gaia can't say how many rows this leaves out today."
     n = sum(x.total for x in seen)
+    if seen and seen[0].blanks:
+        return (
+            f"It doesn't use {n:,} row{'' if n == 1 else 's'} today. Every row of {e(seen[0].blanks)} stays, and what "
+            "comes from the rows not used is left blank."
+        )
     return f"It leaves out {n:,} row{'' if n == 1 else 's'} today." if n else "It leaves out no row today."
 
 

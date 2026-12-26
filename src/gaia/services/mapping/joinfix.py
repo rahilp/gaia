@@ -22,14 +22,16 @@ from gaia.services.mapping.joins import (
     AppliedFix,
     JoinEdge,
     _edge_from_row,
+    _over_r,
     _side_unique,
     _tables,
+    both,
     join_id,
     measure_edge,
     write_joins,
 )
 from gaia.services.mapping.project import Project, source_meanings
-from gaia.services.mapping.sqlbuild import ExprError, qualify_expr
+from gaia.services.mapping.sqlbuild import ExprError, checked, qualify_expr
 from gaia.services.masking import Sensitivity, mask_value
 from gaia.services.ownership import reviewer_for
 from gaia.services.profiling import _q
@@ -42,16 +44,18 @@ MAX_CONFIDENCE = 0.85  # which rows to keep is a business choice: never in "appr
 RULE_CONFIDENCE = 0.6
 
 
-def identical_repeats(g: Gaia, e: JoinEdge) -> bool:
+def identical_repeats(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None = None) -> bool:
     """The right table's repeated rows are exact copies, so keeping one per key loses nothing."""
     keys = [rc for _, rc in e.keys]
     cols = ", ".join(_q(c) for c in keys)
     where = " AND ".join(f"{_q(c)} IS NOT NULL" for c in keys)
     rt = _tables(g, e)[1]
     try:
+        if own := _over_r(e, e.own_filter, aliases):
+            where += f" AND ({checked(own, 'join filter')})"
         row = g.engine.sql(
-            f"SELECT (SELECT COUNT(*) FROM (SELECT DISTINCT * FROM {rt} WHERE {where})) AS d, "
-            f"(SELECT COUNT(*) FROM (SELECT DISTINCT {cols} FROM {rt} WHERE {where})) AS k"
+            f"SELECT (SELECT COUNT(*) FROM (SELECT DISTINCT * FROM {rt} r WHERE {where})) AS d, "
+            f"(SELECT COUNT(*) FROM (SELECT DISTINCT {cols} FROM {rt} r WHERE {where})) AS k"
         )[0]
     except Exception:  # a column type that can't be compared (map, variant)
         return False
@@ -61,7 +65,7 @@ def identical_repeats(g: Gaia, e: JoinEdge) -> bool:
 def _measured(
     g: Gaia, e: JoinEdge, aliases: dict[str, str], *, sql: str | None, dedupe: bool, order_by: str | None
 ) -> JoinEdge:
-    """A copy of the edge with the fix in place, measured."""
+    """A copy of the edge with the fix in place, measured. What a person let it join stays."""
     t = JoinEdge(
         e.left_asset,
         e.left_column,
@@ -70,7 +74,9 @@ def _measured(
         e.query_count,
         list(e.evidence),
         extra_keys=list(e.extra_keys),
-        join_filter=sql,
+        join_filter=both(e.own_filter, sql),
+        own_filter=e.own_filter,
+        left_sql=e.left_sql,
     )
     measure_edge(g, t, aliases, composite=False, dedupe=dedupe, fixes=False)
     if not t.fan_out:  # each left row now meets at most one right row
@@ -160,7 +166,7 @@ def try_fix(
     """The edge with a fix that stops it multiplying rows, or the same edge with what was tried on it."""
     aliases = project.aliases()
     rejected = rejected or []
-    safe = identical_repeats(g, e)
+    safe = identical_repeats(g, e, aliases)
     # keeping an arbitrary row per key is only a fix when the rows are copies; people can still pick it
     options = [o for o in e.fixes if o["kind"] in ("filter", "latest") or (o["kind"] == "dedupe" and safe)]
     tried: list[dict[str, str]] = []
@@ -310,7 +316,7 @@ def fix_join(g: Gaia, project: Project, jid: str) -> dict[str, Any]:
     if cur["status"] not in (Status.PROPOSED.value, Status.NEEDS_OWNER.value) or not cur.get("fan_out"):
         raise ValueError("This join doesn't need a fix.")
     e = _edge_from_row(cur)
-    e.join_filter = None
+    e.join_filter = e.own_filter  # an earlier fix goes, the filter a person wrote stays
     measure_edge(g, e, project.aliases(), composite=False)
     if e.fan_out:
         e = try_fix(g, g.gateway(run_id=None, module="mapping"), project, e, rejected=_rejections(g, jid))

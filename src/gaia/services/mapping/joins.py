@@ -60,6 +60,8 @@ class JoinEdge:
     cardinality: str = "unknown"
     extra_keys: list[tuple[str, str]] = field(default_factory=list)
     join_filter: str | None = None
+    # the part of ``join_filter`` that is no fix: a person wrote it, or the match table needs it. A fix adds to it.
+    own_filter: str | None = None
     left_join_rows: int = 0
     inner_join_rows: int = 0
     fixes: list[dict[str, Any]] = field(default_factory=list)
@@ -325,15 +327,17 @@ def _counts(
     on = " AND ".join(f"l.{_q(lc)} = r.{_q(rc)}" for lc, rc in keys)
     if e.left_sql:
         on = f"{e.left_sql.replace('{t}', 'l')} = r.{_q(e.right_column)}"
-    if join_filter:  # typed by a person or written by the model: one checked expression, never raw text
-        on += f" AND ({checked(join_filter, 'join filter')})"
+    # typed by a person or written by the model: one checked expression, never raw text
+    only = checked(join_filter, "join filter") if join_filter else ""
     right = rt
-    if dedupe:
+    if dedupe:  # one row for each key among the rows the filter keeps, as ``from_clause`` joins it
         part = ", ".join(_q(rc) for _, rc in keys)
         right = (
             f"(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {part}) AS _gaia_rn "
-            f"FROM {rt}) WHERE _gaia_rn = 1)"
+            f"FROM {rt} r{f' WHERE {only}' if only else ''}) WHERE _gaia_rn = 1)"
         )
+    elif only:
+        on += f" AND ({only})"
     row = g.engine.sql(
         f"SELECT (SELECT COUNT(*) FROM {lt}) AS n, COUNT(*) AS lj, "
         f"SUM(CASE WHEN r.{_q(keys[0][1])} IS NOT NULL THEN 1 ELSE 0 END) AS ij, "
@@ -383,7 +387,8 @@ CHANGED_NAME = re.compile(r"(UPD|MOD|CHG|CHANGE|LAST|EFF|AS_?OF)", re.I)
 def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None:
     """For a join that multiplies rows, the measured ways to make each key match once: a filter on a small
     code column of the right table (the ones that keep the most matches first), the newest right row per key,
-    or any one right row per key."""
+    or any one right row per key. Each works on the rows ``e.own_filter`` keeps."""
+    own = _over_r(e, e.own_filter, aliases)
     rt = _tables(g, e)[1]
     table = AssetRef.parse(e.right_asset).table
     keys = e.keys
@@ -406,7 +411,7 @@ def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None
             continue
         for t in top:
             lit = text_literal(t["v"])  # a value with a quote or a backslash stays one string
-            c = _counts(g, e, keys, f"r.{_q(col)} = {lit}")
+            c = _counts(g, e, keys, both(own, f"r.{_q(col)} = {lit}"))
             if c["lj"] != c["n"] or not c["m"]:
                 continue
             filters.append(
@@ -420,7 +425,7 @@ def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None
                 }
             )
     filters.sort(key=lambda f: -f["matched_rows"])
-    c = _counts(g, e, keys, None, dedupe=True)
+    c = _counts(g, e, keys, own, dedupe=True)
     # one that leaves most rows without their match isn't a fix (D-222)
     e.fixes = [f for f in filters if 2 * f["matched_rows"] >= c["m"]][:MAX_FILTER_OPTIONS]
     one = {"matched_rows": c["m"], "match_rate": round(c["m"] / c["n"], 4) if c["n"] else 0.0}
@@ -448,6 +453,18 @@ def _propose_fixes(g: Gaia, e: JoinEdge, aliases: dict[str, str] | None) -> None
         f["id"] = f["kind"] if n == 1 else f"{f['kind']}{n}"
 
 
+def both(a: str | None, b: str | None) -> str | None:
+    """Two conditions as one."""
+    return f"({a}) AND ({b})" if a and b else a or b
+
+
+def _over_r(e: JoinEdge, condition: str | None, aliases: dict[str, str] | None) -> str | None:
+    """A condition on the right table as ``_counts`` reads it, where that table is called ``r``."""
+    if not condition or not aliases:
+        return None
+    return re.sub(rf"\b{re.escape(aliases[e.right_asset])}\.", "r.", condition)
+
+
 def find_option(options: list[dict[str, Any]], fix: str) -> dict[str, Any] | None:
     return next((o for o in options if o.get("id", o["kind"]) == fix), None)
 
@@ -462,10 +479,7 @@ def measure_edge(
     fixes: bool = True,
 ) -> None:
     """Row impact of a join (left vs inner, fan-out), composite keys, and fixes when it multiplies rows."""
-    local_filter = None
-    if e.join_filter and aliases:
-        local_filter = re.sub(rf"\b{re.escape(aliases[e.right_asset])}\.", "r.", e.join_filter)
-    _apply(e, _counts(g, e, e.keys, local_filter, dedupe))
+    _apply(e, _counts(g, e, e.keys, _over_r(e, e.join_filter, aliases), dedupe))
     if composite and not e.join_filter and e.left_join_rows > e.left_rows:
         _add_composite_keys(g, e, SchemaCache(g))
     # a match table holds every table's keys: this list's own are unique when no row is multiplied
@@ -580,6 +594,8 @@ def write_joins(
             f"{e.match_rate:.1%} of {AssetRef.parse(e.left_asset).table} rows find a match "
             f"({e.matched_rows:,} of {e.left_rows:,}); {e.cardinality.replace('_', ' ')}",
         ]
+        if e.fix and e.own_filter:
+            ev.append(f"only {rt} rows where {e.own_filter}, as before the fix")
         if e.extra_keys:
             ev.append(
                 "joined on "
@@ -616,7 +632,7 @@ def write_joins(
             "rationale": (
                 f"Blocked: each {lt} row matches several {rt} rows. {e.unfixed or 'Pick a fix before approving.'}"
                 if e.fan_out
-                else e.fix.rationale
+                else e.fix.rationale + _still(rt, e.own_filter)
                 if e.fix
                 else f"Left join: keep every {lt} row and bring in {rt} ({e.cardinality.replace('_', ' ')}). "
                 + _choices(lt, rt, e.left_rows, max(e.left_rows - e.matched_rows, 0), True)[2]
@@ -631,6 +647,7 @@ def write_joins(
                     "options": e.fixes,
                     "applied": e.applied,
                     "order_by": e.order_by,
+                    "own_filter": e.own_filter,
                     "summary": e.fix.summary if e.fix else None,
                     "by": e.fix.by if e.fix else None,
                     "rows_before": e.fix.rows_before if e.fix else None,
@@ -719,13 +736,16 @@ def _edge_from_row(row: dict[str, Any]) -> JoinEdge:
     if not keys:
         raise ValueError("This join's condition can't be measured; edit it as key columns first.")
     (lc, rc), *extra = keys
+    fix = items.loads(row.get("fix_json"), {}) or {}
+    whole = row.get("join_filter_sql") or None
     return JoinEdge(
         str(row["left_asset"]),
         str(lc),
         str(row["right_asset"]),
         str(rc),
         extra_keys=[(str(a), str(b)) for a, b in extra],
-        join_filter=row.get("join_filter_sql") or None,
+        join_filter=whole,
+        own_filter=fix.get("own_filter") if fix.get("applied") == "filter" else whole,
         left_sql=_left_sql(str(row["condition_sql"])),
     )
 
@@ -735,6 +755,20 @@ def _left_sql(condition: str) -> str | None:
     m = re.match(rf"^(.*) = \w+\.{SOURCE_KEY}$", condition, re.S)
     alias = re.search(r"CAST\((\w+)\.", m.group(1)) if m else None
     return re.sub(rf"\b{alias.group(1)}\.", "{t}.", m.group(1)) if m and alias else None
+
+
+def _still(right: str, own: str | None) -> str:
+    return f" It still joins only the rows of {right} where {own}." if own else ""
+
+
+def _joins_only(right: str, keeps: str | None, one: bool, order_by: str | None) -> str:
+    """What a person's filter and a one-row-per-key fix do together, in words."""
+    which = f"the row with the newest {order_by}" if order_by else "one row"
+    if keeps and one:
+        return f" It joins only the rows of {right} where {keeps}, and of those {which} for each key."
+    if keeps:
+        return f" It joins only the rows of {right} where {keeps}."
+    return f" Of {right} it uses {which} for each key." if one else ""
 
 
 def revise_join(
@@ -758,10 +792,9 @@ def revise_join(
         (e.left_column, e.right_column), *rest = keys
         e.extra_keys, e.left_sql = list(rest), None
     was = json.loads(cur.get("fix_json") or "{}")
-    # a join type change keeps the one-row-per-key fix; a new filter or new keys replace it
-    keep = (
-        not fix and not keys and (join_filter_sql is None or join_filter_sql.strip() == (e.join_filter or ""))
-    )
+    new_filter = join_filter_sql is not None and join_filter_sql.strip() != (e.join_filter or "")
+    # one row per key works on the rows the filter keeps, so a new filter goes with it; new keys replace it
+    keep = not fix and not keys and (not new_filter or was.get("applied") == "dedupe")
     applied = was.get("applied") if keep else None
     order_by = was.get("order_by") if keep else None
     if fix:
@@ -769,16 +802,18 @@ def revise_join(
         if opt is None or opt["kind"] == "aggregate":
             raise ValueError(f"No '{fix}' fix is offered for this join.")
         if opt["kind"] == "filter":
-            e.join_filter, applied = opt["sql"], "filter"
+            e.join_filter, applied = both(e.own_filter, opt["sql"]), "filter"
         else:
-            e.join_filter, applied, order_by = None, "dedupe", opt.get("order_by")
-    elif join_filter_sql is not None:
-        e.join_filter = join_filter_sql.strip() or None
+            e.join_filter, applied, order_by = e.own_filter, "dedupe", opt.get("order_by")
+    elif new_filter:
+        e.join_filter = e.own_filter = str(join_filter_sql).strip() or None
     jt = (join_type or str(cur["join_type"])).strip().lower()
     if problem := join_type_problem({**cur, "join_type": jt}):
         raise ValueError(problem)
     try:
         measure_edge(g, e, aliases, composite=False, dedupe=applied == "dedupe")
+        if new_filter and not e.fixes and was.get("options"):
+            _propose_fixes(g, e, aliases)  # what each one matches changes with the filter
     except Exception as ex:
         raise ValueError(f"That join doesn't run: {str(ex).splitlines()[0][:200]}") from ex
     fixes = e.fixes or was.get("options", [])
@@ -803,7 +838,12 @@ def revise_join(
         "row_impact_json": items.dumps(impact),
         "fan_out": e.fan_out,
         "fix_json": items.dumps(
-            {"options": fixes, "applied": applied, "order_by": order_by if applied == "dedupe" else None}
+            {
+                "options": fixes,
+                "applied": applied,
+                "order_by": order_by if applied == "dedupe" else None,
+                "own_filter": e.own_filter,
+            }
         ),
         "expected_match_rate": e.match_rate,
         "evidence_json": items.dumps(ev),
@@ -811,6 +851,7 @@ def revise_join(
             f"Blocked: each {lt} row still matches several {rt} rows."
             if e.fan_out
             else chosen_reason({**cur, "row_impact_json": items.dumps(impact)}, jt)
+            + _joins_only(rt, e.join_filter, applied == "dedupe", order_by)
         ),
         "status": Status.PROPOSED.value,
         "proposed_by": f"user:{actor}",

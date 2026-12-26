@@ -56,6 +56,32 @@ def strip(key: str, words: str, kind: str = "warnstrip") -> Any:
     return row
 
 
+def still_open(m: AppModel, pid: str, key: str, waiting: int = 0) -> None:
+    """What step 3 still asks, said where the code is written and the table is built: both go on without it."""
+    words = [str(x["words"]) for x in m.open_conditions(pid)]
+    if not words and not waiting:
+        return
+    said = []
+    if words:
+        n = len(words)
+        said.append(
+            f"The purpose sets {'a condition' if n == 1 else f'{n} conditions'} that no filter does yet: "
+            + "; ".join(f"“{e(x)}”" for x in words)
+            + "."
+        )
+    if waiting:
+        said.append(
+            f"{waiting} {'choice is' if waiting == 1 else 'choices are'} still waiting in Review mappings."
+        )
+    one = len(words) + waiting == 1
+    bar = strip(f"open_{key}", " ".join(said) + f" The table is made without {'it' if one else 'them'}.")
+    if bar.button(
+        "Settle them first" if not one else "Settle it first", key=f"open_go_{key}", type="tertiary"
+    ):
+        st.session_state["wizard_mapping"] = 2
+        st.rerun()
+
+
 def none_yet(key: str, head: str, says: str) -> None:
     with st.container(key=f"panel_none_{key}"):
         title(head)
@@ -761,6 +787,7 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         if bar.button("Review them first", key="code_review", type="tertiary"):
             st.session_state["wizard_mapping"] = 2
             st.rerun()
+    still_open(m, pid, "code")
     art = next(iter(w["artifacts"]), None)
     old = bool(art) and m.code_behind(pid)
     if old:
@@ -1060,6 +1087,8 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
     old = m.code_behind(pid)
     if old:
         _old_code(m, pid)
+    asked = [r for r in [*w["mappings"], *w["joins"]] if r["status"] in WAITING]
+    still_open(m, pid, "build", len(asked) + m.mapping_choices_waiting(pid))
     if ask := (rep.get("repair") or {}).get("question"):
         strip("build_ask", f"Gaia couldn't fix the failed check by itself. {e(str(ask))}")
     if not old and str(art["status"]) in WAITING and (blank := blanks_first(rep)):
