@@ -40,7 +40,7 @@ def test_auditor_grant_rules(g) -> None:
     with pytest.raises(ValueError, match="is an auditor"):
         roles.grant(g.store, "aud@x", "owner", "gaia_demo.*", actor=ADMIN.name, reason="r")
     roles.grant(g.store, "own@x", "owner", "gaia_demo.*", actor=ADMIN.name, reason="r")
-    with pytest.raises(ValueError, match="other roles first"):
+    with pytest.raises(ValueError, match=r"holds other roles .*Remove them first"):
         roles.grant(g.store, "own@x", "auditor", "*", actor=ADMIN.name, reason="r")
 
 

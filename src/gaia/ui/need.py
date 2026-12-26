@@ -10,7 +10,7 @@ from typing import Any
 
 import streamlit as st
 
-WHY = "Say why first. The reason is kept in the audit log."
+WHY = "Enter a reason first. It is saved in the audit log."
 
 
 def button(label: str, *, needs: Any, say: str = WHY, on: Any = st, **kw: Any) -> bool:

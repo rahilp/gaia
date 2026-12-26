@@ -42,8 +42,15 @@ def ready(g: Gaia) -> bool:
     return bool(g.store.table_exists(TABLE))
 
 
+# Goes up when Gaia looks for the start of a problem, or for its correction, in another way: what an earlier version
+# found is then looked at again, also while the data stays the same.
+METHOD = 2
+
+
 def signature(res: RuleResult, done: Sequence[str], stats: Mapping[str, float]) -> str:
-    text = items.dumps([res.version, res.rows_failed, res.rows_checked, stats.get("row_count"), list(done)])
+    text = items.dumps(
+        [METHOD, res.version, res.rows_failed, res.rows_checked, stats.get("row_count"), list(done)]
+    )
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
@@ -94,7 +101,10 @@ def _probe(
     return int(r["n"] or 0), int(r["hit"] or 0)
 
 
-NOT_ONE_COLUMN = "This kind of rule isn't about one column's values, so there is no single place it went wrong. See the rows that fail it, and fix them where they come from."
+NOT_ONE_COLUMN = (
+    "This kind of rule isn't about one column's values, so there is no single place it went "
+    "wrong. Fix the failing rows in the source."
+)
 
 
 def trace(g: Gaia, asset: AssetRef, schema: TableSchema, spec: RuleSpec) -> dict[str, Any]:
@@ -182,19 +192,22 @@ def _words(g: Gaia, asset: AssetRef, t: dict[str, Any]) -> str:
             return f"{out} and not in {_short(t['before'])}, so it starts when {at} is loaded."
         if t["unread"]:
             return f"{out}. It may start earlier, in {_short(t['unread'][0])}, which Gaia can't read."
-        return f"{out}, the first table Gaia can see."
+        return f"{out}, the first table Gaia can read."
     if t["verdict"] == PARTLY:
         return f"Some of the bad values are already in {at}.{t['column']}. The others appear after it."
     if t["unread"]:
-        return f"{here} is loaded from {_short(t['unread'][0])}, which Gaia can't read, so it can't tell where this started."
+        return (
+            f"{here} is loaded from {_short(t['unread'][0])}, which Gaia can't read, so the origin is "
+            "unknown."
+        )
     if t["why"]:
         return str(t["why"])
     if t.get("no_lineage"):
         return (
-            f"Gaia isn't allowed to read Databricks' record of what loads {here}, so it can't look further back. "
-            "An admin finds the script that gives access in Settings, Grants."
+            f"Gaia has no permission to read what loads {here}, so the origin is unknown. An admin "
+            "finds the script that gives access in Settings, Grants."
         )
-    return f"Databricks has no record of what {here}.{t['column']} is loaded from, so Gaia can't look further back."
+    return f"Databricks has no record of what {here}.{t['column']} is loaded from, so the origin is unknown."
 
 
 # Which rows -------------------------------------------------------------------------------------------------
@@ -308,7 +321,7 @@ def save(
             "steps": [],
             "unread": [],
         }
-        t["why"] = "Gaia couldn't follow this column back this time."
+        t["why"] = "This column couldn't be traced back this time."
     facts: list[str] = []
     try:
         facts = _stands_out(g, asset, schema, res, stats, sens)
@@ -406,8 +419,10 @@ def with_rows(
         one = len(hidden) == 1
         out += [
             "",
-            f"{' and '.join(hidden)} {'is' if one else 'are'} left out here, because Gaia hides "
-            f"{'it' if one else 'them'}. "
+            (
+                f"{' and '.join(hidden)} {'is' if one else 'are'} left out here, because the values are "
+                "hidden. "
+            )
             + (
                 "To see every row, run this in Databricks with your own access:"
                 if query

@@ -23,11 +23,15 @@ def _page() -> None:
             ui._remember("x", "Revenue is official.", [("kpi_candidate", "k", 1)])
             st.rerun()
 
+    def publish() -> None:
+        ui._undo_strip(None, "x")  # the list there says it too, as the KPI library does
+        st.write("the next step")
+
     steps = [
         SimpleNamespace(key="choose", title="Choose", status="", done=bool(ss.get("done"))),
         SimpleNamespace(key="publish", title="Publish", status="", done=False),
     ]
-    ui._wizard("t", steps, {"choose": choose, "publish": lambda: st.write("the next step")})
+    ui._wizard("t", steps, {"choose": choose, "publish": publish})
 
 
 def test_the_next_step_says_what_was_decided_and_offers_undo() -> None:

@@ -29,8 +29,27 @@ class ReplacedNow(KeyError):
     """A job is saving a new version of the item at this moment, so there is none to decide on yet."""
 
     def __init__(self) -> None:
+        super().__init__("This is being updated right now, so nothing was saved. Try again in a few seconds.")
+
+
+DECIDED = (Status.APPROVED, Status.PUBLISHED, Status.REJECTED, Status.RETIRED)
+
+
+class AlreadyDecided(ValueError):
+    """The item was decided in the meantime, by someone else or in another tab. ``did``, ``by`` and ``at`` say
+    what happened to it, so the page can say it in the person's own time."""
+
+    as_written = True  # it names the person who decided
+
+    def __init__(self, row: Row) -> None:
+        status = Status(row["status"])
+        self.did = "approved" if status == Status.PUBLISHED else status.value
+        self.by, self.at = str(row.get("reviewer") or ""), row.get("reviewed_at")
+        self.decided = status in DECIDED
         super().__init__(
-            "Gaia is updating this one right now, so nothing was saved. Try again in a few seconds."
+            f"This was already {self.did}{f' by {self.by}' if self.by else ''}, so nothing was saved."
+            if self.decided
+            else "This is no longer waiting for a decision, so nothing was saved."
         )
 
 
@@ -89,12 +108,11 @@ SQL_REFS: dict[str, tuple[str, ...]] = {"mapping": sqlsafe.MAPPING_REFS, "map_fi
 
 
 # What the app says after a save that was not an approval, because the person changed a KPI's formula (D-198).
-FORMULA_WAITS = "Saved. Because you changed the formula, someone else has to approve it."
+FORMULA_WAITS = "Saved. You changed the formula, so someone else has to approve it."
 
 
 PERSONAL_UNANSWERED = (
-    "Say whether this column is personal first. Gaia couldn't tell, so it keeps the values hidden until someone "
-    "answers."
+    "First say whether this column is personal. Its values stay hidden until someone answers."
 )
 
 
@@ -208,7 +226,7 @@ def checked_edits(item_type: str, edits: Row) -> Row:
             try:  # a column's name with a note passes; it is resolved, or left out, where it is used
                 sqlsafe.check_loose(expr)
             except sqlsafe.UnsafeSQL as e:
-                raise ValueError(f"Gaia can't use the dimension {expr[:60]}: {str(e).rstrip('.')}.") from e
+                raise ValueError(f"The dimension {expr[:60]} can't be used: {str(e).rstrip('.')}.") from e
     return out
 
 
@@ -271,10 +289,18 @@ class ReviewService:
         self.two_people = two_people or (lambda: True)
         # what else changes with a mapping's SQL when a person rewrites it; raises when it can't run (D-227)
         self.mapping_edit: Callable[[Row, str], Row] | None = None
+        # tries a mapping whose SQL didn't run once more, and gives the new result to keep; raises when it still doesn't
+        self.mapping_retry: Callable[[Row], Row] | None = None
+        # what a row filter with a changed condition leaves out; raises when it can't run
+        self.filter_edit: Callable[[Row], Row] | None = None
         # raises when a quality rule can't run, so it is never approved; told whether to run it on the data
         self.rule_check: Callable[[Row, bool], object] | None = None
+        # raises when the formula of a business rule can't run, so nobody approves it
+        self.formula_runs: Callable[[Row], object] | None = None
         # a KPI's formula as a person changed it -> the text to store; raises in words when it doesn't work
         self.formula_check: Callable[[Row, str], str] | None = None
+        # the unit that goes with a KPI's changed formula, when the person didn't give one
+        self.unit_after: Callable[[Row, str], Row] | None = None
 
     # -- roles ------------------------------------------------------------------------------------
     def roles_for(self, actor: Actor, asset: str | None, *, given: list[Row] | None = None) -> set[Role]:
@@ -387,6 +413,10 @@ class ReviewService:
         return separation.override_for(kind, roles, need, row, on_behalf)
 
     def _rewritten(self, item_type: str, row: Row, edits: Row) -> Row:
+        if item_type == "map_filter" and self.filter_edit is not None:
+            sql = str(edits.get("filter_sql") or "").strip()
+            if sql and sql != str(row.get("filter_sql") or "").strip():
+                return {**edits, **self.filter_edit({**row, **edits})}
         if item_type != "mapping" or self.mapping_edit is None:
             return edits
         was = str(row.get("transform_expr") or "")
@@ -398,7 +428,8 @@ class ReviewService:
         out = self.mapping_edit({**row, **edits}, sql)
         if moved and _refs(refs) != _refs(out["source_refs_json"]):
             raise ValueError(
-                "The source columns come from the SQL, and it reads other ones. Change the SQL to read another column."
+                "The source columns come from the SQL, which reads other ones. Change the SQL to read "
+                "another column."
             )
         return {**edits, **out}
 
@@ -425,7 +456,10 @@ class ReviewService:
         minutes later, when it is published."""
         if self.formula_check is None:
             return edits
-        return {**edits, "expression_sql": self.formula_check(row, str(edits["expression_sql"]))}
+        sql = self.formula_check(row, str(edits["expression_sql"]))
+        given = "unit" in edits and edits["unit"] != row.get("unit")
+        counted = self.unit_after(row, sql) if self.unit_after and not given else {}
+        return {**edits, **counted, "expression_sql": sql}
 
     def may(self, actor: Actor, row: Row, item_type: str, action: str) -> bool:
         """Whether ``actor`` may take ``action`` on ``row``; a probe, so nothing is logged."""
@@ -488,7 +522,7 @@ class ReviewService:
         if row is None:
             if items.history(self.store, item_type, item_id):
                 raise ReplacedNow
-            raise KeyError("This item isn't in Gaia any more, or the link to it is wrong.")
+            raise KeyError("This item no longer exists, or the link is wrong.")
         return row
 
     # -- actions ----------------------------------------------------------------------------------
@@ -505,7 +539,7 @@ class ReviewService:
     ) -> Row:
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
-            raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+            raise AlreadyDecided(row)
         alone = self.alone(self._roles_ok(actor, row, item_type, "approve")[2])
         if item_type in SECURITY_ITEMS:
             exceptions += self._check_control(row, actor, item_type, edits, on_behalf, alone)
@@ -570,7 +604,7 @@ class ReviewService:
                 raise ValueError(f"fields not editable on {item_type}: {sorted(bad)}")
             if item_type == "map_filter" and str(row["filter_id"]).endswith(COPIES):
                 raise ValueError(
-                    "This has no condition to change. To leave out other rows, add a row filter of its own."
+                    "This has no condition to change. To leave out other rows, add a row filter."
                 )
             edits = self._rewritten(item_type, row, checked_edits(item_type, edits))
             if item_type == "map_join":
@@ -582,6 +616,12 @@ class ReviewService:
             raise ValueError(PERSONAL_UNANSWERED)
         merged = {**row, **(edits or {})}
         business_rules.check_usable(self.store, item_type, merged)
+        if item_type == "kpi":  # one reopened or restored may find its name taken since
+            from gaia.services.semantics.decide import name_is_free
+
+            name_is_free(
+                self.store, str(row["source_asset"]), str(row["kpi_id"]), str(merged["name"]), official=True
+            )
         if item_type == "map_join":
             from gaia.services.mapping.joins import approval_problem
 
@@ -601,11 +641,13 @@ class ReviewService:
         if rewrites:
             if by.startswith("drift:"):
                 raise ValueError(
-                    "This is a change someone made outside Gaia. Keep it or reject it as it is; after that "
-                    "the formula can be changed in the KPI library."
+                    "This change was made outside Gaia. Keep or reject it first. Then the formula can be "
+                    "changed in the KPI library."
                 )
             return self.propose_formula(row, actor, self._formula_works(row, edits or {}), note=note)
         stamp = {"reviewer": actor.name, "reviewed_at": items.now(), "review_note": note}
+        if item_type == "mapping" and self.mapping_retry is not None:
+            stamp |= self.mapping_retry(merged)
         if item_type == "kpi" and not row.get("certified_at"):
             # A KPI written by hand: its approver certifies it. The owner is the business owner (whoever
             # agreed, the approver if they hold the owner role, else the assigned owner); D-134 amends D-100.
@@ -756,9 +798,9 @@ class ReviewService:
             alone=alone,
         )
         if edits:
-            raise ValueError("Access changes are approved exactly as shown. Reject it and propose another.")
+            raise ValueError("Access changes can't be edited here. Reject it and propose another.")
         if on_behalf is not None:
-            raise ValueError("Someone with the security role has to approve access changes themselves.")
+            raise ValueError("Someone with the security role has to approve access changes.")
         if problem := governance.approval_problem(row):
             raise ValueError(problem)
         return flags
@@ -769,6 +811,7 @@ class ReviewService:
         """Business rules need two approvals by two people: the owner's statement, then an engineer's SQL
         (spec 10.9; D-134 amends D-078)."""
         roles = self.roles_for(actor, row.get("asset_id"))
+        self._formula_runs(row, edits, roles)
         if edits:
             # its inputs change only with SQL that Gaia wrote again for new words
             bad = set(edits) - set(ITEM_TYPES["business_rule"].editable) - {"inputs_json"}
@@ -795,6 +838,20 @@ class ReviewService:
             if self.on_approved:
                 self.on_approved("business_rule", result)
         return result
+
+    def _formula_runs(self, row: Row, edits: Row | None, roles: set[Role]) -> None:
+        """The words can be approved while the formula still has to be put right; the formula itself can't."""
+        changed = any(
+            k in ("expression_sql", "inputs_json") and v != row.get(k) for k, v in (edits or {}).items()
+        )
+        half = business_rules.pending_half(row)
+        if self.formula_runs is None or not (half == "sql" or changed):
+            return
+        if roles & {
+            Role.ADMIN,
+            Role.OWNER if half == "statement" else Role.ENGINEER,
+        }:  # others are told so instead
+            self.formula_runs({**row, **(edits or {})})
 
     def _impact_approver(self, row: Row) -> set[str | None]:
         """Who accepted this breaking change's impact (the latest ``pipeline_impact`` approval of this version),
@@ -895,6 +952,10 @@ class ReviewService:
             raise ValueError("Only approved or published items can be changed. Review this one instead.")
         self._require(actor, row, item_type, action="approve")
         if item_type == "business_rule":  # a changed rule needs both approvals again
+            if self.formula_runs is not None and edits.get(
+                "expression_sql", row.get("expression_sql")
+            ) != row.get("expression_sql"):
+                self.formula_runs({**row, **edits})
             return business_rules.change_rule(self.store, item_id, edits, actor.name, note)
         t = ITEM_TYPES[item_type]
         bad = set(edits) - set(t.editable)
@@ -956,7 +1017,7 @@ class ReviewService:
         """Stop using an approved item: rules stop running, KPIs leave their metric view."""
         self._not_a_control(item_type, "retired")
         if not reason or not reason.strip():
-            raise ValueError("Say why it's being retired.")
+            raise ValueError("Enter why it is being retired.")
         row = self.get(item_type, item_id)
         if row["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value, Status.DRIFTED.value):
             raise ValueError("Only approved or published items can be retired.")
@@ -1028,7 +1089,7 @@ class ReviewService:
                 raise ValueError("Only the person who decided can undo it.")
             since = canonical_time(items.now() - timedelta(minutes=UNDO_MINUTES)) or ""
             if (canonical_time(row.get("reviewed_at")) or "") < since:
-                raise ValueError("This was decided a while ago. Open it to change it.")
+                raise ValueError("The time to undo this has passed. Open it to change it.")
         now = int(row["version"])
         draft = row
         if now != version:  # approved with edits: the draft is the version before
@@ -1076,7 +1137,7 @@ class ReviewService:
         self, item_type: str, item_id: str, actor: Actor, *, reason: str, on_behalf: OnBehalf | None = None
     ) -> Row:
         if not reason or not reason.strip():
-            raise ValueError("Say why it is wrong before you reject it.")
+            raise ValueError("Enter a reason before you reject it.")
 
         def said(r: Row | None) -> list[Any]:
             return [(r or {}).get(k) for k in ("title", "summary", *ITEM_TYPES[item_type].editable)]
@@ -1102,6 +1163,8 @@ class ReviewService:
     ) -> Row:
         row = self.get(item_type, item_id)
         self._require(actor, row, item_type, action="reject")
+        if Status(row["status"]) in DECIDED:
+            raise AlreadyDecided(row)
         with audit_context.bind(reason=reason.strip()):
             result = items.set_status(
                 self.store,
@@ -1234,7 +1297,7 @@ class ReviewService:
     ) -> Row:
         row = self.get(item_type, item_id)
         if item_type in SECURITY_ITEMS and role != Role.SECURITY:
-            raise ValueError("Access changes stay with the security role.")
+            raise ValueError("Only the security role can decide access changes.")
         t = ITEM_TYPES[item_type]
         roles = self.roles_for(actor, row.get(t.asset_sql) if t.asset_sql in row else None)
         # an owner who may decide it can pass it to another owner (D-227): being asked gives nobody a role
@@ -1275,7 +1338,7 @@ class ReviewService:
         """``reassign`` to other owners for many items (type, id, to whom): what each one needs is read, logged and
         changed together, because on a SQL warehouse four statements an item take seconds each. Returns how many."""
         if any(kind in SECURITY_ITEMS for kind, _, _ in wanted):
-            raise ValueError("Access changes stay with the security role.")
+            raise ValueError("Only the security role can decide access changes.")
         if items.transactional(self.store):
             for item_type, iid, to in wanted:
                 self.reassign(item_type, iid, actor, assigned_to=to, role=Role.OWNER)
@@ -1379,11 +1442,11 @@ class ReviewService:
         item_type = "column_meaning"
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
-            raise ValueError(f"{item_type} {item_id} is {row['status']}, not awaiting review")
+            raise AlreadyDecided(row)
         said = questions.ANSWERS.get(cause, {}).get(choice)
         part = next((p for p in questions.parts(row) if p.cause == cause), None)
         if said is None or part is None:
-            raise ValueError("This column doesn't ask that question any more.")
+            raise ValueError("This column no longer has that question.")
         self._require(actor, row, item_type, action="approve")
         left = questions.without(row, cause)
         values: Row = {
@@ -1422,14 +1485,14 @@ class ReviewService:
         item_type = "column_meaning"
         row = self.get(item_type, item_id)
         if Status(row["status"]) not in (Status.PROPOSED, Status.NEEDS_OWNER):
-            raise ValueError("This is decided. Open it to change it.")
+            raise ValueError("This is already decided. Open it to change it.")
         given = questions.answered(row).get(cause)
         hist = sorted(items.history(self.store, item_type, item_id), key=lambda h: -int(h["version"]))
         asked = next((h for h in hist if any(p.cause == cause for p in questions.parts(h))), None)
         if not self.may(actor, row, item_type, "approve"):
             self._require(actor, asked or row, item_type, action="approve")
         if given is None or asked is None or any(p.cause == cause for p in questions.parts(row)):
-            raise ValueError("There is no answer to take back here.")
+            raise ValueError("There is no answer to withdraw.")
         both = [*questions.parts(row), *(p for p in questions.parts(asked) if p.cause == cause)]
         values: Row = {
             "question_for_owner": questions.compose(
@@ -1599,7 +1662,7 @@ class ReviewService:
             res.skipped[iid] = problem
             return False
         if item_type == "dq_rule" and could_not_run(row):
-            res.skipped[iid] = "Gaia couldn't try this rule on the data"
+            res.skipped[iid] = "This rule couldn't be tested on the data"
             return False
         if item_type == "dq_rule" and rows_break_it(row):
             res.skipped[iid] = "rows break it today, so someone looks at them first"

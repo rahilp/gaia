@@ -420,6 +420,7 @@ def _default_responders() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]
         "dq_rules": dq_rules,
         "dq_incident_explain": dq_incident_explain,
         "business_rules": business_rules,
+        "rule_second_look": lambda ctx: {"verdict": "agree"},
         "grain": grain,
         "crosswalks": crosswalks,
         "join_fix": join_fix,

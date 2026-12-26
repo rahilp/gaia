@@ -723,7 +723,7 @@ def test_the_pages_draw_and_the_button_waits_for_the_words(kind: str) -> None:
     keys = {b.key for b in at.button}
     assert ("demo_reset_go" in keys) == (kind == "ready")
     assert ("continue_reset" in keys) == (kind == "stopped")
-    assert any("9 minutes in all" in i.value for i in at.info) == (kind == "resetting")
+    assert any("9 minutes in total" in i.value for i in at.info) == (kind == "resetting")
     if kind == "ready":
         assert at.button(key="demo_reset_go").disabled
         at.text_input(key="demo_confirm").input("reset demo").run()

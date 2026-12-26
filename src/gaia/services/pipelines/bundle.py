@@ -33,11 +33,14 @@ def _split(schema: str, fallback: tuple[str, str]) -> tuple[str, str]:
     return tuple(schema.split(".", 1)) if schema and "." in schema else fallback  # type: ignore[return-value]
 
 
-def databricks_yml(g: Gaia, spec: PipelineSpec, *, version: int) -> str:
+def databricks_yml(g: Gaia, spec: PipelineSpec, *, version: int, home: PipelineSpec | None = None) -> str:
+    """``home``: the pipeline as drafted, when ``spec`` is the one for production. Both targets are always in the
+    file, and the dev one must never write to production's schema."""
     p = g.cfg.pipelines
     name = spec.name
-    dev = (spec.catalog, spec.schema_)
-    prod = _split(g.cfg.pipeline_prod_schema(spec.catalog), dev)
+    home = home or spec
+    dev = (home.catalog, home.schema_)
+    prod = _split(g.cfg.pipeline_prod_schema(home.catalog), dev)
     tasks: list[dict] = [
         {
             "task_key": "precheck",
@@ -163,9 +166,11 @@ def readme(spec: PipelineSpec, version: int) -> str:
     )
 
 
-def bundle_files(g: Gaia, spec: PipelineSpec, code: dict[str, str], *, version: int) -> dict[str, str]:
+def bundle_files(
+    g: Gaia, spec: PipelineSpec, code: dict[str, str], *, version: int, home: PipelineSpec | None = None
+) -> dict[str, str]:
     return {
-        "databricks.yml": databricks_yml(g, spec, version=version),
+        "databricks.yml": databricks_yml(g, spec, version=version, home=home),
         "README.md": readme(spec, version),
         ".gaia/spec.json": spec.model_dump_json(by_alias=True, indent=1),  # read back for drift
         **code,

@@ -1032,7 +1032,7 @@ def add_thing(
     known = {a.lower(): a for a in tables_in_scope(g)}
     aids = [known[t.lower()] for t in dict.fromkeys(tables) if t.lower() in known]
     if not name:
-        raise ValueError("Give it a name, such as what one row in your list of them is.")
+        raise ValueError("Enter a name, such as what one row in your list is.")
     if len(aids) < 2:
         raise ValueError("Choose at least two tables that have it.")
     if len(aids) > MAX_TABLES:
@@ -1050,7 +1050,7 @@ def add_thing(
     before = g.store.select(sets.THINGS)
     old = next((r for r in before if str(r["name"]).casefold() == name.casefold()), None)
     if old and old.get("set_id"):
-        raise ValueError(f"Gaia matches {old['name']} already. Open it to change its tables or rules.")
+        raise ValueError(f"{old['name']} is already matched. Open it to change its tables or rules.")
     row: Row = {
         "thing_id": old["thing_id"] if old else items.new_id(),
         "name": name,
@@ -1210,7 +1210,7 @@ def start_by_hand(g: Gaia, review: ReviewService, actor: Actor, thing_id: str) -
     tables and the columns that tell their records apart. Returns the set to open."""
     row = next(iter(g.store.select(sets.THINGS, {"thing_id": thing_id})), None)
     if row is None:
-        raise KeyError("Gaia doesn't list this any more.")
+        raise KeyError("This is no longer listed.")
     if row.get("set_id") and items.get_current(g.store, sets.ITEM, str(row["set_id"])):
         return str(row["set_id"])
     thing, schemas = thing_of(row), SchemaCache(g)

@@ -13,6 +13,7 @@ from gaia.factory import build_local
 from gaia.jobs.core import job_discover, job_infer, job_profile, job_setup
 from gaia.jobs.mapping import job_codegen
 from gaia.services import items
+from gaia.services.leftout import LookFirst
 from gaia.services.mapping import copies
 from gaia.services.mapping.codegen import artifact_id
 from gaia.services.mapping.project import create_project, load_project, set_project_status
@@ -171,6 +172,10 @@ def test_a_table_that_leaves_and_comes_back_keeps_its_checks(two) -> None:
     assert "back_lines" in {r["dataset"] for r in m.running_tables(PID, "prod")}
     assert "back_lines" not in {x.name for x in load_spec(g, PID).datasets}
     assert [x[0] for x in m.leaves_production()[PID]] == ["back_lines"]
+    # before the release: which table leaves, with its rows, and what is known about who reads it
+    (gone,) = m.tables_going(PID)
+    assert gone.table == "gaia_demo.curated_prod_back.back_lines" and gone.rows > 1458 and not gone.job
+    assert "back_customers" not in gone.table and gone.days
     assert m.loads_until_released(load_project(g, "back_lines").project_id)["pipeline_id"] == PID
     assert release.full_refresh(g, PID, ["back_lines"], ADMIN, env="prod", timeout_s=120).ok
     requests.request(g, PID, "full_refresh", ADMIN, {"datasets": ["back_lines"], "env": "prod"})
@@ -221,3 +226,53 @@ def test_a_changed_rule_keeps_the_choice_and_shows_the_rows_that_would_load(two)
     (back,) = m.rows_back(PID)
     assert back["seen"].total == 1458 and back["of"].endswith("back_lines")
     assert running_spec(g, PID, "prod").dataset("back_lines").expectations
+
+
+def test_values_that_change_in_every_row_are_counted_before_a_release(two) -> None:
+    g, rs = two
+    m = AppModel(g, ADMIN)
+    assert m.values_changing(PID) == []
+    name = next(
+        r for r in g.store.select("gaia_mappings", {"is_current": True}) if r["target_column"] == "cust_name"
+    )
+    lower = {"transform_type": "derive", "transform_expr": "LOWER(cust_hdr.CUST_NAME)"}
+    rs.change("mapping", name["mapping_id"], ADMIN, edits=lower)
+    job_codegen(g)
+    rs.approve("map_artifact", artifact_id(load_project(g, "back_customers")), ADMIN)
+    draft(g, BOTH)
+    for r in m.pipeline(PID)["expectations"]:
+        if r["status"] in items.WAITING:
+            rs.approve("pipeline_expectation", r["expectation_id"], ADMIN)
+    draft(g, BOTH)
+    rs.approve("pipeline_artifact", f"{PID}:code", ADMIN)
+    assert release.deploy_dev(g, PID, timeout_s=120).ok
+    g.engine.refresh()
+    (x,) = m.values_changing(PID)
+    assert (x.table, x.column) == ("back_customers", "cust_name") and x.rows == x.of > 0
+    assert m.tables_going(PID) == []
+
+
+def test_a_check_that_most_rows_fail_is_said_before_it_is_approved(two) -> None:
+    g, _ = two
+    m = AppModel(g, ADMIN)
+    row = next(k for k in _checks(g) if ":back_lines:" in k and k != CHECK)
+    asked = {"status": "proposed", "action": "warn"}
+
+    def ask(sql: str) -> None:
+        g.store.update(
+            "gaia_pipeline_expectations",
+            {**asked, "expectation_sql": sql},
+            {"expectation_id": row, "is_current": True},
+        )
+
+    ask("company_code = 'nowhere'")
+    with pytest.raises(LookFirst) as look:
+        m.approve("pipeline_expectation", row)
+    (seen,) = look.value.fails
+    assert look.value.parts == [] and "every row fails this today" in seen.why and seen.rows
+    with pytest.raises(LookFirst):  # and together with others
+        m.approve_checks([(row, None)])
+    with look.value.agreed():
+        assert m.approve("pipeline_expectation", row)["status"] == "approved"
+    ask("company_code = 'US01'")  # fewer than half fail: it is only counted, as before
+    assert m.approve("pipeline_expectation", row)["status"] == "approved"

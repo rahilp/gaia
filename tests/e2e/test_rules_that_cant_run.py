@@ -58,7 +58,7 @@ def test_every_way_to_approve_refuses_a_rule_that_cant_run_and_names_the_column(
     box.set_value("revenew > 0").run()
     next(b for b in at.button if b.label == "Save and approve").click().run()
     assert not at.exception, at.exception
-    assert any("isn't approved" in x.value and "revenew" in x.value for x in at.error)
+    assert any("wasn't approved" in x.value and "revenew" in x.value for x in at.error)
     assert next(x for x in at.text_input if x.label == "Condition (SQL)").value == "revenew > 0"
     assert _rule_row(m, rid)["status"] == "proposed"
     assert not any(x.label == "Column" for x in at.text_input)  # it isn't about one column
@@ -162,7 +162,7 @@ def test_a_typed_value_is_checked_first_and_what_is_left_counts_down(world, monk
     assert m.dq_corrections([rid])[rid]["left"] == 0 and m.failing_rules() == 0
     assert m.rules_to_fix() == set()  # what the list by table counts, so it adds up to the step
     said = _words(_app(m, monkeypatch))
-    assert "Nothing is left to fix, 1 is corrected" in said and "None left" in said
+    assert "Nothing left to fix, 1 is corrected" in said and "None left" in said
 
 
 def test_a_typed_value_has_to_obey_a_rule_about_the_value_itself(world) -> None:  # noqa: F811

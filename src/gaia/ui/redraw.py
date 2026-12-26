@@ -27,6 +27,20 @@ def forget(keys: Iterable[str] = (), *, prefixes: tuple[str, ...] = ()) -> None:
     ss[_WAITING] = {**was, **{k: ss[k] for k in known if k in which}}
 
 
+def closed(*prefixes: str, endings: tuple[str, ...] = ()) -> Callable[[], None]:
+    """For ``st.dialog(on_dismiss=...)``: a window closed with its cross, Escape or a click beside it forgets what was
+    typed and ticked in it, so it doesn't come back in the next one. Without it Streamlit keeps both, because closing
+    a window doesn't run the page. What is dropped here is gone from the browser too, as this run doesn't draw it."""
+
+    def drop() -> None:
+        ss = st.session_state
+        for k in [str(k) for k in ss]:
+            if (prefixes and k.startswith(prefixes)) or (endings and k.endswith(endings)):
+                del ss[k]
+
+    return drop
+
+
 def waiting() -> set[str]:
     """The fields that are about to start again."""
     return set(st.session_state.get(_WAITING) or ())
@@ -78,11 +92,16 @@ document.addEventListener('click', ev => { const b = ev.target.closest && ev.tar
   const f = b && b.closest('[data-testid="stForm"]'); if (f) delete f.dataset.typed; }, true);
 document.addEventListener('keydown', ev => { const f = ev.key === 'Enter' && ev.target.matches && ev.target.matches('input')
   && ev.target.closest('[data-testid="stForm"]'); if (f) delete f.dataset.typed; }, true);
+const box = 'input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable=true]';
+let typing = null;  // the box somebody types in; done with Enter or a press of a button
+document.addEventListener('input', ev => { if (ev.target.matches && ev.target.matches(box)) typing = ev.target; }, true);
+document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.matches && ev.target.matches('input')) typing = null; }, true);
+document.addEventListener('click', ev => { if (ev.target.closest && ev.target.closest('button')) typing = null; }, true);
 const open = '[data-testid="stPopoverBody"], [data-testid="stDialog"], [role="dialog"], [role="listbox"], [data-typed]';
 w.gaiaFresh = setInterval(() => { const b = document.querySelector('[class*="st-key-fresh_"] button');
   if (!b) return;
   const at = document.activeElement;
-  if (document.querySelector(open) || (at && at.matches('input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable=true]'))) return;
+  if (document.querySelector(open) || (at && at === typing && at.matches(box))) return;
   b.click(); }, 300); })();
 """
 

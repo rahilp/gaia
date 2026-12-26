@@ -89,9 +89,7 @@ def _card(title: str, says: str) -> Any:
 
 def signed_out(message: str) -> None:
     """No signed-in user reached the app."""
-    with _card(
-        "Gaia can't tell who you are", "Open Gaia from its Databricks App page, so it knows it's you."
-    ):
+    with _card("Sign-in not recognized", "Open Gaia from its Databricks App page."):
         meta(e(message))
 
 
@@ -114,8 +112,7 @@ def expired() -> None:
     global _reload
     with _card(
         "Signing you in again",
-        "This page was open for a while, so Databricks needs to check who you are. It reloads by itself. "
-        "Everything you saved or approved is kept.",
+        "Your session expired. The page reloads automatically. Saved and approved work is kept.",
     ):
         if _reload is None:
             _reload = st.components.v2.component("gaia_reload", css=COPY_CSS, js=RELOAD_JS)
@@ -128,7 +125,7 @@ def no_role(m: AppModel) -> None:
     _log_once(m)
     with _card(
         "You don't have access yet",
-        "You are signed in, but nobody has given you a role in Gaia. Ask an admin to add you, then try again.",
+        "You are signed in but have no role in Gaia. Ask an admin to add you, then try again.",
     ):
         st.markdown(
             f'<div class="entry-who"><span>Signed in as</span><b>{e(name)}</b></div>', unsafe_allow_html=True
@@ -187,15 +184,15 @@ def no_answer(m: Any) -> None:
     """Databricks doesn't answer: the warehouse is stopped or gone, or the account reached its limit (D-228).
     Not asked again by itself, since each question can start a warehouse that someone stopped."""
     with _card(
-        "Gaia can't reach its data right now",
-        "Gaia keeps its drafts and decisions in Databricks, and Databricks isn't answering. Nothing you saved is "
-        "lost, and Gaia opens as usual once it answers again.",
+        "Gaia's data is unavailable",
+        "Databricks isn't responding. Saved work is safe.",
     ):
         st.info(
-            "Wait a few minutes and try again. If it stays like this, ask whoever manages Databricks to check that "
-            "the SQL warehouse Gaia uses can start, and that the account hasn't reached its usage limit."
+            "Wait a few minutes and try again. If it continues, ask your Databricks admin to check "
+            "that the SQL warehouse Gaia uses can start, and that the account hasn't reached its "
+            "usage limit."
         )
-        with st.expander("What Databricks said"):
+        with st.expander("Error from Databricks"):
             meta(e(m.no_answer))
         if st.button("Try again", type="primary", key="entry_retry", width="stretch"):
             ui._run().clear()
@@ -230,7 +227,7 @@ def _watch(m: Any, now: dict[str, Any], text: str) -> None:
             so_far = f" Started {minutes} min ago." if minutes else " Started just now."
         with st.container(key="entry_watch"):
             st.info(f"{text}{so_far}", icon=":material/progress_activity:")
-            meta("You don't need to reload. Gaia opens here by itself when it's done.")
+            meta("Gaia opens automatically when it's done.")
 
     look()
 
@@ -256,8 +253,8 @@ def finish_setup(m: Any, now: dict[str, Any]) -> None:
     """Gaia's own tables were never made."""
     with _card(
         "Finish setting up Gaia",
-        "Gaia needs a few tables of its own to keep drafts and decisions. This takes a few minutes and does not "
-        "touch your data.",
+        "Gaia needs its own tables for drafts and decisions. This takes a few minutes and does "
+        "not change your data.",
     ):
         catalog, state = m.g.cfg.state.catalog, now["state"]
         _steps(
@@ -279,7 +276,7 @@ def finish_setup(m: Any, now: dict[str, Any]) -> None:
             _watch(m, now, "Setup is running. It usually takes 2 to 3 minutes.")
             return
         if state == "failed":
-            st.error(f"Setup didn't finish. {ui._err(str(now.get('detail') or ''))}")
+            st.error(f"Setup did not finish. {ui._err(str(now.get('detail') or ''))}")
         if not m.can_finish_setup():
             st.info("Ask your Gaia admin to finish setup.")
             return
@@ -297,12 +294,12 @@ def resetting(m: Any, now: dict[str, Any]) -> None:
     """The demo is being started over: Gaia's own tables are gone and not back yet (D-195)."""
     with _card(
         "The demo is being reset",
-        "The demo data is new. Now Gaia is making its own tables again, and then you set it up from the start.",
+        "The demo data is loaded. Gaia is recreating its own tables, then first setup starts.",
     ):
         if now["state"] == "running":
-            _watch(m, now, "The reset is running. It usually takes about 9 minutes in all.")
+            _watch(m, now, "The reset is running. It usually takes about 9 minutes in total.")
             return
-        st.error(f"The reset stopped before it was done. {ui._err(str(now.get('detail') or ''))}")
+        st.error(f"The reset did not finish. {ui._err(str(now.get('detail') or ''))}")
         if not m.can_finish_setup():
             st.info("Ask your Gaia admin to continue it.")
             return

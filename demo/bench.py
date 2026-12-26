@@ -5,6 +5,8 @@ the bench is built around a cache of real answers:
 
 * ``cases`` asks one saved example of every prompt (``demo/bench_cases/<purpose>/*.json``: the context
   GAIA sends, and what a good answer must and must not say), rendered with today's template.
+* ``rules`` writes a business rule from each sentence of ``golden/rule_sentences.yaml`` and compares its rows with
+  the right ones (``rule_sentences.py``).
 * ``flow`` runs the Crunchy Fit demo end to end and scores it against ``demo/golden``.
 
 A real answer is saved under the exact prompt that produced it. A second run costs nothing, and after a
@@ -432,7 +434,7 @@ def real_backend(endpoint: str, embed_endpoint: str, response_format: str) -> Ch
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["cases", "flow", "all"])
+    ap.add_argument("what", choices=["cases", "rules", "flow", "all"])
     ap.add_argument("--endpoint", default=os.environ.get("GAIA_BENCH_ENDPOINT", ""), help="chat endpoint")
     ap.add_argument("--embed-endpoint", default="databricks-gte-large-en")
     ap.add_argument("--response-format", default="none", choices=["none", "json_object", "json_schema"])
@@ -441,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cache", default=str(ROOT / ".gaia" / "bench" / "cache"))
     ap.add_argument("--out", default=str(ROOT / ".gaia" / "bench"))
     ap.add_argument("--purpose", action="append", help="cases: only this prompt (repeatable)")
+    ap.add_argument("--case", action="append", help="rules: only this sentence (repeatable)")
     ap.add_argument("--stages", default="core", help=f"flow: run up to this stage ({', '.join(STAGES)})")
     ap.add_argument("--fake", action="store_true", help="the fake model behind the cache (to test the bench)")
     args = ap.parse_args(argv)
@@ -465,6 +468,18 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     cfg = load_config(ROOT / "demo" / "gaia.local.yaml")
+    if args.what == "rules":
+        import rule_sentences
+
+        only = set(args.case or [])
+        wanted = [c for c in rule_sentences.load() if not only or c["name"] in only]
+        got = rule_sentences.run(rule_sentences.prepare(AS_OF, SEED, backend), wanted, CallCapReached)
+        (out / "rules.json").write_text(
+            json.dumps({"usage": usage(backend), "rules": got}, indent=1, default=str)
+        )
+        print(rule_sentences.report(got))
+        print(json.dumps(usage(backend)))
+        return 0
     cases = run_cases(backend, load_cases(purposes=args.purpose), cfg.llm) if args.what != "flow" else []
     flow: dict[str, Any] = {}
     if args.what != "cases":

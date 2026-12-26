@@ -579,7 +579,7 @@ def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> N
     from gaia.ui.model import AppModel
 
     first = _app(g, monkeypatch)  # before there is a space it says what it waits for, with nothing to press
-    assert "Ask in Genie" in _words(first) and "There isn't one yet" in _words(first)
+    assert "Ask in Genie" in _words(first) and "a Genie space built from approved work" in _words(first)
     assert not first.get("link_button") and AppModel(g, ENGINEER).genie_space() == {"pending": True}
     _approved_basics(g)
     _certify(g, "Revenue", REVENUE_SQL, TXN, [{"name": "store", "expr": "LOC_NO"}])
@@ -589,8 +589,8 @@ def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> N
     at = _app(g, monkeypatch)
     words = _words(at)
     assert "Ask in Genie" in words
-    assert "Gaia keeps a Genie space written from approved work: 3 tables and 1 official KPI." in words
-    assert "Genie got 1 of 2 official KPI questions right" in words
+    assert "The Genie space covers 3 approved tables and 1 official KPI." in words
+    assert "Genie was tested with 2 questions about the official KPIs: 1 answered correctly" in words
     assert "What is Revenue by store?" in words
     (link,) = [b for b in at.get("link_button") if b.proto.label == "Open in Genie"]
     assert link.proto.url == genie.state(g)["url"]
@@ -617,7 +617,7 @@ def test_the_box_says_what_was_left_out_and_lists_each_schema_space(g, monkeypat
     genie.sync(g)
     words = _words(_app(g, monkeypatch))
     assert "2 more approved tables didn't fit in this space." in words and "One space per schema" not in words
-    assert "It keeps the tables official KPIs use, then the best described." in words
+    assert "Tables used by official KPIs come first, then those with the best descriptions." in words
     g.cfg.genie.per_schema = "auto"
     genie.sync(g)
     words = _words(_app(g, monkeypatch))
@@ -652,7 +652,7 @@ def test_a_deleted_space_offers_to_make_it_again(g, monkeypatch) -> None:
     _approve(g, "gaia_table_descriptions", asset_id=LOC)
     genie.sync(g)
     at = _app(g, monkeypatch)
-    assert "The Genie space was deleted in Databricks, so Gaia stopped keeping one." in _words(at)
+    assert "The Genie space was deleted in Databricks and is no longer updated." in _words(at)
     next(b for b in at.button if b.key == "genie_again").click().run()
     assert not at.exception, at.exception
     assert genie.state(g) is None and genie.sync(g).wrote == "created"

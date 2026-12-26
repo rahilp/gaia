@@ -125,6 +125,51 @@ def test_waiting_pages_dont_read_the_warehouse(g, monkeypatch) -> None:
     assert job_state.signature(g, {"gaia-dq-run": None}) != before
 
 
+def test_a_page_that_waits_hears_of_the_end_from_gaias_own_record(g, monkeypatch) -> None:
+    """Seen live: Databricks listed a finished run for 64 seconds more, and the page said "Being applied" so long."""
+    job = "gaia-gov-apply"
+    reads: list[int] = []
+    select = g.store.select
+    monkeypatch.setattr(g.store, "select", lambda *a, **k: (reads.append(1), select(*a, **k))[1])
+    going = {**run(job, run_id="90"), "started_at": items.now()}
+    g.runtime.active = [going]
+    before = job_state.signature(g, {job: None})
+    assert before == job_state.signature(g, {job: None}) == ((job, RUNNING, "90"),)
+    assert len(reads) == 1  # not at every look
+    record(g, job, "succeeded", items.now(), pid="90")
+    job_state.board(g).looked.clear()  # ten seconds later
+    assert job_state.signature(g, {job: None}) == ((job, "", ""),)
+    assert job_state.signature(g, {job: None}) == ((job, "", ""),) and len(reads) == 2
+    # one that waits behind it still counts, and a long run lets the warehouse sleep
+    g.runtime.active = [going, run(job, "queued", "91")]
+    job_state.forget(g)
+    assert job_state.signature(g, {job: None}) == ((job, QUEUED, "91"),)
+    g.runtime.active = [run(job, run_id="92")]
+    job_state.forget(g)
+    assert job_state.signature(g, {job: None}) == ((job, RUNNING, "92"),) and len(reads) == 2
+
+
+def test_a_module_is_on_once_its_setup_has_ended(g) -> None:
+    """Seen live: "Being turned on now" for minutes after KPIs was on again."""
+    from gaia.domain.enums import ActorType
+    from gaia.services import module_setup
+
+    items.audit(
+        g.store,
+        actor="ann@x.example",
+        actor_type=ActorType.USER,
+        entity_type="module",
+        entity_id="semantics",
+        action="install",
+        after={"job": "gaia-semantics-setup", "run_id": "93"},
+    )
+    g.runtime.status["93"] = {"state": "running"}
+    assert (module_setup.last_action(g, "semantics") or {})["state"] == "running"
+    record(g, "gaia-semantics-setup", "succeeded", items.now(), pid="93")
+    job_state.board(g).looked.clear()
+    assert (module_setup.last_action(g, "semantics") or {})["state"] == "done"
+
+
 def test_many_at_once_match_one_by_one(g) -> None:
     record(g, "gaia-dq-run", "succeeded", items.now() - timedelta(hours=2), "r1")
     record(g, "gaia-core-publish", "failed", items.now() - timedelta(hours=1), "r2")
@@ -257,9 +302,9 @@ def test_a_run_that_waits_for_a_place_isnt_called_running(g, monkeypatch) -> Non
     m: Any = SimpleNamespace(
         actor=SimpleNamespace(name="a"), usual_run=lambda *a: 60.0, active_jobs=lambda: []
     )
-    assert "Waiting" in job_status.chip(s) and "waits for a free place" in job_status.sentence(m, s)
+    assert "Waiting" in job_status.chip(s) and "waiting for capacity" in job_status.sentence(m, s)
     assert job_status.how_long(m, s) == "Once it starts, it usually takes about 1 minute."
-    assert "waiting for a free place" in job_status.why_off(s)
+    assert "Waiting for capacity" in job_status.why_off(s)
     record(g, job, "running", NOW + timedelta(minutes=7), rid="r2", pid="8")
     s = job_state.state(g, job, fresh=True)
     assert not s.waits and s.began == NOW + timedelta(minutes=7) and "Running" in job_status.chip(s)
@@ -339,7 +384,7 @@ def test_news_never_draws_the_page_again_by_itself(monkeypatch) -> None:
     assert mod.pressed == [1] and len(mod.draws) == 2
     mod.shown = True
     at.run()
-    assert "There is news on this page." in [x.value for x in at.markdown] and len(mod.draws) == 3
+    assert "This page has been updated." in [x.value for x in at.markdown] and len(mod.draws) == 3
     at.button(key=next(b.key for b in at.button if b.label == "Show it")).click().run()
     assert len(mod.draws) == 4  # drawn again, once somebody (or the browser, when nobody is busy) asks for it
     # while a draft this person asked for is being written, nothing offers to draw the page

@@ -25,8 +25,8 @@ def test_an_unfinished_row_is_named_and_blanks_are_not_saved_as_nan() -> None:
         {"name": None, "type": "string", "required": None, "business_key": None, "description": None},
     ]
     assert unfinished(rows) == [
-        "Row 2 has no name, so it isn't part of the table yet.",
-        "city has no type. Pick one.",
+        "Row 2 has no name, so it isn't included in the table yet.",
+        "city has no type. Choose one.",
     ]
     assert "nan" not in yaml_from_rows("t", "", rows) and tidy(rows[0])["description"] is None
 

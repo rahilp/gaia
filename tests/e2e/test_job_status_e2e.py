@@ -53,10 +53,10 @@ def test_a_second_start_is_refused_and_a_decision_waits_its_turn(g) -> None:
     m = AppModel(g, ENGINEER)
     g.runtime.active = [_run("gaia-dq-draft", "queued")]
     before = len(g.runtime.triggered)
-    with pytest.raises(AlreadyGoing, match="already queued"):
+    with pytest.raises(AlreadyGoing, match="Already queued"):
         m.start_job("gaia-dq-draft")
     g.runtime.active = [_run("gaia-dq-draft", "running")]
-    with pytest.raises(AlreadyGoing, match="already running"):
+    with pytest.raises(AlreadyGoing, match="Already running"):
         m.start_job("gaia-dq-draft")
     assert len(g.runtime.triggered) == before
     g.runtime.active = [_run("gaia-core-publish", "queued", "55")]
@@ -102,7 +102,7 @@ def test_the_jobs_page_shows_each_job_and_turns_a_busy_one_off(g) -> None:
     at = _page("Run")
     said = " ".join(x.value for x in at.markdown)
     assert "Queued and running now" in said and "started by ann@crunchyfit.example" in said
-    assert "By itself" in said and "When a table is newly described" in said
+    assert "Automatic" in said and "When a table is newly described" in said
     off = {b.key: b.disabled for b in at.button if str(b.key).startswith("run_")}
     assert off["run_gaia-dq-draft"] and not off["run_gaia-dq-run"]
     assert any(str(b.key) == "cancel_901" for b in at.button)
@@ -116,9 +116,9 @@ def test_the_quality_page_turns_its_own_button_off(g) -> None:
     at = _page("Quality")
     said = " ".join(x.value for x in at.markdown)
     # the platform has the run, and Gaia's own work in it hasn't begun
-    assert "waiting for a free place" in said and "You can leave this page" in said
+    assert "Waiting for capacity. Starts automatically." in said
     own = {"run_id": "r901", "job": "gaia-dq-draft", "status": "running", "started_at": datetime.now(UTC)}
     app.store.insert("gaia_runs", [own | {"platform_run_id": "901"}])
     at = _page("Quality")
     said = " ".join(x.value for x in at.markdown)
-    assert "already running" in said and "You can leave this page" in said
+    assert "Already running" in said

@@ -20,7 +20,7 @@ from gaia.domain.keys import UNTIL_FIXED
 from gaia.services.audit_view import AUTH_LABELS, FINISHED
 from gaia.ui import address, job_status, need, redraw
 from gaia.ui import screens as ui
-from gaia.ui.browse import chip, html_table, mono, panel_head
+from gaia.ui.browse import chip, html_table, mono, panel_head, windows_table
 from gaia.ui.layout import bring_into_view
 from gaia.ui.steps import lines, meta, title
 
@@ -141,7 +141,7 @@ VERB = {
     "restore_after_reject": "Went back to the version before, after a rejected change:",
     "restore_after_drift": "Went back to the version before, after an outside change:",
     "back_to_review": "Sent back to review:",
-    "back_with_its_table": "Put back, with the decision it had,",
+    "back_with_its_table": "Restored with its earlier decision:",
     "create": "Created",
     "define": "Wrote",
     "propose_formula": "Changed the formula of",
@@ -149,12 +149,12 @@ VERB = {
     "edit": "Changed",
     "change": "Changed",
     "archive": "Archived",
-    "restore": "Took back out of the archive:",
+    "restore": "Restored from the archive:",
     "start": "Started",
     "auto_start": "Started",
     "auto_retry": "Ran again:",
     "auto_gave_up": "Stopped retrying",
-    "auto_waited": "Couldn't start yet:",
+    "auto_waited": "Could not start yet:",
     "auto_approve": "Approved without a person:",
     "setup": "Set up",
     "upgrade": "Updated",
@@ -171,14 +171,14 @@ VERB = {
     "propose_requested": "Asked for suggestions for",
     "acknowledge": "Accepted a finding in",
     "seal": "Sealed",
-    "verify_passed": "Checked, all intact:",
+    "verify_passed": "Checked, no changes found:",
     "delete": "Deleted",
     "note": "Added a note to",
     "run_pipeline": "Started",
-    "test_run": "Tried on today's data:",
-    "add_match_thing": "Added something to match:",
+    "test_run": "Tested on current data:",
+    "add_match_thing": "Added records to match:",
     "baseline": "Accepted the changed columns of",
-    "baseline_versions": "Noted the columns today of",
+    "baseline_versions": "Recorded the current columns of",
     "cancel": "Stopped",
     "cancel_noop": "Tried to stop, but it had already ended:",
     "change_goal": "Changed",
@@ -194,11 +194,11 @@ VERB = {
     "drop": "Deleted old rows in",
     "drop_requested": "Asked to delete old rows in",
     "expand_rules": "Added what the rules say to",
-    "finish_setup": "Finished setting up",
+    "finish_setup": "Finished setup of",
     "fix": "Fixed",
     "focus": "Started working towards",
     "clear": "Stopped working towards",
-    "genie_again": "Asked for it to be written again:",
+    "genie_again": "Asked for a new draft of",
     "genie_check": "Checked",
     "genie_share": "Shared",
     "history_purge": "Deleted old versions in",
@@ -207,9 +207,9 @@ VERB = {
     "install": "Set up",
     "link_dq_rule": "Added a quality rule to",
     "publish_error": "Couldn't publish",
-    "written_before_change": "Recorded what Gaia had already written for",
+    "written_before_change": "Recorded earlier publishing of",
     "publish_fix": "Fixed how Gaia publishes",
-    "restored_outside": "Found it back in place outside Gaia:",
+    "restored_outside": "Found it restored outside Gaia:",
     "schema_change": "Found changed columns behind",
     "secure_failed": "Couldn't protect",
     "secured": "Protected",
@@ -219,11 +219,11 @@ VERB = {
     "test_message": "Sent a test message, from",
     "turned_down": "Didn't apply",
     "unpause": "Started again:",
-    "use": "Said where Gaia uses",
+    "use": "Set where Gaia uses",
     "waiting_for_code": "Waiting for the pipeline's code before applying",
     "withdrawn": "Took out of the catalog:",
-    "daily_archive": "Kept a copy of the day in",
-    "daily_archive_failed": "Couldn't keep a copy of the day in",
+    "daily_archive": "Archived the day in",
+    "daily_archive_failed": "Could not archive the day in",
     "archive_verify": "Checked",
     "quarantine_governance": "Protected the rows set aside by",
     "release_state": "Updated the state of",
@@ -232,14 +232,14 @@ VERB = {
     "refuse:prod": "Refused to put into production:",
     "revise:join": "Changed",
     "publish:table_comment": "Wrote to the catalog:",
-    "publish:kept_existing_comment": "Kept the text someone else had written, instead of",
-    "publish:already_loaded": "Found the rows already loaded, so did not add them again:",
+    "publish:kept_existing_comment": "Kept text written by someone else, instead of",
+    "publish:already_loaded": "Rows already loaded, not added again:",
     "withdraw:table_comment": "Took out of the catalog:",
     "use_corrected": "Switched to the corrected copy for",
     "use_loaded": "Switched back to the data as loaded for",
-    "masking_off": "Turned masking off for a while, in",
+    "masking_off": "Turned masking off temporarily, in",
     "masking_on": "Turned masking on again, in",
-    "revoke_noop": "Tried to take away, but nobody had it:",
+    "revoke_noop": "Tried to remove, but nobody had it:",
 }
 ANSWERED = {
     "blank:no_value": "the text means no value",
@@ -279,6 +279,7 @@ PLATFORM = {
     "pause_pipeline_job": "Paused a pipeline",
     "resume_pipeline_job": "Started a paused pipeline again",
     "set_column_tags": "Tagged columns in the catalog",
+    "take_back_column_tags": "Took Gaia's own tags off a column",
     "restore_metric_view": "Put a KPI back in the catalog",
     "rebuild_metric_view": "Wrote a KPI to the catalog again",
     "drop_metric_view": "Took a KPI out of the catalog",
@@ -307,6 +308,7 @@ FIRST_HALF = {
     "pipeline_impact": "Accepted the impact of",
 }
 REFUSED = {"open_app": "opening Gaia, without a role"}
+HIDDEN = "Opened with sample values hidden, because their role doesn't show values"
 OUTCOME = {"attempt": " (started)", "failed": " (failed)"}
 
 
@@ -371,6 +373,8 @@ def said(r: Row) -> str:
         if tail == "trigger_job" and (job := _job_named(target)):  # the item column says what it was for
             return f"Started a job: {job}{end}"
         return PLATFORM.get(tail, f"{humanize(tail)} in Databricks") + end
+    if action == "denied:view_values":  # nobody tried anything: the page hides them by itself
+        return HIDDEN
     if head == "denied":
         what = REFUSED.get(tail) or humanize(tail).lower()
         if tail.endswith("_same_person"):  # the reason is in the name of the step
@@ -384,6 +388,11 @@ def said(r: Row) -> str:
         return f"{half} {noun}" + end
     if head == "status" and _part(r, "before").get("status") in ON_HOLD:
         return f"Took off hold: {noun}" + end  # its table is read again, so it waits where it waited
+    was, now = _part(r, "before"), _part(r, "after")
+    if (
+        tail == "approved" and was.get("status") == "published" and was.get("version") == now.get("version")
+    ):  # what a person approved stands; Gaia only writes it to the catalog once more
+        return f"Will write to the catalog again: {noun}" + end
     if head == "status":
         return f"{STATUS_VERB.get(tail, humanize(tail) + ':')} {noun}" + end
     if (
@@ -464,12 +473,12 @@ def _why(r: Row) -> str:
 
 def _why_listed(m: AppModel) -> str:
     """Why these are listed at all, and whether that is a problem here."""
-    out = "Decisions one person made alone, or that skipped a step. They are listed so an auditor can look at them. "
+    out = "Decisions made by one person alone, or with a step skipped. "
     if m.g.cfg.review.two_people:
-        return out + "This company asks for two people, so look at each one."
+        return out + "Two-person approval is on, so review each one."
     return out + (
-        "That is allowed here: an admin may do every step, and with one admin there is nobody else to ask. To need two "
-        "people from now on, an admin turns that on in Settings, Users and roles."
+        "This is allowed because two-person approval is off. An admin can turn it on in "
+        "Settings, Users and roles."
     )
 
 
@@ -563,9 +572,9 @@ SHOWN: dict[str, Sequence[Column]] = {
     "exceptions": [
         ("When", lambda r: at(r.get("event_at"))),
         ("Who", who),
-        ("What", _what),
+        ("What", lambda r: e(said(r))),  # the reason stands beside it
         ("Item", item),
-        ("Why it's here", _why),
+        ("Reason listed", _why),
     ],
     "app_logs": [
         ("When", lambda r: at(r.get("logged_at"))),
@@ -581,12 +590,12 @@ def page() -> None:
     m = ui._model()
     head = ui._header(
         "Audit",
-        "Who did what, and when, in your time zone. Downloads use UTC. The log never shows data values.",
+        "Who did what, and when. Data values are never shown.",
     )
     if not m.can_audit():
         with contextlib.suppress(PermissionError):
             m.audit_view("changes", {})  # writes the denied:audit_view row
-        st.info("Only auditors, admins and people with the security role see the audit log.")
+        st.info("Only auditors, admins and security approvers can see the audit log.")
         return
     if m.read_only():
         head.html('<span class="gaia-ro">Read only</span>')
@@ -619,8 +628,10 @@ def page() -> None:
         "application/zip",
         key="audit_all_dl",
         icon=":material/download:",
-        help="A zip of every source for the dates on the page, with the integrity report and a manifest of sha256 "
-        "hashes. The other filters don't apply to it. To save only what you filtered, use CSV or JSON.",
+        help=(
+            "A zip of every source for the dates on the page, with the integrity report and sha256 "
+            "manifest. Other filters don't apply."
+        ),
     )
 
 
@@ -721,7 +732,7 @@ def _choice(where: Any, label: str, options: list[str], now: str, key: str, word
     return str(got or "")
 
 
-DAYS = "Whole days in UTC, the same as in the downloads. The times in the list are in your own time zone."
+DAYS = "Whole UTC days, as in the downloads. Times in the list are in your time zone."
 
 
 def _filters(m: AppModel, src: str) -> Row:
@@ -746,7 +757,7 @@ def _filters(m: AppModel, src: str) -> Row:
             ["Any", *words],
             index=words.index(now) + 1 if now in words else 0,
             key=f"audit_action_{src}",
-            help="To look for an action by its name in the download, open More filters.",
+            help="To search by the action's name in the download, open More filters.",
         )
         action = "" if got in (None, "Any") else str(got)
     mods = ["core", *[x for x in m.installed() if x != "core"]]
@@ -798,7 +809,8 @@ def _source(m: AppModel, src: str, f: Row) -> None:
         return
     except Exception as x:  # the view couldn't be logged: nothing is shown (fails closed)
         st.error(
-            f"Couldn't record this view, so nothing is shown. An admin may need to finish setup. ({ui._err(x)})"
+            "This view could not be recorded, so nothing is shown. An admin may need to finish "
+            f"setup. ({ui._err(x)})"
         )
         return
     total, rows = int(res["total"]), res["rows"]
@@ -817,11 +829,14 @@ def _source(m: AppModel, src: str, f: Row) -> None:
                 mime,
                 key=f"{key}_dl_{fmt}",
                 icon=":material/download:",
-                help="Every matching row and column (no data values). The download is logged with its sha256.",
+                help=(
+                    "All matching rows and columns, without data values. The download is logged with its "
+                    "sha256."
+                ),
             )
         if not rows:
             with st.container(key="prow_none_audit"):
-                st.markdown("Nothing matches these filters.")
+                st.markdown("No entries match these filters.")
         elif everything:
             flat = [
                 {k: (json.dumps(v, default=str) if isinstance(v, dict | list) else v) for k, v in r.items()}
@@ -867,7 +882,7 @@ def _foot(key: str, state: Row, res: Row) -> None:
             ]
             sort = st.selectbox("Sort by", ["(time)", *cols], key=f"{key}_sort", format_func=_sort_word)
             desc = st.toggle("Newest or last first", value=state["desc"], key=f"{key}_desc")
-            size = st.segmented_control("Rows on a page", [25, 50, 100], default=state["size"], key=f"{key}_size")  # fmt: skip
+            size = st.segmented_control("Rows per page", [25, 50, 100], default=state["size"], key=f"{key}_size")  # fmt: skip
             new = {"sort": None if sort == "(time)" else sort, "desc": desc, "size": int(size or 50)}
             if any(state[k] != v for k, v in new.items()):
                 state.update(new, page=1)
@@ -913,14 +928,14 @@ def _people(m: AppModel) -> None:
         ["Name", "", "Can do"],
         [[f"<b>{e(x['name'])}</b>", e(sp._who(m, x)), sp._held(x)] for x in held],
     )
-    st.caption("An admin changes these in Settings → Users and roles. Every change is in What happened.")
+    st.caption("Admins change these in Settings → Users and roles.")
 
 
 def _integrity(m: AppModel) -> None:
     try:
         d = m.audit_integrity()
     except Exception as x:
-        st.error(f"Couldn't record this view, so nothing is shown. ({ui._err(x)})")
+        st.error(f"This view could not be recorded, so nothing is shown. ({ui._err(x)})")
         return
     last, seals, mask = d.get("last_verify") or {}, d.get("seals") or {}, d.get("masking") or {}
     found, accepted = d.get("open_findings") or [], d.get("accepted") or []
@@ -980,8 +995,9 @@ def _integrity(m: AppModel) -> None:
         _list("Unconfirmed changes", "loose", ["Kind", "Item", "What"],
               [[e(humanize(x.get("kind"))), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in loose])  # fmt: skip
     if notes:  # reported by the last check without failing it: stuck runs, items that differ from the log
+        plain = _notices(m, notes)
         _list("Notices from the last check", "notices", ["Kind", "Item", "What"],
-              [[e(humanize(x.get("kind"))), mono(x.get("subject")), e(str(x.get("detail") or ""))] for x in notes])  # fmt: skip
+              [[e(humanize(x.get("kind"))), mono(x.get("subject")), says] for x, says in zip(notes, plain, strict=True)])  # fmt: skip
     if accepted:
         with st.expander(f"Accepted findings ({len(accepted)})"):
             ui._table(ui._df(accepted, ["kind", "table", "detail", "acked_by", "acked_at"]))
@@ -989,9 +1005,7 @@ def _integrity(m: AppModel) -> None:
         with st.expander(
             f"Times masking was turned off ({sum(1 for w in windows if w.get('state') == 'off')})"
         ):
-            ui._table(
-                ui._df(windows, ["recorded_at", "state", "actor", "reason", "expires_at", "ended_reason"])
-            )
+            st.markdown(windows_table(windows), unsafe_allow_html=True)
     name = f"gaia_audit_integrity_{_stamp()}.json"
     ui._download(
         st.container(horizontal=True),
@@ -1002,6 +1016,46 @@ def _integrity(m: AppModel) -> None:
         key="audit_integrity_dl",
         icon=":material/download:",
     )
+
+
+# How audit_chain says that a change without a recorded outcome was settled: one change, or several of one run
+SETTLED = re.compile(
+    r"(?P<who>\S+) started (?P<action>\S+) on (?:(?P<n>\d+) (?P<kinds>\w+) items between (?P<from>.+?) and .+?"
+    r"|(?P<kind>\w+) (?P<id>\S+) at (?P<at>.+?)), and no outcome was recorded\. (?:It|They) (?P<landed>landed|didn't land): "
+)
+
+
+def _notices(m: AppModel, notes: list[Row]) -> list[str]:
+    """Each notice as HTML. A change that was cut off is said in the words of the rest of this page, with the item's
+    name; the whole text is there on hover and in the download."""
+    found = [SETTLED.match(str(x.get("detail") or "")) for x in notes]
+    names = m.audit_item_names(
+        [{"entity_type": f["kind"], "entity_id": f["id"]} for f in found if f and f["id"]]
+    )
+    out = []
+    for x, f in zip(notes, found, strict=True):
+        text_ = str(x.get("detail") or "")
+        if not f:
+            out.append(e(text_))
+            continue
+        did = said({"entity_type": f["kind"] or f["kinds"], "action": f["action"]})
+        what = (
+            f"{e(f['n'])} times, from {at(f['from'])}"
+            if f["n"]
+            else f"<b>{e(names.get((f['kind'], f['id'])) or f['id'])}</b>, {at(f['at'])}"
+        )
+        end = (
+            "The change was saved."
+            if f["landed"] == "landed"
+            else "That attempt wasn't saved, but the next one was."
+            if "saved again" in text_
+            else "The change wasn't saved. Make it again if you still need it."
+        )
+        out.append(
+            f'<span title="{e(text_, quote=True)}">{who({"actor": f["who"]})}: '
+            f"{e(did[:1].lower() + did[1:])}, {what}. The result wasn't recorded. {end}</span>"
+        )
+    return out
 
 
 def _first_up(x: str) -> str:
@@ -1017,16 +1071,22 @@ def _verdict(last: Row, found: list[Row], accepted: list[Row], seals: Row) -> No
         key, icon, says = "warnstrip_log", "schedule", "The log hasn't been checked yet."
     elif last.get("passed") and not found and sealed <= 0:
         key, icon = "warnstrip_log", "schedule"
-        says = "No entry is sealed yet, so Gaia can't tell whether the log was changed. Seals start a few hours after an entry is written."
+        says = (
+            "No entries are sealed yet, so changes to the log can't be detected. Entries are sealed "
+            "a few hours after they are written."
+        )
         if seals.get("to_at"):  # this check ran first, then wrote the seal
             upto, n = ui._near(seals["to_at"]), int(seals.get("count") or 1)
             before = n - int(seals.get("empty") or 0) - 1  # seals before this one that hold entries
             if n > int(seals.get("empty") or 0) and before <= 0:
-                says = f"Gaia sealed entries of the log for the first time, up to {upto}. The next check compares them with that seal."
+                says = f"First entries sealed, up to {upto}. The next check compares them with that seal."
                 if n > 1:
-                    says += f" The {'seal' if n == 2 else f'{n - 1} seals'} before it held no entries, because none were old enough."
+                    says += f" The {'seal' if n == 2 else f'{n - 1} seals'} before it held no entries."
             elif before > 0:
-                says = f"The log is sealed up to {upto}. The last check found nothing to compare yet, and the next one compares it with the seals."
+                says = (
+                    f"The log is sealed up to {upto}. The last check had nothing to compare. The next one "
+                    "compares it with the seals."
+                )
         if accepted:
             says = f"The last check found nothing new, apart from {apart}. {says}"
     elif last.get("passed") and not found:
@@ -1043,12 +1103,15 @@ def _verdict(last: Row, found: list[Row], accepted: list[Row], seals: Row) -> No
         says = f"The last check found {n} problem{'' if n == 1 else 's'}, {when}. "
         if since and since >= n:  # nothing is sealed until a check has passed, so this isn't "intact" yet
             icon = "schedule"
-            says += f"{'It is' if n == 1 else 'All are'} accepted now. Once the next check passes, Gaia seals what is due."
+            says += (
+                f"{'It is' if n == 1 else 'All are'} now accepted. New entries are sealed once the next "
+                "check passes."
+            )
         elif since:
             says += f"{since} {'is' if since == 1 else 'are'} accepted since. "
-            says += "Look at the rest below." if found else "The next check lists the rest."
+            says += "Review the rest below." if found else "The next check lists the rest."
         else:
-            says += "Look at each one below."
+            says += "Review each one below."
     with st.container(key=key):
         st.markdown(f'<span class="gmi" aria-hidden="true">{icon}</span> {e(says)}', unsafe_allow_html=True)
 
@@ -1118,7 +1181,7 @@ def _check_files(m: AppModel, names: list[str]) -> None:
             st.error(ui._err(x))
             return
         if res["ok"]:
-            st.success(f"{pick}: every file matches its manifest and seal.")
+            st.success(f"{pick}: all files match their manifest and seal.")
         else:
             st.error(f"{pick}: {len(res['problems'])} problem{'' if len(res['problems']) == 1 else 's'}.")
             st.markdown("\n".join(f"- {e(p)}" for p in res["problems"][:20]))
@@ -1132,20 +1195,20 @@ def _accept(m: AppModel, found: list[Row]) -> None:
             format_func=_finding_name,
             key="ack_pick",
         )
-        reason = st.text_area("Why is it accepted? This goes in the audit log.", key="ack_reason", height=80)
+        reason = st.text_area("Reason for accepting (saved in the audit log)", key="ack_reason", height=80)
         meta(
-            "Gaia then checks the whole log again by itself."
+            "The whole log is then checked again automatically."
             if len(found) == 1
-            else "Once the last one is accepted, Gaia checks the whole log again by itself."
+            else "After the last one is accepted, the whole log is checked again automatically."
         )
         if need.button("Accept finding", type="primary", key="ack_go", needs=reason):
             try:
-                with st.spinner("Making sure it's still there, then saving. This can take a minute…"):
+                with st.spinner("Confirming the finding and saving. This can take a minute…"):
                     left = m.acknowledge_finding(str(pick.get("finding_id") or ""), reason)["left"]
             except (ui.PermissionDenied, PermissionError, ValueError) as x:
                 st.error(ui._err(x))
             else:
-                says = f"Accepted. {left} left to look at." if left else _check_again(m)
+                says = f"Accepted. {left} left to review." if left else _check_again(m)
                 redraw.forget(("ack_reason",))  # the next finding needs a reason of its own
                 ui._run().clear()
                 ui._done(says)
@@ -1165,5 +1228,5 @@ def _check_again(m: AppModel) -> str:
         log.warning("couldn't start the audit check after an acceptance: %s", x)
         run = None
     if run:
-        return "Accepted. Gaia is checking the whole log now, which takes a few minutes. You can leave this page."
+        return "Accepted. The whole log is being checked, which takes a few minutes."
     return "Accepted. Press Check the log now to check the whole log again."

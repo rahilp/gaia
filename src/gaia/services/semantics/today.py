@@ -145,6 +145,63 @@ def is_share(sql: str) -> bool:
     return bool(top) and under == "rows"
 
 
+def _number(x: Any) -> float | None:
+    """A number written in a formula, however it is written: 100, 100.0, 100.00 or 1e2."""
+    if not isinstance(x, exp.Literal) or x.is_string:
+        return None
+    try:
+        return float(x.name)
+    except ValueError:
+        return None
+
+
+def _in_percent(n: Any) -> bool:
+    """Whether every value this CASE or IF gives is 0 or 100, like ``one_or_nothing`` in percent."""
+    if isinstance(n, exp.Case):
+        ends = [*(x.args.get("true") for x in n.args.get("ifs") or []), n.args.get("default")]
+    else:
+        ends = [n.args.get("true"), n.args.get("false")]
+    said = [bare(x) for x in ends if x is not None]
+    return all(isinstance(x, exp.Null) or _number(x) in (0, 100) for x in said)
+
+
+def _scale(x: Any) -> int:
+    """1 when this number multiplies the result of its formula by 100, -1 when it divides it by 100, else 0. The
+    100 of "weight > 100" is only what rows are compared with."""
+    much = _number(x)
+    if much not in (100, 0.01):
+        return 0
+    n, up = x, x.parent
+    while isinstance(up, exp.Paren | exp.Cast | exp.TryCast):
+        n, up = up, up.parent
+    by = 0
+    if isinstance(up, exp.Mul) or (isinstance(up, exp.Div) and up.expression is n):
+        by = 1 if isinstance(up, exp.Mul) == (much == 100) else -1
+        n, up = up, up.parent
+    elif isinstance(up, exp.If | exp.Case) and much == 100 and n is not up.this:
+        case = up.parent if isinstance(up, exp.If) and isinstance(up.parent, exp.Case) else up
+        by, n, up = int(_in_percent(case)), case, case.parent
+    while up is not None:
+        if isinstance(up, exp.Predicate | exp.Where):
+            return 0
+        if isinstance(up, exp.Div | exp.SafeDivide) and up.expression is n:
+            by = -by
+        n, up = up, up.parent
+    return by
+
+
+def _times_hundred(tree: Any) -> bool:
+    return sum(_scale(x) for x in tree.find_all(exp.Literal)) > 0
+
+
+def in_percent(sql: str) -> bool:
+    """Whether a formula multiplies by 100 itself, so that its 0.4 is 0.4%."""
+    try:
+        return _times_hundred(sqlglot.parse_one(sql, dialect="databricks"))
+    except Exception:
+        return False
+
+
 def is_fraction(sql: str) -> bool:
     """Whether a formula divides a part by its whole and doesn't multiply by 100 itself, so that 0.12 is 12%. An
     average of percentages (a sum over a count, or weighted by what it is divided by) is in percent already."""
@@ -152,7 +209,7 @@ def is_fraction(sql: str) -> bool:
         tree = bare(sqlglot.parse_one(sql, dialect="databricks"))
     except Exception:
         return False
-    hundred = any(x.name in ("100", "100.0") for x in tree.find_all(exp.Literal))
+    hundred = _times_hundred(tree)
     if is_share(sql):
         return True
     if isinstance(tree, exp.Add | exp.Sub):  # 1 - cost / sales
@@ -179,6 +236,7 @@ def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:
     part = 0 <= v <= 1 and bool(_SHARE & set(re.findall(r"[a-z]+", name.lower())))
     if unit.startswith(f"{PERCENT} "):  # "% of sales"
         return f"{say(value, name, sql, PERCENT)}{unit[1:]}"
+    part = part and not in_percent(sql)
     if unit in ("", PERCENT) and (
         part or (0 <= v <= 1 and sql and is_share(sql)) or (unit and is_fraction(sql))
     ):
@@ -190,14 +248,22 @@ def say(value: Any, name: str = "", sql: str = "", unit: str = "") -> str:
 
 
 COPIES_NEXT = {
-    "use": "The correction that drops them is approved. Now this table's KPIs have to use the corrected data",
-    "approve": "The correction that drops them is ready. Approve it, and this table's KPIs can use the corrected data",
-    "again": "Someone turned down the correction that drops them. Open it to bring it back",
-    "rule": "Approve the rule that says the ID of this table is unique first. Gaia then drafts the correction that drops "
-    "the copies",
-    "run": "Gaia drafts the correction that drops them when it next checks this table",
-    "draft": "The table first needs a rule that says its ID is unique. Gaia then drafts the correction that drops the "
-    "copies",
+    "use": (
+        "The correction that drops them is approved. This table's KPIs now need to use the corrected data"
+    ),
+    "approve": (
+        "The correction that drops them is ready. Approve it so this table's KPIs can use the corrected data"
+    ),
+    "again": "The correction that drops them was rejected. Open it to bring it back",
+    "rule": (
+        "First approve the rule that says this table's ID is unique. The correction that drops "
+        "the copies is drafted next"
+    ),
+    "run": "The correction that drops them is drafted at the next check of this table",
+    "draft": (
+        "The table first needs a rule that says its ID is unique. The correction that drops the "
+        "copies is drafted next"
+    ),
 }
 
 
@@ -268,6 +334,15 @@ def kind_of(name: str, sql: str = "") -> str:
     except Exception:
         tree = None
     return KIND_AVERAGE if isinstance(tree, exp.Avg | exp.Div) else KIND_TOTAL
+
+
+def same_words(a: str, b: str) -> int:
+    """How two KPI names compare without the words that say how it is counted: 2 the same words, 1 ``a`` has all of
+    ``b`` and more, else 0."""
+    from gaia.domain.unfamiliar import words
+
+    mine, theirs = ({w.lower() for w in words(x)} - _FILLER for x in (a, b))
+    return 0 if not theirs else 2 if mine == theirs else int(mine > theirs)
 
 
 def same_as_official(name: str, asset: str, kpis: Sequence[Row], sql: str = "") -> Row | None:

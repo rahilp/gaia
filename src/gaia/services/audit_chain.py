@@ -1964,7 +1964,7 @@ def acknowledge(
             exc=NotAdmin,
         )
     if not reason.strip():
-        raise ValueError("Say why this finding is accepted. It goes in the audit log.")
+        raise ValueError("Enter why this finding is accepted. It is saved in the audit log.")
     res = verify(
         store,
         lag=lag,
@@ -1977,7 +1977,7 @@ def acknowledge(
     f = {x.finding_id: x for x in res.findings}.get(fid)
     if f is None:
         raise ValueError(
-            f"Finding {fid} didn't show up when Gaia checked again. Run 'Check audit log now', then try again."
+            f"Finding {fid} was not found when checked again. Run 'Check audit log now', then try again."
         )
     if f.acknowledged:  # accepted before, by this person or another: one acceptance is enough
         return f

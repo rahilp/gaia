@@ -77,7 +77,7 @@ def test_only_security_or_an_admin_approves(g) -> None:
         with pytest.raises(PermissionError):
             AppModel(g, who).approve("gov_control", cid)
     m = AppModel(g, SEC)
-    with pytest.raises(ValueError, match="exactly as shown"):
+    with pytest.raises(ValueError, match="can't be edited here"):
         m.approve("gov_control", cid, edits={"summary": "x"})
     with pytest.raises(ValueError):
         m.approve("gov_control", cid, on_behalf={"acting_for": "CISO", "evidence_ref": "mail"})
@@ -211,7 +211,7 @@ def test_proposals_need_a_role_a_reason_and_a_group(g) -> None:
     with pytest.raises(PermissionError):
         AppModel(g, VIEWER).propose_control("owner", CUST, {"group": "x"}, "why")
     m = AppModel(g, ENGINEER)
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter a reason"):
         m.propose_control("owner", CUST, {"group": "x"}, " ")
     with pytest.raises(ValueError, match="groups only"):
         m.propose_control("grant", CUST, {"group": "ana@x.example", "privilege": "SELECT"}, "why")
@@ -406,8 +406,10 @@ def test_governance_screens(cfg, demo_data, tmp_path, monkeypatch) -> None:
         at.session_state["wizard_governance"] = 1
         at.run()
         said = " ".join(m.value for m in at.markdown)
-        assert not at.exception and "couldn't check 1 table, so this page can't say yet" in said.replace(
-            "&#x27;", "'"
+        assert (
+            not at.exception
+            and "1 table couldn't be checked, so what is exposed isn't known yet"
+            in said.replace("&#x27;", "'")
         )
         assert "cannot be resolved" in said and "stacktrace" not in said
     finally:
@@ -586,7 +588,7 @@ def test_step_four_shows_a_removal_that_waits_to_be_applied(g) -> None:
     gov_ = m.governance()
     assert len(gov_["applying"]) == len(gov_["in_place"]) == 1
     at = _page(g, m, 3)
-    assert "Being taken off" in _words(at) and [b.key for b in at.button].count(f"kept_{cid}") == 1
+    assert "Being removed" in _words(at) and [b.key for b in at.button].count(f"kept_{cid}") == 1
 
 
 def test_a_mask_taken_off_is_listed_and_can_be_put_back(g) -> None:
@@ -624,7 +626,10 @@ def test_the_first_step_never_suggests_a_name_databricks_does_not_know(g, monkey
     who = m.steps("governance")[0]
     assert not who.done and who.status == "Check who sees real values"
     at = _page(g, m, 0)
-    assert "gone@x.example" in _words(at) and "Databricks has no person or group" in _words(at)
+    assert "gone@x.example" in _words(at) and "was not found as a person or group" in _words(at)
+    approve = next(x for x in at.multiselect if x.key == "gw_approvers")
+    assert approve.value == [admin] and "gone@x.example" not in approve.options
+    assert "as approver and entered it under Who decides" in _words(at)
     note = next(x for x in at.text_input if x.key == "gw_note")
     assert note.value == ""  # it was set up before
     clear = next(x for x in at.multiselect if x.key == "gw_clear")
@@ -705,7 +710,7 @@ def test_a_mask_that_says_something_old_is_never_approved(g) -> None:
     admin = AppModel(g, Actor(name=g.admin_principal()))
     cid = _row(g, "mask", "C_EML")["control_id"]
     g.cfg.governance.clear_groups = ["hr"]
-    with pytest.raises(ValueError, match="Look at it again"):
+    with pytest.raises(ValueError, match="Review it again"):
         admin.approve("gov_control", cid)
     assert "hr" in _row(g, "mask", "C_EML")["summary"] and "c_eml" not in _live(g).masks
     admin.approve("gov_control", cid)
@@ -748,8 +753,8 @@ def test_a_change_a_person_asked_for_has_no_percentage(g) -> None:
 def test_old_words_about_a_decision_do_not_hide_the_changes(g) -> None:
     job_scan(g)
     m = AppModel(g, Actor(name=g.admin_principal()))
-    assert "wiz_gov_said" in _page(g, m, 2, wiz_gov_said="Rejected: Mask ST_CD.").session_state
-    assert "wiz_gov_said" not in _page(g, m, 3, wiz_gov_said="Rejected: Mask ST_CD.").session_state
+    assert "wiz_gov_said" in _page(g, m, 2, wiz_gov_said="Rejected: Mask LST_NM.").session_state
+    assert "wiz_gov_said" not in _page(g, m, 3, wiz_gov_said="Rejected: Mask LST_NM.").session_state
 
 
 def test_only_a_birth_date_warns_about_birth_years(g) -> None:
@@ -817,7 +822,7 @@ def test_the_numbers_of_the_last_check_add_up(g) -> None:
     assert sum(stats.unmasked_as.values()) + stats.protected_columns == stats.sensitive_columns
     job_scan(g)
     said = _words(_page(g, m, 1))
-    assert "1 taken off again by people, 1 turned down" in said
+    assert "1 removed again by people, 1 rejected" in said
 
 
 def test_after_a_no_the_page_says_where_the_change_is(g) -> None:
@@ -825,7 +830,7 @@ def test_after_a_no_the_page_says_where_the_change_is(g) -> None:
     m = AppModel(g, Actor(name=g.admin_principal()))
     cid = _row(g, "mask", "C_EML")["control_id"]
     m.reject("gov_control", _row(g, "mask", "FST_NM")["control_id"], "no")
-    assert "Turned down" in m.where_rejected(_row(g, "mask", "FST_NM")["control_id"], "Mask FST_NM")
+    assert "under Rejected" in m.where_rejected(_row(g, "mask", "FST_NM")["control_id"], "Mask FST_NM")
     m.approve("gov_control", cid)
     m.propose_control_removal(cid, "not needed")
     m.reject("gov_control", cid, "keep it")
@@ -856,3 +861,105 @@ def test_what_every_change_says_is_said_once() -> None:
     )
     assert _same_ending([f"{a} {tail}", f"{b} {tail}"]) == ([a, b], tail)
     assert _same_ending([a, a]) == ([a, a], "") and _same_ending([f"{a} {tail}"]) == ([f"{a} {tail}"], "")
+
+
+def test_a_person_taken_out_of_who_sees_real_values_is_followed_at_once(g) -> None:
+    """The masks in place still name them until each change is approved, and the page says so."""
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    both = {"clear_groups": ["member-care", "pat@crunchyfit.example"], "policy_schema": "gaia_demo.policies"}
+    admin.save_settings("governance", both, "start")
+    job_scan(g)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    admin.approve("gov_control", cid)
+    chosen = admin.propose_control(
+        "mask",
+        CUST,
+        {"column": "LST_NM", "strategy": "redact", "groups": ["pat@crunchyfit.example"]},
+        "asked",
+    )["control_id"]
+    admin.approve("gov_control", chosen)
+    assert admin.still_sees()["old"] == [] and admin.named_in_masks("pat@crunchyfit.example") == 2
+    before = _live(g).masks["c_eml"].body
+    assert "pat@crunchyfit.example" in str(before)
+
+    admin.save_settings("governance", {"clear_groups": ["member-care"]}, "pat moved on")
+    row = _row(g, "mask", "C_EML")
+    assert row["status"] == "proposed" and "pat@crunchyfit.example" not in row["statements_json"]
+    assert any(
+        "pat@crunchyfit.example still sees real values here" in x for x in json.loads(row["evidence_json"])
+    )
+    assert _live(g).masks["c_eml"].body == before  # nothing applies without approval
+    said = admin.still_sees()
+    assert said["old"] == [
+        {"who": ["pat@crunchyfit.example"], "asset": CUST, "column": "C_EML", "waits": True}
+    ]
+    assert [x["column"] for x in said["chosen"]] == ["LST_NM"]  # chosen for that column: it stays
+
+    n = _row(g, "mask", "C_EML")["version"]
+    admin.save_settings("governance", {"broad_groups": ["everybody"]}, "something else")
+    assert _row(g, "mask", "C_EML")["version"] == n
+    admin.approve("gov_control", cid)
+    assert "pat@crunchyfit.example" not in str(_live(g).masks["c_eml"].body)
+    assert admin.still_sees()["old"] == []
+
+
+def test_a_change_made_outside_gaia_is_said_in_words(g) -> None:
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    job_scan(g)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    admin.approve("gov_control", cid)
+    g.governance_ops.platform.set_governance(CUST, {"masks": {}}, actor="someone")
+    job_scan(g)
+    said = json.loads(_row(g, "mask", "C_EML")["evidence_json"])
+    assert "Now: C_EML has no mask, so everyone who can read the table sees its values." in said
+    assert not any("{" in x for x in said)
+    assert any("undone outside Gaia" in t["title"] for t in admin.needs_you(admin.command()))
+
+
+def test_taking_a_mask_off_shows_what_gaia_knows_beside_the_reason(g) -> None:
+    from gaia.ui import asks
+
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    assert "People may see less" in asks.ask_for("gov_control", _row(g, "mask", "C_EML")).approve
+    m.approve("gov_control", cid)
+    assert m.item("gov_control", cid)["control"]["impact"]["warnings"] == [
+        w for w in m.item("gov_control", cid)["control"]["impact"]["warnings"] if "recommends" not in w
+    ]
+    AppModel(g, ENGINEER).propose_control_removal(cid, "a test")
+    row = _row(g, "mask", "C_EML")
+    said = m.item("gov_control", cid)["control"]["impact"]
+    assert said["warnings"][0].startswith(
+        "This column holds email addresses. Gaia recommends keeping the mask"
+    )
+    assert "days" in said
+    ask = asks.ask_for("gov_control", row)
+    assert "see the real values again" in ask.question and "stays in place" in ask.reject
+    assert "see less" not in ask.approve
+    assert "recommends keeping the mask" in _words(_page(g, m, 2))
+
+
+def test_a_mask_in_place_says_so_where_its_removal_is_asked_for(g) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    job_scan(g)
+    m = AppModel(g, SEC)
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+
+    def page() -> None:
+        import streamlit as st
+
+        from gaia.ui import screens as ui
+
+        ss = st.session_state
+        d = ss["m"].item("gov_control", ss["cid"])
+        ui._decided_control(ss["m"], ss["cid"], d["row"], d["control"])
+
+    at = AppTest.from_function(page, default_timeout=60)
+    at.session_state["m"], at.session_state["cid"] = m, cid
+    at.run()
+    assert not at.exception, at.exception
+    assert "The mask stays in place until its removal is approved" in _words(at)
+    assert "Nothing changes yet" not in _words(at)

@@ -146,7 +146,7 @@ def test_full_refresh_of_history_needs_the_owner_too(ch) -> None:
     assert not spec.dataset("erp2_account_ch").resettable()
     with pytest.raises(PermissionError):
         release.full_refresh(g, PID, ["erp2_account_ch"], OWNER)  # owners don't run refreshes
-    with pytest.raises(release.ReleaseError, match="loses older history"):
+    with pytest.raises(release.ReleaseError, match="Older history is lost"):
         release.full_refresh(g, PID, ["erp2_account_ch"], ENGINEER)
     with pytest.raises(PermissionError):  # an engineer can't stand in for the owner
         release.approve_full_refresh(g, PID, ["erp2_account_ch"], ENGINEER)
@@ -266,6 +266,9 @@ def test_ci_deploy_is_released_or_drifted(ch) -> None:
     g, _ = ch
     g.cfg.pipelines.prod_deploy = "git"
     g.cfg.pipelines.prod_schema = "gaia_demo.curated_prod_ch"
+    with pytest.raises(release.ReleaseError, match="Deploy this version to dev"):
+        release.promote(g, PID, ADMIN)  # the edit somebody kept above never ran
+    assert release.deploy_dev(g, PID, timeout_s=60).ok
     out = release.promote(g, PID, ADMIN)
     g.extras["git_ops"].merge(out.pr_url)
     release.sync_release(g, PID)

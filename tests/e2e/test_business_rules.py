@@ -239,7 +239,7 @@ def test_app_model_rules_library(rg) -> None:
     from gaia.ui.model import AppModel
 
     eng = AppModel(rg, ENGINEER)
-    with pytest.raises(ValueError, match="Say which column code is"):
+    with pytest.raises(ValueError, match="Choose which column code is"):
         eng.propose_business_rule(
             "Paying member", "Members on a paid plan.", "classification", "{code} = 'P'", [], ""
         )
@@ -307,7 +307,7 @@ def test_who_approved_the_words_is_told_someone_else_checks_the_sql(rg) -> None:
     half = first.approve("business_rule", rid)
     assert first.wrote("business_rule", half) and not other.wrote("business_rule", half)
     assert first.wrote("business_rule", {"item_id": rid})  # as the queue lists it
-    assert "You approved the words" in asks.yours(half)
+    assert "You approved the wording" in asks.yours(half)
     done = other.approve("business_rule", rid)
     assert not first.wrote("business_rule", done)
 

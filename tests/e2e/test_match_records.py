@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from gaia.services import items
 from gaia.services.job_state import RUNNING, JobState
 from gaia.services.matching import sets, writer
 from gaia.services.review import PermissionDenied
+from gaia.ui.matches import _goes_back
 from gaia.ui.model import AppModel
 
 pytestmark = pytest.mark.spark
@@ -230,6 +232,15 @@ def test_from_the_first_look_to_the_table_and_a_persons_answers(g, seen):
     assert after["T3"] == after["102"] and {k: after[k] for k in ("T1", "T2", "T4")} == {k: ids[k] for k in ("T1", "T2", "T4")}  # fmt: skip
     assert m.matches()["sets"][0]["undelivered"] == 0
 
+    # Taken back: one more unclear pair again, and step 3 says what happens to the two records
+    unclear = m.matches()["sets"][0]["unclear"]
+    m.decide_match(p["pair_id"], "open")
+    s = m.matches()["sets"][0]
+    assert s["unclear"] == unclear + 1
+    said = _goes_back(m, sid, s["in_use"]["written_at"])
+    assert "1 answer you took back no longer counts" in said and "separate IDs again" in said
+    m.decide_match(p["pair_id"], "same")
+
     # "Different" beats a rule people approved, and taking it back brings the rule's answer back
     joined = {str(x["left_rid"]): x for x in m.match_pairs(sid, "joined")}
     assert joined
@@ -338,8 +349,15 @@ def test_answers_that_are_not_in_the_table_are_counted(g, monkeypatch):
     job_match(g, target=sid)
     assert len(set(_table(g, target).values())) == n + 1
     assert m.matches()["sets"][0]["undelivered"] == 0
+    never = next(p for p in m.match_pairs(sid, "joined") if p["pair_id"] != x["pair_id"])
+    m.decide_match(never["pair_id"], "different")  # given and taken back since: the table never had it
+    m.decide_match(never["pair_id"], "open")
+    assert _goes_back(m, sid, m.matches()["sets"][0]["in_use"]["written_at"]) == ""
     m.decide_match(x["pair_id"], "open")  # taking it back isn't in the table either
-    assert m.matches()["sets"][0]["undelivered"] == 1
+    s = m.matches()["sets"][0]
+    assert s["undelivered"] == 2
+    written = s["in_use"]["written_at"]
+    assert "1 pair you had separated will share one ID again" in _goes_back(m, sid, written)
     job_match(g, target=sid)
     assert len(set(_table(g, target).values())) == n
     assert m.matches()["sets"][0]["undelivered"] == 0
@@ -468,7 +486,7 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
 
     next(b for b in page.button if b.label == "Approve the rules").click().run()
     # Then the pair. Gaia says its guess, neither button stands out, and saying whether a hidden column is personal is optional.
-    assert _main(page) == [] and "Look both records up in your systems" in _says(page)
+    assert _main(page) == [] and "Look up both records in your systems" in _says(page)
     assert {"Same", "Different", "Say if Description in Werk is personal"} <= {b.label for b in page.button}
     assert "<b>Description</b> is the same, but <b>Contact email</b> is different" in _says(page)
     assert "Gaia’s best guess: <b>" in _says(page)
@@ -486,7 +504,7 @@ def test_the_page_asks_for_one_thing_at_a_time(g, page):
     seen = len(g.store.select("gaia_access_log"))
     next(b for b in page.button if b.label == "Same").click().run()
     assert len(g.store.select("gaia_access_log")) == seen  # the answered pair isn't read once more
-    assert m.match_pairs(sid, "same") and "Gaia is writing the matches" in _says(page)
+    assert m.match_pairs(sid, "same") and "Writing the matches" in _says(page)
     assert "are in one table only" not in _says(page)
     job_match(g, target=sid)
     page.run()
@@ -533,7 +551,7 @@ def test_a_button_elsewhere_opens_the_step_it_names(g, page):
     sid = page.session_state["match_set"]
     page.session_state[f"wizard_match_{sid}"] = 2
     page.run()
-    assert "Nothing to use yet" in _says(page)
+    assert "No matches yet" in _says(page)
     page.session_state["_handoff"] = {
         "screen": "Match records",
         "kw": {"match_set": sid, "match_step": 1, "quiet": True},
@@ -563,7 +581,7 @@ def test_rules_that_were_turned_down_leave_nothing_to_answer(g, page):
     (s,) = m.matches()["sets"]
     assert (s["open"], s["unclear"], s["off"]) == (0, 0, True)
     page.run()
-    assert "nobody has to answer" in _says(page) and "Are these two records" not in _says(page)
+    assert "no answers are needed" in _says(page) and "Are these two records" not in _says(page)
     assert ">Nothing to answer<" in _says(page) and "Same" not in [b.label for b in page.button]
 
 
@@ -577,7 +595,7 @@ def test_taking_back_an_answer_says_what_the_pair_goes_back_to(g, page, monkeypa
     pair = m.match_pairs(sid, "joined")[0]["pair_id"]
     matches._answer(m, pair, "different")
     matches._answer(m, pair, "open", again=True)
-    assert said[-1] == "The answer is taken back. The rules match these two again."
+    assert said[-1] == "Answer removed. The rules match these two again."
     assert pair in {p["pair_id"] for p in m.match_pairs(sid, "joined")}
 
 
@@ -672,7 +690,7 @@ def test_a_no_leaves_the_rule_out_and_a_contradicted_rule_offers_no_yes(g, page)
     sid = page.session_state["match_set"]
     _doubt(g, sid, off=True)
     page.run()
-    assert len(page.radio[0].options) == 2 and "differ in most other things" in _says(page)
+    assert len(page.radio[0].options) == 2 and "differ in most other details" in _says(page)
     page.radio[0].set_value("no").run()
     _press(page, "Save my answer")
     plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
@@ -687,7 +705,7 @@ def test_pairs_with_one_reason_can_be_answered_at_once(g, page):
     for _ in range(2):  # the pair of the other rule may come first
         if "They are always the same" not in [b.label for b in page.button]:
             _press(page, "Not sure, skip")
-    assert "2 of these pairs are here for the same reason: Part number is the same" in _says(page)
+    assert "2 of these pairs share one reason: Part number is the same" in _says(page)
     _press(page, "They are always the same")
     plan = json.loads(items.get_current(g.store, "match_set", sid)["plan_json"])
     assert plan["rules"][0]["outcome"] == "same"
@@ -730,8 +748,8 @@ def test_while_the_rules_are_checked_there_is_nothing_to_press(g, page, monkeypa
     assert _main(page) == ["Check the rules now"] and "checked yet" in _says(page)
     monkeypatch.setattr(AppModel, "job_state", lambda self, job, params=None: JobState(job, RUNNING))
     page.run()
-    assert _main(page) == [] and "Gaia is trying the rules on your data" in _says(page)
-    assert "already running" not in _says(page) and "Press" not in _says(page)
+    assert _main(page) == [] and "The rules are being tested on your data" in _says(page)
+    assert "Already running" not in _says(page) and "Press" not in _says(page)
 
 
 def test_any_pair_can_be_opened_from_the_list(g, page):
@@ -1045,3 +1063,93 @@ columns:
         "gaia_mappings", {"source_refs_json": only}, {"target_column": "part_key", "is_current": True}
     )
     assert not isinstance(build_plan(g, project), list)
+
+
+def _in_table(g, target: str) -> set[frozenset[str]]:
+    """The records that share a match ID in the table, by their record ID."""
+    by: dict[str, set[str]] = {}
+    for r in g.engine.sql(f"SELECT * FROM {g.engine.table_name(AssetRef.parse(target))}"):
+        by.setdefault(r["match_id"], set()).add(r["record_id"])
+    return {frozenset(x) for x in by.values() if len(x) > 1}
+
+
+def test_every_group_is_shown_before_anything_is_written(g, page):
+    """Only totals and 20 example pairs could be seen before records became one."""
+    m = AppModel(g, ADMIN)
+    (s,) = m.matches()["sets"]
+    sid, target = s["row"]["set_id"], s["row"]["target_object"]
+    got = m.match_groups(sid, 20)
+    assert not g.engine.table_exists(AssetRef.parse(target))
+    assert got["total"] == 2 and all(len(x["records"]) == 2 for x in got["groups"])
+    one = next(x for x in got["groups"] if {r["key"] for r in x["records"]} == {"T1", "100"})
+    assert {f["name"]: f["verdict"] for f in one["fields"]} == {
+        "Part number": "same", "Description": "different", "Contact email": "same",
+    }  # fmt: skip
+    assert one["rules"] == ["Part number"] and not one["by_person"]
+    assert "einkauf" not in json.dumps(got) and "SKF" not in json.dumps(got).upper()
+    # a page at a time gives the same groups, each once
+    pages = [m.match_groups(sid, 1, n)["groups"] for n in range(3)]
+    assert [len(x) for x in pages] == [1, 1, 0]
+    shown = {frozenset(r["rid"] for r in x["records"]) for p in pages for x in p}
+    assert shown == {frozenset(r["rid"] for r in x["records"]) for x in got["groups"]}
+
+    _press(page, "Show every group")
+    for _ in range(120):  # Gaia puts them together in the background, and the page looks again by itself
+        if "putting the groups together" not in _says(page):
+            break
+        time.sleep(1)
+        page.run()
+    assert not page.exception, page.exception
+    assert "Group 1 to 2 of 2" in _says(page) and "2 records become one" in _says(page)
+
+    # and they are what the table then has, also after people answered
+    m.approve("match_set", sid)
+    job_match(g, target=sid)
+    assert _in_table(g, target) == shown
+    (p,) = m.match_pairs(sid, "open")
+    m.decide_match(p["pair_id"], "same")
+    m.decide_match(m.match_pairs(sid, "joined")[0]["pair_id"], "different")
+    now = m.match_groups(sid, 20)
+    assert now["total"] == 2 and [x["by_person"] for x in now["groups"]].count(True) == 1
+    job_match(g, target=sid)
+    assert _in_table(g, target) == {frozenset(r["rid"] for r in x["records"]) for x in now["groups"]}
+
+
+def test_ids_that_are_private_stay_hidden_in_the_groups(g, monkeypatch):
+    job_match(g)
+    m = AppModel(g, ADMIN)
+    sid = m.matches()["sets"][0]["row"]["set_id"]
+    monkeypatch.setattr(AppModel, "can_view_values", lambda self, asset=None: False)
+    got = m.match_groups(sid, 20)
+    assert got["total"] == 2 and not any(r["key"] for x in got["groups"] for r in x["records"])
+
+
+def test_what_a_rule_matches_adds_up_with_the_total(g):
+    """The rule said 600 records match this way, and the total under it said 580: the pairs people keep apart."""
+    m, sid, _target = _published(g)
+    checks = m.matches()["sets"][0]["checks"]
+    assert checks["rules"][0]["records"] == checks["groups"]["records_across"] == 4
+    m.decide_match(m.match_pairs(sid, "joined")[0]["pair_id"], "different")
+    job_match(g, target=sid)
+    checks = m.matches()["sets"][0]["checks"]
+    assert checks["rules"][0]["records"] == checks["groups"]["records_across"] == 2
+
+
+def test_the_table_page_says_what_gaia_built_it_from(g, monkeypatch):
+    """Databricks' log says nothing yet about a table Gaia just wrote, and the page said None found."""
+    from gaia.domain import Lineage
+
+    m, _sid, target = _published(g)
+    made = m.asset_lineage(target)
+    assert made["upstream"] == [ERP, WERK] and made["downstream"] == [] == made["kpis"]
+    assert m.asset_lineage(WERK)["downstream"] == [target]
+    # what Databricks says too is listed once, and a log Gaia can't read hides nothing it knows itself
+    m.g.extras.pop("asset_lineage", None)
+    monkeypatch.setattr(
+        g.collector, "tables_beside", lambda a: Lineage(upstream_tables=[WERK.upper()]), raising=False
+    )
+    assert m.asset_lineage(target)["upstream"] == [WERK.upper(), ERP]
+    m.g.extras.pop("asset_lineage", None)
+    monkeypatch.setattr(g.collector, "tables_beside", lambda a: Lineage(unread=True), raising=False)
+    got = m.asset_lineage(target)
+    assert got["unread"] and got["upstream"] == [ERP, WERK]

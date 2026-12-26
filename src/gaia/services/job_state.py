@@ -21,6 +21,8 @@ from gaia.services.container import Gaia
 QUEUED, RUNNING, DONE, FAILED, CANCELLED, NEVER = "queued", "running", "done", "failed", "cancelled", "never"
 FRESH = 4.0  # seconds one answer of the platform serves every page
 ASKED_FOR = timedelta(minutes=10)  # how long a run nobody can look up is taken to be waiting
+LOOK = 10.0  # seconds between two looks at Gaia's own record of a run the platform still lists
+LOOK_FOR = timedelta(minutes=10)  # how old such a run may be, so a long one lets the warehouse sleep
 RECENT = 20  # recorded runs looked through for one project's or pipeline's
 
 # A job that takes one project or pipeline at a time: another one's run doesn't get in its way.
@@ -42,8 +44,28 @@ PART_OF = {
 # Jobs whose platform run goes on with another job's step: their own record ends before the run does.
 MORE_STEPS = ("gaia-core-discover", "gaia-core-profile", "gaia-dq-run")
 NARROWS = ("asset", "project", "pipeline")  # parameters that make a run cover less than everything
-NEVER_BEGAN = "It was asked for, but it never started. Start it again, or look at the job in Databricks."
-STOPPED = "The run stopped before it could say how it went."
+NEVER_BEGAN = "It was requested but never started. Start it again, or look at the job in Databricks."
+STOPPED = "The run stopped before it could report a result."
+
+
+COUNTS_DATA = (
+    "gaia-dq-run",
+    "gaia-pipe-checks",
+)  # their "failed" are rules that rows break, not work left undone
+
+
+def unfinished(row: Mapping[str, Any] | None) -> tuple[int, list[str]]:
+    """What a run that ended well couldn't do: (how many things, the reasons it wrote down). (0, []) when nothing."""
+    if not row or str(row.get("status") or "").lower() != "succeeded":
+        return 0, []
+    got = items.loads(row.get("stats_json"), {})
+    if not isinstance(got, dict):
+        return 0, []
+    failed = None if str(row.get("job")) in COUNTS_DATA else got.get("failed")
+    errors = got.get("errors") if isinstance(got.get("errors"), list) else []
+    said = [*(failed.values() if isinstance(failed, dict) else []), *(errors or [])]
+    n = failed if isinstance(failed, int) else len(failed) if isinstance(failed, list | dict) else 0
+    return max(n, len(said)), [str(x) for x in said]
 
 
 class AlreadyGoing(ValueError):
@@ -95,6 +117,10 @@ class _Board:
         self.asked: list[_Asked] = []
         self.ids: dict[str, tuple[float, int | None]] = {}
         self.took: dict[bool, tuple[float, list[tuple[str, bool, float]]]] = {}
+        self.looked: dict[
+            str, float
+        ] = {}  # when Gaia's own record of a run was last read, by the platform's id
+        self.over: set[str] = set()  # runs it says have ended
 
 
 _MAKING = threading.Lock()
@@ -208,6 +234,26 @@ def ended_ids(rows: Iterable[Mapping[str, Any] | None]) -> set[str]:
         and str(r["job"]) not in MORE_STEPS
         and str(r.get("status") or "").lower() in ("succeeded", "failed", "cancelled")
     }
+
+
+def over(g: Gaia, run_ids: Iterable[str]) -> set[str]:
+    """Which of these runs have ended by Gaia's own record, looked up every ten seconds at most. The platform can
+    list a run for a minute after it is done, and the page that waits for it would stand still that long."""
+    b, now, ids = board(g), time.monotonic(), {str(i) for i in run_ids if i}
+    with b.lock:
+        ask = [i for i in ids - b.over if now - b.looked.get(i, -1e9) >= LOOK]
+        b.looked = {i: at for i, at in b.looked.items() if now - at < LOOK} | dict.fromkeys(ask, now)
+    if ask:
+        try:
+            rows = g.store.select(
+                "gaia_runs", {"platform_run_id": ask}, order_by="started_at DESC", limit=RECENT
+            )
+        except Exception:  # the platform's own word comes a little later
+            rows = []
+        newest = {str(r["platform_run_id"]): r for r in reversed(rows)}
+        with b.lock:
+            b.over |= ended_ids(newest.values())
+    return ids & b.over
 
 
 def _going(
@@ -343,6 +389,16 @@ def usual(g: Gaia, job: str, jobs: list[str], params: Mapping[str, Any] | None =
 
 def _begun(s: JobState, row: Mapping[str, Any] | None) -> JobState:
     """Whether a run the platform calls running has started its work. Its first step writes GAIA's own record."""
+    if (  # the platform's list is behind the record
+        row
+        and s.state == QUEUED
+        and s.run_id
+        and not s.through
+        and str(row.get("platform_run_id") or "") == s.run_id
+        and str(row["status"]).lower() == RUNNING
+    ):
+        at = when(row.get("started_at")) or s.at
+        return replace(s, state=RUNNING, at=at, began=at)
     if s.state != RUNNING or s.through or s.at is None or not s.run_id:
         return s
     at = when(row.get("started_at")) if row else None
@@ -409,13 +465,18 @@ def state(
 
 
 def signature(g: Gaia, jobs: Mapping[str, Mapping[str, Any] | None]) -> tuple[tuple[str, str, str], ...]:
-    """What a page that waits looks at every few seconds: only the platform is asked while it can answer, so an
-    open page doesn't keep the warehouse awake."""
+    """What a page that waits looks at every few seconds. The platform is asked, and Gaia's own record only about
+    a run that started a short while ago, so an open page doesn't keep the warehouse awake."""
     if active(g) is None:
         got = [state(g, j, p) for j, p in jobs.items()]
         return tuple((s.job, s.state, s.run_id) for s in got)
+    seen = {j: _going(g, j, p) or _started_here(g, j, p, None) for j, p in jobs.items()}
+    since = items.now() - LOOK_FOR
+    done = over(g, [s.run_id for s in seen.values() if s and s.busy and s.at and s.at >= since])
     out: list[tuple[str, str, str]] = []
     for j, p in jobs.items():
-        s = _going(g, j, p) or _started_here(g, j, p, None)
+        s = seen[j]
+        if s and s.run_id in done:  # another one can be waiting behind it
+            s = _going(g, j, p, over=done)
         out.append((j, s.state, s.run_id) if s else (j, "", ""))
     return tuple(out)

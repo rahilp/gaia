@@ -407,7 +407,7 @@ def set_incident_status(
         raise ValueError("status must be open, acknowledged, resolved or dismissed")
     why = (reason or "").strip()
     if status in CLOSING and not why:
-        raise ValueError(f"Say why the incident is {status}.")
+        raise ValueError(f"Enter why the incident is {status}.")
     found = g.store.select("gaia_dq_incidents", {"incident_id": incident_id})
     if not found:
         raise KeyError(f"no incident {incident_id}")

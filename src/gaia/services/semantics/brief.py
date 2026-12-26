@@ -37,11 +37,9 @@ MAX_VERSIONS = 6  # what fits one page; the rest are counted, not dropped in sil
 MONTHS = 60  # how far back to look for a month every version has rows in
 _MASKS = ("<masked>", "<date>")  # readers.sql_mask
 
-HIDDEN_CONDITION = (
-    "Gaia only has this version with a private value hidden, so it can't work out the right number."
-)
-OTHER_TABLE = "It also reads another table, so Gaia can't work it out from this one alone."
-NO_TABLE = "Gaia can't read this table right now."
+HIDDEN_CONDITION = "This version has a hidden private value, so its number can't be calculated."
+OTHER_TABLE = "It also reads another table, so it can't be calculated from this one alone."
+NO_TABLE = "This table can't be read right now."
 
 
 # --- which versions fit the page -----------------------------------------------------------------------------
@@ -64,7 +62,7 @@ def _runnable(v: Mapping[str, Any], columns: set[str]) -> tuple[str | None, str 
     try:
         tree = sqlsafe.parse_one(sql)
         if not sqlsafe.has_aggregate(tree):
-            return None, "It doesn't add up to one number."
+            return None, "It doesn't produce one number."
         return qualify_expr(sql, {"source": columns})[0], None
     except (ExprError, sqlsafe.UnsafeSQL) as x:
         known = {c.lower() for c in columns}
@@ -220,7 +218,7 @@ def _by_month(
             for vid in vids:
                 months[vid] = {m: r[f"gaia_{vid}"] for m, r in full.items()}
     if len(months) < 2:
-        out["month_note"] = "Gaia couldn't work out enough versions by month to compare them."
+        out["month_note"] = "Too few versions could be calculated by month to compare them."
         return
     shared = set.intersection(*(set(x) for x in months.values()))
     if not shared:
@@ -380,7 +378,7 @@ def build(
     if numbers is not None:
         pct = bool(hidden_columns)
         if numbers.get("corrected"):
-            notes.append("Worked out on the corrected data, like this table's other KPIs.")
+            notes.append("Calculated on the corrected data, like this table's other KPIs.")
         shares = {i for i, v in zip(ids, shown, strict=True) if is_share(str(v.get("expression") or ""))}
         all_rows = _column_of_numbers(ids, numbers["all"], numbers["why"], pct, shares)
         if numbers.get("month"):
@@ -417,7 +415,7 @@ def build(
             f"({uses:,} use{'' if uses == 1 else 's'})."
         )
     if any(v.get("used_by_counts") is None for v in shown):
-        notes.append("Names of who uses each version show after the next time Gaia looks for KPIs.")
+        notes.append("Names of who uses each version appear after the next KPI search.")
     return {
         "kpi": str(cand["kpi_name"]),
         "asset": str(cand["source_asset"]),

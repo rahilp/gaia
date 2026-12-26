@@ -278,7 +278,7 @@ def test_a_kpi_i_wrote_waits_for_someone_else(kg) -> None:
     waiting = next(r for r in other.waiting(["kpi"]) if r["item_id"] == kid)
     card = screens._card(waiting)
     assert "SUM(RFND_AMT)" in card and "Written by a person" in card and "Sure" not in card
-    assert "someone else approves it" in asks.yours(row)
+    assert "someone else has to approve it" in asks.yours(row)
 
 
 def test_who_agreed_is_on_the_kpi() -> None:

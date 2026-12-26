@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import re
 import time
 from collections.abc import Sequence
 from functools import partial
@@ -65,7 +66,7 @@ def still_open(m: AppModel, pid: str, key: str, waiting: int = 0) -> None:
     if words:
         n = len(words)
         said.append(
-            f"The purpose sets {'a condition' if n == 1 else f'{n} conditions'} that no filter does yet: "
+            (f"The purpose sets {'a condition' if n == 1 else f'{n} conditions'} that no filter does yet: ")
             + "; ".join(f"“{e(x)}”" for x in words)
             + "."
         )
@@ -76,10 +77,16 @@ def still_open(m: AppModel, pid: str, key: str, waiting: int = 0) -> None:
     one = len(words) + waiting == 1
     bar = strip(f"open_{key}", " ".join(said) + f" The table is made without {'it' if one else 'them'}.")
     if bar.button(
-        "Settle them first" if not one else "Settle it first", key=f"open_go_{key}", type="tertiary"
+        "Decide these first" if not one else "Decide this first", key=f"open_go_{key}", type="tertiary"
     ):
         st.session_state["wizard_mapping"] = 2
         st.rerun()
+
+
+def breaks(html: str) -> str:
+    """A long name goes on in the next line after a dot or an underscore, not in the middle of a word."""
+    cut = re.sub(r"([._])(?=[^<>]*(<|$))", r"\1<wbr>", html)  # not inside a tag
+    return f'<span style="overflow-wrap:break-word">{cut}</span>'
 
 
 def none_yet(key: str, head: str, says: str) -> None:
@@ -132,17 +139,21 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
             st.rerun()
         with more.popover("Archive"):
             text(
-                "Its waiting proposals are turned down (you can reopen them) and jobs skip it. Tables Gaia "
+                "Its waiting proposals are rejected (you can reopen them) and jobs skip it. Tables "
                 "already created stay."
             )
             if (pipe := m.loads_until_released(str(pid))) is not None:
                 live = "prod" in loads(pipe.get("deployed_json"), {})
                 text(
-                    f"<b>The pipeline {e(area_name(pipe))} loads this project's table.</b> The next time Gaia drafts "
-                    "pipelines, which can also start by itself, the new version leaves the table out. "
+                    (
+                        f"<b>The pipeline {e(area_name(pipe))} loads this project's table.</b> The next draft of "
+                        "the pipeline, which can start automatically, leaves the table out. "
+                    )
                     + (
-                        "Until you release that version, production goes on loading it. After that the table stays "
-                        "and gets no new rows. "
+                        (
+                            "Until you release that version, production keeps loading it. After that the table stays "
+                            "and gets no new rows. "
+                        )
                         if live
                         else ""
                     )
@@ -153,7 +164,12 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
                 and ui._guard(m.set_project_archived, str(pid), True) is not None
             ):
                 ss.pop("np_loaded", None)
-                refresh()
+                ui._run().clear()
+                name = next(
+                    (str(p["name"]) for p in projects if str(p["project_id"]) == str(pid)), "The project"
+                )
+                # another project opens in its place, with the same buttons
+                ui._done(f"{name} is archived. Restore it under Archived projects, below the form in step 1.")
     elif projects and more.button("Cancel", key="np_cancel"):
         ss["np_open"] = False
         ui._clear_project_form(blank=True)
@@ -225,21 +241,19 @@ def _from_table(m: AppModel) -> None:
     ss = st.session_state
     with st.container(key="panel_np_existing"):
         title("Load an existing table")
-        text(
-            "Gaia copies its columns, types, comments and key. The approved code then loads into that table."
-        )
+        text("Copies its columns, types, comments and key. The approved code then loads into that table.")
         row = st.container(horizontal=True, vertical_alignment="bottom")
         tbl = row.selectbox(
             "Table",
             m.existing_tables(),
             index=None,
             key="np_existing_in",
-            placeholder="Pick a table, or type a part of its name",
+            placeholder="Choose a table, or type part of its name",
             accept_new_options=True,
             width=420,
         )
         if need.button(
-            "Load its columns", key="np_import", needs=tbl, say="Type the name of the table first.", on=row
+            "Load its columns", key="np_import", needs=tbl, say="Enter the name of the table first.", on=row
         ):
             res = ui._guard(m.import_target_yaml, tbl)
             model = check_target(res).model if res else None
@@ -257,7 +271,7 @@ def _from_file() -> None:
     ss = st.session_state
     with st.container(key="panel_np_file"):
         title("Upload a file")
-        text("The same YAML as the mapping export. It fills in the form below.")
+        text("Use the same YAML as the mapping export.")
         a, b = st.columns(2)
         up = a.file_uploader("Target file (.yaml)", type=["yaml", "yml"], key="np_upload")
         pasted = b.text_area(
@@ -268,7 +282,7 @@ def _from_file() -> None:
             "  - { name: customer_id, type: string, required: true, business_key: true }",
         )
         source = up.getvalue().decode("utf-8", "replace") if up is not None else pasted
-        if need.button("Use this file", key="np_load", needs=source, say="Pick a file or paste it first."):
+        if need.button("Use this file", key="np_load", needs=source, say="Choose a file or paste it first."):
             chk = check_target(source)
             if chk.model is not None and chk.ok:
                 _take(chk.model)
@@ -293,6 +307,19 @@ def _name_it(m: AppModel) -> None:
     ss["np_named"] = made
 
 
+def _table_from_name() -> None:
+    """The new table is called what the person calls the project, until they name the table themselves. AI's draft
+    keeps a name that follows theirs."""
+    ss = st.session_state
+    name = str(ss.get("np_name") or "").strip()
+    now = str(ss.get("np_target") or "").strip()
+    if not name or now not in ("", ss.get("np_slug"), (ss.get("np_named") or {}).get("np_target")):
+        return
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    if slug:
+        ss["np_target"] = ss["np_slug"] = f"t_{slug}" if slug[0].isdigit() else slug
+
+
 def _suggested(m: AppModel) -> None:
     """A start to correct instead of an empty form: the things Gaia found in several tables (D-268)."""
     found = m.suggest_targets()
@@ -313,9 +340,7 @@ def _suggested(m: AppModel) -> None:
 
     with st.container(key="panel_np_suggest"):
         title("Start from a suggestion")
-        text(
-            "Gaia found these in more than one of your tables. Pick one to fill in the form, then change what you like."
-        )
+        text("Found in more than one of your tables. Choose one to fill in the form, then edit it.")
         row = st.container(horizontal=True, key="np_suggest_row")
         for i, x in enumerate(found):
             row.button(
@@ -355,7 +380,8 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             key="np_name",
             placeholder="Customer 360",
             disabled=editing,
-            help="A project keeps its name. Start a new project for another one." if editing else None,
+            on_change=_table_from_name,
+            help="Project names can't be changed." if editing else None,
         )
         target = b.text_input("Name of the new table", key="np_target", placeholder="customer")
         slot_target = st.container()
@@ -379,21 +405,23 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
             select_all=False,  # it would come first, and Enter would pick every match (live round 3)
             on_change=None if editing else lambda: _name_it(m),
             placeholder="Find a table",
-            help="Quality is the latest data quality score. Meanings shows how many columns have an approved "
-            "meaning, which makes proposals better.",
+            help=(
+                "Quality is the latest data quality score. Meanings is how many columns have an approved "
+                "meaning. More approved meanings give better proposals."
+            ),
         )
         for a in sources:
             if a in opts and (known := ui._source_label(opts[a]).partition(" · ")[2]):
                 meta(f"{mono(ui._short(a))}<br>{e(known)}")
         meta(
-            "Gaia finds how these tables join."
+            "Joins between these tables are found automatically."
             if opts
-            else "Gaia hasn't found any tables yet. Run Meanings, Find and describe first."
+            else "No tables found yet. Run Meanings, Find and describe first."
         )
         if (found := m.matches_of(sources)) is not None and found[1] in opts:
             what, table_ = found
             text(
-                f"Match records already knows which <b>{e(what)}</b> in these tables are the same. "
+                f"Match records already identifies which <b>{e(what)}</b> in these tables are the same. "
                 "Without it, one that is in two tables gets two rows."
             )
             st.button(
@@ -413,8 +441,10 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 key="np_list",
                 format_func=lambda x: ".".join(str(x).split(".")[2:]) if str(x).count(".") > 2 else str(x),
                 placeholder="No list: one row for each source row",
-                help="For a list inside a column, such as the lines of an order. The new table gets a row for each "
-                "item. A source row whose list is empty gives none.",
+                help=(
+                    "For a list inside a column, such as order lines. Each item gets a row, and an empty "
+                    "list gets none."
+                ),
             )
         slot_where = st.container()
     with st.container(key="panel_rows_np_cols"):
@@ -498,6 +528,18 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 st.warning(says, icon=":material/edit:")
             for says in ss.get("np_notes") or []:
                 st.info(says, icon=":material/key:" if "identif" in says else ":material/info:")
+            by = (
+                m.fills_table(str(ss["np_existing"]), str(ss.get("np_loaded") or ""))
+                if ss.get("np_existing")
+                else None
+            )
+            if by and st.button(f"Open the project {by['name']}", key="np_open_other", type="primary"):
+                ui._clear_project_form(blank=True)
+                ss["np_open"], ss["np_made"] = False, by["project_id"]
+                ss.pop("np_loaded", None)
+                st.rerun()
+            for says in m.texts_to_check(str(ss["np_loaded"])) if editing and ss.get("np_loaded") else []:
+                st.info(says, icon=":material/edit_note:")
             desk.show(
                 m, "draft_target", taken=True
             )  # under the button, not at the top, which is out of sight from here
@@ -505,9 +547,9 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 pass
             elif not named:  # nothing wrong yet: they haven't started on the columns
                 meta(
-                    "Type the columns in the table above, or let AI draft them from your source tables."
+                    "Enter the columns in the table above, or draft them with AI from your source tables."
                     if sources
-                    else "Type the columns in the table above, or pick source tables and let AI draft them."
+                    else "Enter the columns in the table above, or choose source tables and draft them with AI."
                 )
             else:
                 with slot_target:
@@ -548,6 +590,10 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
                 + (
                     f"Still needed: {e(', '.join(missing))}."
                     if missing
+                    else e(shares)
+                    if (
+                        shares := m.key_shares(str(ss.get("np_loaded") or ""), tuple(keys)) if editing else ""
+                    )
                     else f"{e(' and '.join(keys))} {'together identify' if len(keys) > 1 else 'identifies'} one row."
                     if keys
                     else ""
@@ -582,7 +628,7 @@ def _target_form(m: AppModel, *, editing: bool) -> None:
     ss.pop("np_loaded", None)
     ss["wizard_mapping"] = 1  # on to "Propose mappings", where its progress shows
     if res["run_id"]:
-        st.toast(f"Saved {res['name']}. Gaia is proposing mappings.", icon=":material/check_circle:")
+        st.toast(f"Saved {res['name']}. Mappings are being proposed.", icon=":material/check_circle:")
     else:
         ss["np_not_deployed"] = True
     st.rerun()
@@ -594,7 +640,7 @@ def _where_created(m: AppModel, target: str, sources: Sequence[str], *, editing:
     ss = st.session_state
     if ss.get("np_existing"):
         lines([("Loads into", mono(ss["np_existing"]))])
-        meta("An existing table. It's loaded only when you approve the code.")
+        meta("An existing table. It is loaded only after you approve the code.")
         if st.button("Create a new table instead", key="np_existing_clear", type="tertiary"):
             ss.pop("np_existing", None)
             ss.pop("np_audit", None)
@@ -612,12 +658,12 @@ def _where_created(m: AppModel, target: str, sources: Sequence[str], *, editing:
     schema = chosen or usual
     ss["np_home"] = schema if schema != usual else None
     if target:
-        lines([("Creates", f'<span style="overflow-wrap:anywhere">{mono(place)}</span>')])
+        lines([("Creates", breaks(mono(place)))])
         if taken := m.name_taken(place, str(ss.get("np_loaded") or "") if editing else ""):
             st.warning(taken, icon=":material/table:")
         for old in m.built_elsewhere(str(ss.get("np_loaded") or ""), place) if editing else []:
             st.warning(
-                f"This project built {old} before. It stays with its rows, and Gaia won't update it any more.",
+                f"This project built {old} before. That table keeps its rows but is no longer updated.",
                 icon=":material/table:",
             )
     meta("Nothing is created until you approve the code. The schema has to exist by then.")
@@ -634,6 +680,28 @@ PROPOSE_STATE = {
 }
 
 
+def not_all(m: AppModel, problems: Sequence[str], some: bool) -> None:
+    """What the last proposal couldn't do for this table, and what to do about it."""
+    text(
+        "<b>Some mappings couldn't be proposed.</b> "
+        + (
+            "The columns below are drafted. This is missing:"
+            if some
+            else "No columns are matched yet. Nothing you approved was changed."
+        )
+    )
+    for x in problems[:5]:
+        meta(e(ui._err(x)))
+    meta(
+        (
+            "Choose Propose mappings again to retry. If it fails at the same point, contact the "
+            "engineer who manages Gaia."
+        )
+        if m.can_run_jobs()
+        else "An engineer or admin can propose the mappings again."
+    )
+
+
 def mapping_propose(m: AppModel, pid: str | None) -> None:
     if not pid:
         none_yet("propose", "No project yet", "Describe the table you need first.")
@@ -646,8 +714,8 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
     with left, st.container(key="panel_job_propose"):
         title("Propose mappings")
         text(
-            "Gaia matches each column you need to a source column, using the approved meanings and real values. "
-            "It also works out the joins."
+            "Matches each column to a source column, using approved meanings and real values, and "
+            "works out the joins."
         )
         params: job_status.Params = {"project": pid}
         now = job_status.state(m, "gaia-map-propose", params)
@@ -668,6 +736,9 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         ):
             st.rerun()
         word, cls = PROPOSE_STATE.get(state["state"], ("", ""))
+        problems = [] if live else state.get("problems") or []
+        if problems and state["state"] == "done":
+            word, cls = ("Partly done", "mid") if maps else ("Couldn't finish", "lo")
         waits = live and (now.waits or state["state"] == "queued")
         if waits:
             word, cls = PROPOSE_STATE["queued"]
@@ -687,18 +758,21 @@ def mapping_propose(m: AppModel, pid: str | None) -> None:
         elif state["state"] == "failed" and state.get("detail"):
             with st.expander("What went wrong"):
                 st.code(ui._err(str(state["detail"])), language=None, wrap_lines=True)
+        if problems:
+            not_all(m, problems, bool(maps))
         if now.busy:
             job_status.busy_note(now)
         job_status.watch(m, {"gaia-map-propose": params})
         st.markdown(
-            '<div class="panel-foot"><span>What you approved stays. Gaia asks again only when a new join changes what it counts.</span></div>',
+            '<div class="panel-foot"><span>Approved work stays. You are asked again only when a new '
+            "join changes what it counts.</span></div>",
             unsafe_allow_html=True,
         )
     every = [*maps, *joins]
     with right:
         numbers(
             "propose",
-            "What Gaia found",
+            "Results so far",
             [
                 ("Columns to fill", len(w["targets"])),
                 ("Matched", len([r for r in maps if r.get("transform_type") != "unmapped"])),
@@ -730,9 +804,9 @@ def fix_key(m: AppModel, pid: str, key: str) -> None:
     what = " and ".join(gap.missing)
     bar = strip(
         f"key_{key}",
-        f"{e(' and '.join(gap.key))} doesn't tell the rows apart: the same value stands for several rows of "
-        f"{e(ui._short(gap.asset_id))}. Together with {e(what)}, each row has its own. Gaia recommends adding it to what "
-        "identifies a row.",
+        f"{e(' and '.join(gap.key))} doesn't uniquely identify rows of "
+        f"{e(ui._short(gap.asset_id))}. Together with {e(what)}, each row is unique. Gaia "
+        "recommends adding it.",
     )
     if not m.can_create_mapping_project() or m.read_only():
         return
@@ -749,7 +823,7 @@ def fix_key(m: AppModel, pid: str, key: str) -> None:
         and ui._guard(m.fix_target, pid, key=True) is not None
     ):
         ui._run().clear()
-        ui._done(f"{what} is now part of what identifies a row. Gaia is proposing mappings again.")
+        ui._done(f"{what} is now part of what identifies a row. Mappings are being proposed again.")
 
 
 def mapping_code(m: AppModel, pid: str | None) -> None:
@@ -775,11 +849,15 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
         many = "mappings" if len(waiting) == n else "choices about this table"
         bar = strip(
             "codewait",
-            f"{n} {f'{what} is' if n == 1 else f'{many} are'} still waiting. Gaia writes the code once "
-            f"{'it is' if n == 1 else 'they are'} decided."
+            (
+                f"{n} {f'{what} is' if n == 1 else f'{many} are'} still waiting. The code is written once "
+                f"{'it is' if n == 1 else 'they are'} decided."
+            )
             + (
-                f" {codes} code list{' waits' if codes == 1 else 's wait'} there too. The code needs the ones its mappings "
-                "use."
+                (
+                    f" {codes} code list{' waits' if codes == 1 else 's wait'} there too. The code needs the "
+                    "ones its mappings use."
+                )
                 if (codes := m.code_lists_waiting(pid))
                 else ""
             ),
@@ -795,14 +873,14 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
     checks = _report(art).get("checks") or {}
     left, right = st.columns([2, 1], gap="medium")
     with left, st.container(key="panel_rows_code"):
-        head = panel_head("code", "The code before your change" if old else "The code Gaia will run")
+        head = panel_head("code", "The code before your change" if old else "The code that will run")
         if art:
             with st.container(key="pad_code"):
                 _code(m, art, pid, head)
         else:
-            nothing("code", "No code yet. Gaia writes it from the approved mappings and joins.")
+            nothing("code", "No code yet. It is written from the approved mappings and joins.")
     with right, st.container(key="panel_side"):
-        title("Checks of the code before your change" if old else "Checks before anyone builds it")
+        title("Checks of the code before your change" if old else "Checks before the table is built")
         lines((label, _checked(checks.get(k))) for k, label in CHECKS if k in (checks if art else ALWAYS))
         going = job_status.state(m, "gaia-map-codegen", {"project": pid}).busy
         failed = [why_failed(k, c) for k, c in checks.items() if not c.get("ok")]
@@ -817,8 +895,8 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
             if blank and m.can_create_mapping_project() and not m.read_only():
                 them = "it" if len(blank) == 1 else "them"
                 text(
-                    f"Gaia recommends: {e(', '.join(blank))} can be empty in the source, so don't make {them} required. "
-                    "The rows then stay, with nothing in that place."
+                    f"Gaia recommends: {e(', '.join(blank))} can be empty in the source, so don't make {them} "
+                    "required. The rows then stay, with a blank value."
                 )
                 if (
                     st.button(
@@ -830,11 +908,11 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
                     and ui._guard(m.fix_target, pid, optional=blank) is not None
                 ):
                     ui._run().clear()
-                    ui._done(f"{', '.join(blank)} can be empty now. Gaia writes and checks the code again.")
+                    ui._done(f"{', '.join(blank)} can now be empty. The code is being rewritten and checked.")
             elif m.key_gap(pid) is None:
                 meta(
-                    "Change the mapping it names under Review mappings, or the column itself in step 1. Gaia then writes and "
-                    "checks the code again."
+                    "Change the mapping it names under Review mappings, or the column in step 1. The code is "
+                    "then rewritten and checked."
                 )
         if m.can_run_jobs():
             job, params = "gaia-map-codegen", {"project": pid}
@@ -848,7 +926,7 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
                     type="primary",
                     width="stretch",
                     disabled=held > 0,
-                    help="Decide what waits first." if held else None,
+                    help="Decide the waiting items first." if held else None,
                 )
                 and (run := ui._guard(m.generate_code, pid)) is not None
             ):
@@ -865,7 +943,7 @@ def mapping_code(m: AppModel, pid: str | None) -> None:
                     if st.button(
                         "Change the grouping", key="map_regroup", type="primary", width="stretch"
                     ) and (ui._guard(m.fix_grouping, pid) is not None):
-                        ui._done("The grouping is changed. Gaia writes the code again.")
+                        ui._done("Grouping changed. The code is being rewritten.")
                 for x in why if fix is None else []:
                     meta(e(str(x)))
         meta("Checks only read your data. No table is created.")
@@ -876,9 +954,9 @@ def _old_code(m: AppModel, pid: str, here: bool = False) -> None:
     going = job_status.state(m, "gaia-map-codegen", {"project": pid}).busy
     strip(
         "code_old",
-        "A mapping was changed after this code was written, so the code and its checks are out of date. "
+        ("A mapping was changed after this code was written, so the code and its checks are out of date. ")
         + (
-            "Gaia is writing it again. You approve the new version in the next step."
+            "It is being rewritten."
             if going
             else "Choose <b>Generate and check</b> to write it again."
             if here
@@ -994,6 +1072,20 @@ def _copies_compared(checks: dict[str, Any]) -> list[tuple[str, str, str, str]]:
     return out
 
 
+def _not_added(checks: dict[str, Any]) -> str:
+    """Why an amount of a summary has no total above: it stands once for several source rows."""
+    cols = [str(c) for c in (checks.get("reconciliation") or {}).get("not_added") or []]
+    if not cols:
+        return ""
+    many = len(cols) > 1
+    return (
+        f"{', '.join(cols)} {'have' if many else 'has'} no total here. The source repeats "
+        f"{'them' if many else 'it'} on several rows for each row of the new table, so its total "
+        f"would count {'them' if many else 'it'} more than once. "
+        f"{'They were' if many else 'It was'} compared row by row instead."
+    )
+
+
 def _total_name(col: str) -> str:
     """ "Total discount amount" for ``discount_amount``, and for ``total_discount_amount``."""
     words = col.replace("_", " ")
@@ -1020,8 +1112,9 @@ def blanks_first(rep: dict[str, Any]) -> str:
     said = [f"<b>{e(c)}</b> {'in every row' if x >= 1 else f'in {x:.0%} of rows'}" for c, x in many[:4]]
     more = f", and {len(many) - 4} more" if len(many) > 4 else ""
     return (
-        f"The new table has blanks: {', '.join(said)}{more}. Gaia recommends checking that a blank is right "
-        "there. If it should be 0 or another value, change the mapping first, for example with COALESCE."
+        f"The new table has blanks: {', '.join(said)}{more}. Gaia recommends checking that they "
+        "are correct. If a blank should be 0 or another value, change the mapping first, for "
+        "example with COALESCE."
     )
 
 
@@ -1054,7 +1147,7 @@ def code_report(rep: dict[str, Any], entity: str = "") -> None:
         for x in rep["warnings"]:
             meta(e(str(x)))
     if rep.get("select_sql"):
-        with st.expander("The SQL Gaia tried"):
+        with st.expander("The SQL that was tested"):
             st.code(str(rep["select_sql"]), language="sql", wrap_lines=True)
 
 
@@ -1077,7 +1170,7 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
     if not art:
         with st.container(key="panel_nobuild"):
             title("Nothing to build yet")
-            text("Generate the code first. You read it and approve it here.")
+            text("Generate the code first, then review and approve it here.")
             if st.button("Generate code", key="build_back"):
                 st.session_state["wizard_mapping"] = 3
                 st.rerun()
@@ -1090,7 +1183,7 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
     asked = [r for r in [*w["mappings"], *w["joins"]] if r["status"] in WAITING]
     still_open(m, pid, "build", len(asked) + m.mapping_choices_waiting(pid))
     if ask := (rep.get("repair") or {}).get("question"):
-        strip("build_ask", f"Gaia couldn't fix the failed check by itself. {e(str(ask))}")
+        strip("build_ask", f"The failed check couldn't be fixed automatically. {e(str(ask))}")
     if not old and str(art["status"]) in WAITING and (blank := blanks_first(rep)):
         strip("build_blanks", blank)
     left, right = st.columns([2, 1], gap="medium")
@@ -1099,10 +1192,12 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
             with st.container(key="panel_build_changes"):
                 title("What changes in the table")
                 meta(
-                    f"Compared with the code that built it {e(ui._near(diff['at']))}. The rows it leaves out are below "
-                    "and show again before you approve."
+                    (
+                        f"Compared with the code that built it {e(ui._near(diff['at']))}. The rows it leaves out "
+                        "are below, and are shown again before you approve."
+                    )
                     if diff["said"]
-                    else f"Nothing: this code fills it like the code that built it {e(ui._near(diff['at']))}."
+                    else f"Nothing changes compared with the code that built it {e(ui._near(diff['at']))}."
                 )
                 for x in diff["said"]:
                     text(f"{e(x[:1].upper() + x[1:] if ' ' in x.split('_')[0] else x)}.")
@@ -1115,10 +1210,16 @@ def mapping_build(m: AppModel, pid: str | None, name: str) -> None:
                     unsafe_allow_html=True,
                 )
             else:
-                nothing("compare", "Gaia couldn't compare the numbers. See the checks on the step before.")
+                nothing("compare", "The numbers couldn't be compared. See the checks on the previous step.")
+            if once := _not_added(checks):
+                with st.container(key="pad_small_not_added"):
+                    meta(e(once))
             if out := [x for x in rep.get("left_out") or [] if x.get("rows")]:
-                text("<b>Rows that won't be in the new table</b>")
-                lines((str(x["why"]), f"{int(x['rows']):,} row{'' if x['rows'] == 1 else 's'}") for x in out)
+                with st.container(key="pad_left_out"):
+                    text("<b>Rows that won't be in the new table</b>")
+                    lines(
+                        (str(x["why"]), f"{int(x['rows']):,} row{'' if x['rows'] == 1 else 's'}") for x in out
+                    )
             with st.container(
                 key="tfoot_compare",
                 horizontal=True,
@@ -1159,21 +1260,25 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
     if "pipelines" not in m.installed():
         return
     if (p := m.pipeline_of(project_id)) is not None:
+        live = m.runs_in_production(str(p["pipeline_id"]), project_id)
         named = f"<b>{e(str(p.get('name') or p['pipeline_id']))}</b>"
         text(
             f"The pipeline {named} was retired, so nothing new is released for this table."
             if p["status"] == "retired"
             else f"The pipeline {named} keeps this table loaded."
-            if "prod" in loads(p.get("deployed_json"), {})
-            else f"This table is in the pipeline {named}. It loads new rows once the pipeline is released."
+            if live
+            else (
+                f"This table is in the pipeline {named}. It loads new rows once this version of the "
+                "pipeline is released."
+            )
         )
         if st.button("Open its pipeline", key="build_pipe", width="stretch"):
             st.session_state["pipe_next"] = str(p["pipeline_id"])
             ui._open_step("Pipelines")
         return
-    text("<b>Next: keep it loaded.</b> The table has the rows of today. A pipeline adds the new ones.")
+    text("<b>Next: keep it loaded.</b> The table has today's rows only. A pipeline adds new ones.")
     if job_status.state(m, "gaia-pipe-draft").busy:
-        meta("Gaia is writing pipelines now. You find the code under Pipelines.")
+        meta("Pipeline code is being written.")
         if st.button("Go to Pipelines", key="build_pipes", width="stretch"):
             ui._open_step("Pipelines")
         job_status.watch(m, {"gaia-pipe-draft": None})
@@ -1183,8 +1288,8 @@ def _keep_loaded(m: AppModel, project_id: str) -> None:
             and ui._guard(m.start_job, "gaia-pipe-draft", again=True) is not None
         ):
             ui._run().clear()
-            ui._done("Started. Gaia writes the pipeline, and you approve it under Pipelines.")
-        meta("Gaia writes the code. Nothing runs until you approve it.")
+            ui._done("Pipeline requested.")
+        meta("Nothing runs until you approve it.")
     else:
         meta("An engineer or admin can draft it under Pipelines.")
 
@@ -1208,6 +1313,18 @@ def _until_built(m: AppModel, aid: str) -> None:
             st.rerun()
 
     look()
+
+
+def _waits_for_build(m: AppModel, art: dict[str, Any]) -> str:
+    """An approved table that isn't there yet: which run makes it, whether that one started, and how long it takes."""
+    now = job_status.state(m, PUBLISH_JOB)
+    name = ui.JOB_TITLES.get(PUBLISH_JOB, PUBLISH_JOB)
+    said = f"Approved {ui._near(art.get('reviewed_at'))}. The run “{name}” builds the table"
+    if not now.busy:
+        return f"{said}. It starts automatically in a moment."
+    since = f" since {job_status.clock(now.began or now.at).removeprefix('today, ')}" if now.at else ""
+    said += f". It waits{since} for its turn." if now.waits else f" and is running{since}."
+    return f"{said} {job_status.how_long(m, now)}".strip()
 
 
 def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) -> None:
@@ -1236,7 +1353,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
         text(
             "The table isn't built yet, and nothing is building it now. "
             + (
-                "The message above says what went wrong. Try again once that is solved."
+                "See the message above."
                 if art.get("publish_error")
                 else "The run that builds it stopped too early or didn't start."
             )
@@ -1247,12 +1364,12 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             and ui._guard(m.start_job, PUBLISH_JOB, again=True) is not None
         ):
             ui._run().clear()
-            ui._done("Gaia builds the table in a few minutes.")
+            ui._done("The table will be built in a few minutes.")
     elif not waiting:
         meta(
-            f"Built {e(ui._near(art.get('published_at')))}. New code comes back here to approve."
+            f"Built {e(ui._near(art.get('published_at')))}."
             if status == "published"
-            else "Gaia is building the table. It takes a few minutes."
+            else e(_waits_for_build(m, art))
             if status == "approved"
             else e(str(art.get("review_note") or ""))
         )
@@ -1260,7 +1377,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
             _until_built(m, aid)
         if status == "rejected":
             text(
-                "Change the mappings in the step Review mappings. Then generate the code again, and it comes back here."
+                ("Change the mappings in the step Review mappings, then generate the code again.")
                 + (" Until then the table stays as it is." if m.built_before(str(art["project_id"])) else "")
             )
         if status == "published":
@@ -1280,8 +1397,8 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
     if failed:
         who = str(art.get("assigned_to") or "")
         meta(
-            "A check failed, so Gaia can't build this table. Generate code, the step before this one, says what is wrong "
-            "and what to change." + (f" {e(who)} can also send it back with a note." if "@" in who else "")
+            ("A check failed, so this table can't be built. See the step Generate code.")
+            + (f" {e(who)} can also send it back with a note." if "@" in who else "")
         )
     read = st.checkbox("I have read the code", key=f"build_read_{aid}", disabled=failed)
     if (
@@ -1295,7 +1412,7 @@ def _build_decision(m: AppModel, art: dict[str, Any], checks: dict[str, Any]) ->
         and ui._guard(m.approve, "map_artifact", aid) is not None
     ):
         ui._run().clear()
-        ui._done("Approved. Gaia builds the table in a few minutes.")
+        ui._done("Approved. The table will be built in a few minutes.")
     with st.popover("Send back with a note", width="stretch"):
         why = st.text_area("What should change", key=f"build_why_{aid}", height=80)
         if (
@@ -1314,17 +1431,17 @@ def kpi_find(m: AppModel, lib: dict[str, Any]) -> None:
             m,
             "gaia-kpi-discover",
             "Find KPIs",
-            "Gaia reads how people already calculate numbers in their queries and dashboards. It groups the "
-            "versions of each KPI so you can pick one.",
+            "Reads the calculations in queries and dashboards, and groups the versions of each KPI "
+            "for you to choose from.",
             "Find KPIs now",
-            "You'll find new KPIs under Choose versions.",
+            "New KPIs appear under Choose versions.",
         )
     did = m.last_stats("gaia-kpi-discover")
     found = m.g.store.select("gaia_kpi_candidates", {"is_current": True})
     with right:
         numbers(
             "kpi",
-            "What Gaia has found",
+            "Results so far",
             [
                 ("Queries read by the last run", did.get("statements")),
                 ("KPIs found in them", len(found)),
@@ -1348,7 +1465,7 @@ def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
         none_yet(
             "choose",
             "Nothing is waiting for you here",
-            "New KPIs Gaia finds show here with the ways people calculate them.",
+            "New KPIs appear here with their versions.",
         )
         if m.kpi_tables() and not m.read_only() and st.button("Add a KPI by hand", key="kpi_to_hand"):
             ss["wizard_semantics"] = 2  # the library step
@@ -1368,7 +1485,7 @@ def kpi_choose(m: AppModel, lib: dict[str, Any]) -> None:
             )
         _versions(m, todo[ids.index(ss["kpi_at"])])
     if lib["turned_down"]:
-        with st.expander(f"Turned down ({len(lib['turned_down'])})"):
+        with st.expander(f"Rejected ({len(lib['turned_down'])})"):
             for c in lib["turned_down"]:
                 _reopen(m, "kpi_candidate", str(c["candidate_id"]), str(c["kpi_name"]), c.get("review_note"))
 
@@ -1382,12 +1499,14 @@ def _reopen(m: AppModel, item_type: str, iid: str, name: str, why: Any) -> None:
         and (back := ui._guard(m.reopen_kpi, item_type, iid)) is not None
     ):
         ui._run().clear()
-        found = "candidate_id" in back
-        ui._done(
-            f"{name} is open again. Pick its official version under Choose versions."
-            if found
-            else f"{name} is open again. Approve it at the top of this page."
-        )
+        ui._done(_open_again(name, back))
+
+
+def _open_again(name: str, back: dict[str, Any]) -> str:
+    """One that was picked among several versions goes back to the picking, not to the list on this page."""
+    if "candidate_id" in back:
+        return f"{name} is open again under Choose versions."
+    return f"{name} is open again at the top of this page."
 
 
 def _versions(m: AppModel, cand: dict[str, Any]) -> None:
@@ -1406,7 +1525,7 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
     if ss.get(key) not in ids:
         ss[key] = best if best in ids else (ids[0] if ids else "")
     if cand.get("unfinished"):
-        strip(f"unfinished_{cid}", "This was approved, but no version was made official. Pick one below.")
+        strip(f"unfinished_{cid}", "This was approved, but no version was made official.")
 
     def pick(v: str) -> None:
         ss[key] = v
@@ -1424,7 +1543,7 @@ def _versions(m: AppModel, cand: dict[str, Any]) -> None:
             on = vid == ss[key]
             uses, people = int(v.get("usage_count") or 0), int(v.get("users") or 0)
             most = uses == max(int(x.get("usage_count") or 0) for x in found)
-            hint = "Gaia suggests, most used" if most else "Gaia suggests"
+            hint = "Suggested, most used" if most else "Gaia suggests"
             with st.container(key=f"pick_{'on_' if on else ''}kv_{vid}"):
                 st.markdown(
                     f'<div class="rowv"><i class="dot{" on" if on else ""}"></i><div>'
@@ -1461,9 +1580,7 @@ def _brief(m: AppModel, cand: dict[str, Any]) -> None:
     if w is None and m.can_view_values(
         str(cand["source_asset"])
     ):  # the choice rests on them, so nobody has to ask
-        desk.start(
-            m, work, "Gaia is running every version on the table…", lambda _: m.kpi_numbers(cid), quiet=True
-        )
+        desk.start(m, work, "Running every version on the table…", lambda _: m.kpi_numbers(cid), quiet=True)
         w = desk.get(m, work)
     numbers = w.result if w is not None and not w.going and w.error is None else None
     b = m.kpi_brief(cid, numbers)
@@ -1499,11 +1616,9 @@ def _brief(m: AppModel, cand: dict[str, Any]) -> None:
                     "Work out the results again" if b["has_values"] else "Work out the results",
                     key=f"kbn_{cid}",
                     disabled=desk.going(m, work),
-                    help="Runs every version on the whole table, which uses your SQL warehouse.",
+                    help="Runs every version on the whole table and uses your SQL warehouse.",
                 ):
-                    desk.start(
-                        m, work, "Gaia is running every version on the table…", lambda _: m.kpi_numbers(cid)
-                    )
+                    desk.start(m, work, "Running every version on the table…", lambda _: m.kpi_numbers(cid))
                 ui._download(
                     st,
                     "Download the brief",
@@ -1512,7 +1627,7 @@ def _brief(m: AppModel, cand: dict[str, Any]) -> None:
                     "text/html",
                     key=f"kbd_{cid}",
                     icon=":material/download:",
-                    help="One page to send or print, so the people who own this KPI can decide.",
+                    help="A one-page summary to send or print for the KPI's owners.",
                 )
 
 
@@ -1529,16 +1644,15 @@ def _official(
     st.markdown(
         asks.head(
             asks.Ask(
-                f"Which of these {n} ways is the official one for {kpi}?",
-                "Reports that use different ones show different numbers. Pick one on the left, "
-                "check its name and definition, then make it official.",
+                f"Which of these {n} versions of {kpi} is official?",
+                "Reports that use different ones show different numbers.",
                 "",
                 "",
             )
             if n > 1
             else asks.Ask(
-                f"Is this the official way to calculate {kpi}?",
-                "Gaia found it in your queries. Once it is official, every report can use the same number.",
+                f"Is this the official formula for {kpi}?",
+                "It was found in your queries.",
                 "",
                 "",
             )
@@ -1598,7 +1712,7 @@ def _official(
                 m.kpi_unit(counted),
                 key=f"u_{cid}_{v}",
                 placeholder="minutes, USD, %, orders",
-                help="What the number is counted in.",
+                help="The unit of the number.",
             )
         if name.strip():
             choices.append(
@@ -1627,8 +1741,8 @@ def _official(
         ui._run().clear()
         ui._remember(
             "kpi_said",
-            f"{' and '.join(c.name for c in choices)} {'is' if len(choices) == 1 else 'are'} official. Gaia "
-            "publishes it to the catalog.",
+            f"{' and '.join(c.name for c in choices)} {'is' if len(choices) == 1 else 'are'} "
+            "official. Publishing to the catalog.",
             [("kpi_candidate", cid, int(cand["version"]))],
         )
         st.rerun()
@@ -1641,7 +1755,7 @@ def _official(
                 and ui._guard(m.reject, "kpi_candidate", cid, why) is not None
             ):
                 ui._run().clear()
-                ui._done("Turned down. You can reopen it below.")
+                ui._done("Rejected. You can reopen it below.")
         _ask_someone(m, cand, b)
     rest = len(found) - len(chosen)
     if rest and chosen:
@@ -1657,7 +1771,7 @@ def _ask_someone(m: AppModel, cand: dict[str, Any], place: Any) -> None:
         fn = m.reassign if cand["status"] == "needs_owner" else m.send_to_owner
         if send and ui._guard(fn, "kpi_candidate", cid, who, ask or None) is not None:
             ui._run().clear()
-            ui._done(f"Sent to {who}. It waits for them now.")
+            ui._done(f"Sent to {who}.")
 
 
 def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
@@ -1675,8 +1789,14 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
     gone = [k for k in lib["kpis"] if k["status"] in ("retired", "rejected")]
     left, right = st.columns([2, 1], gap="medium")
     with left:
-        if any(k["status"] in WAITING for k in lib["kpis"]):
-            ui._review_list(m, ["kpi"], "wiz_kpi")
+        waits = {str(k["kpi_id"]) for k in lib["kpis"] if k["status"] in WAITING}
+        reopened = waits & ss.get("kpis_gone", set())
+        ss["kpis_gone"] = {str(k["kpi_id"]) for k in gone}
+        if waits:
+            with st.container(key="kpis_waiting"):
+                ui._review_list(m, ["kpi"], "wiz_kpi")
+            if reopened:  # it was pressed far below, and what to do next is up here
+                bring_into_view("kpis_waiting")
         else:  # the last one was just decided: its message and its Undo still belong here
             ui._undo_strip(m, "wiz_kpi")
         with st.container(key="panel_rows_kpis"):
@@ -1688,12 +1808,13 @@ def kpi_list(m: AppModel, lib: dict[str, Any]) -> None:
                 _filter(head, "kpi_find")
             if not live:
                 nothing(
-                    "kpis", "No official KPIs yet. Pick a version in the step before, or add one yourself."
+                    "kpis",
+                    "No official KPIs yet.",
                 )
             elif not shown:
                 old = sum(find in str(k["name"]).lower() for k in gone)
                 more = f" {old} under Retired or removed {'does' if old == 1 else 'do'}." if old else ""
-                nothing("kpis", f"No official KPI matches.{more}")
+                nothing("kpis", f"No official KPIs match.{more}")
             limit = int(ss.get("kpis_shown", 20))
             day = kpi_day(m, live, "lib")
             uses = m.kpi_uses(shown[:limit])
@@ -1745,11 +1866,11 @@ def _retired_here(m: AppModel, kid: str, name: str) -> None:
         )
         if (
             st.button("Reopen it", key=f"kgone_back_{kid}", type="tertiary")
-            and ui._guard(m.reopen_kpi, "kpi", kid) is not None
+            and (back := ui._guard(m.reopen_kpi, "kpi", kid)) is not None
         ):
             st.session_state.pop("kpi_gone", None)
             ui._run().clear()
-            ui._done(f"{name} is open again. Decide it at the top of this page.")
+            ui._done(_open_again(name, back))
 
 
 KPI_STATUS = {
@@ -1771,7 +1892,7 @@ def kpi_day(m: AppModel, rows: list[dict[str, Any]], key: str, say: bool = True)
     w = desk.get(m, work)
     if w is None or (w.ended and time.time() - w.started > KPI_DAY):
         asked = [dict(k) for k in rows]
-        desk.start(m, work, "Gaia is working out today's numbers…", lambda _: m.kpis_today(asked), quiet=True)
+        desk.start(m, work, "Calculating today's numbers…", lambda _: m.kpis_today(asked), quiet=True)
         w = desk.get(m, work)
     # always in the same place: a line that comes and goes moves what is below it, which closes an open Retire box
     here = st.container() if say else None
@@ -1868,12 +1989,14 @@ def _kpi_row(
         elif not m.read_only() and m.review.may(m.actor, k, "kpi", "approve"):
             with bar.popover("Edit"):
                 meta(
-                    "Saving makes a new version and publishes it again."
+                    "Saving creates a new version and publishes it again."
                     + (
                         ""
                         if m.alone()
-                        else " If you change the calculation, someone else approves it first, and this one stays in "
-                        "use until then."
+                        else (
+                            " If you change the calculation, someone else has to approve it. This version stays in "
+                            "use until then."
+                        )
                     )
                 )
                 ui._kpi_form(m, k, "edit", "Save changes")
@@ -1887,7 +2010,10 @@ def _kpi_row(
                     ui._forget_undo()
                     st.session_state["kpi_gone"] = (kid, str(k["name"]), time.time())
                     ui._run().clear()
-                    ui._done(f"{k['name']} is retired. You can reopen it under Retired or removed.")
+                    ui._shut()
+                    st.rerun()  # _retired_here says it where the row was
+        if not m.read_only():
+            ui._kpi_saved(m, kid)
         if agreed := _agreed(k):
             meta(agreed)
         st.code(str(k["expression_sql"]), language="sql", wrap_lines=True)
@@ -1913,7 +2039,7 @@ def _kpi_row(
 
 NEW_KPI_SEEN = (
     "nkpi_value", "nkpi_guess", "nkpi_keep", "nkpi_asked", "nkpi_copies", "nkpi_wrote",
-    "nkpi_unit_was", "nkpi_unit_of",
+    "nkpi_unit_was", "nkpi_unit_of", "nkpi_moved",
 )  # fmt: skip
 NEW_KPI = ("nkpi_name", "nkpi_asset", "nkpi_words", "nkpi_sql", "nkpi_unit", "nkpi_def", "nkpi_dims")
 
@@ -1926,8 +2052,29 @@ def _by_hand(m: AppModel) -> None:
     _new_kpi(m)
 
 
+def kpi_rows_said(m: AppModel, asset: str, sql: str) -> None:
+    """Which rows a KPI counts and which it leaves out."""
+    if said := m.kpi_counts(asset, sql):
+        meta("<b>Which rows count:</b> " + e(" ".join(said)))
+
+
+def kpi_beside_said(
+    m: AppModel, name: str, asset: str, sql: str, drafts: list[dict[str, Any]] | None = None, kpi_id: str = ""
+) -> None:
+    if said := m.kpi_beside(name, asset, sql, drafts or [], kpi_id):
+        st.warning(ui._plain(said), icon=":material/difference:")
+
+
 def _idea(m: AppModel, x: dict[str, str], _: Any) -> tuple[str, str, str, dict[str, Any]]:
-    return x["name"], x["asset"], x["words"], m.draft_kpi(x["name"], x["asset"], x["words"])
+    return x["name"], x["asset"], x["words"], m.draft_kpi(x["name"], x["asset"], x["words"], elsewhere=False)
+
+
+def _drafted(
+    m: AppModel, name: str, asset: str, words: str, keep: bool, _: Any
+) -> tuple[str, str, str, dict[str, Any]]:
+    """The draft and the table it is on, which is another one when the chosen table can't answer it."""
+    draft = m.draft_kpi(name, asset, words, elsewhere=not keep)
+    return name, str(draft["asset"]), words, {**draft, "moved_from": asset}
 
 
 def _new_kpi(m: AppModel) -> None:
@@ -1935,10 +2082,12 @@ def _new_kpi(m: AppModel) -> None:
     title("Add a KPI yourself")
     tables = m.kpi_tables()
     if not tables or m.read_only():
-        text("An engineer or the table's owner adds one Gaia didn't find.")
+        text("An engineer or the table's owner adds KPIs that weren't found automatically.")
         return
 
     def take(got: tuple[str, str, str, dict[str, Any]]) -> None:
+        if (w := desk.get(m, "draft_kpi")) is not None and w.started == ss.get("nkpi_dropped"):
+            return
         named, table_, words_, draft = got
         ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = named, table_, words_
         ss["nkpi_sql"], ss["nkpi_def"] = draft["expression_sql"], draft["definition"]
@@ -1948,6 +2097,14 @@ def _new_kpi(m: AppModel) -> None:
         ss["nkpi_value"] = (draft["expression_sql"], draft.get("value"))
         ss["nkpi_copies"] = (draft["expression_sql"], draft.get("copies") or "")
         ss["nkpi_wrote"] = (draft["expression_sql"], draft["definition"])
+        ss["nkpi_moved"] = (draft.get("moved_from") or table_, table_)
+        mine = {
+            "name": named,
+            "source_asset": table_,
+            "expression_sql": draft["expression_sql"],
+            "status": "draft",
+        }
+        ss["nkpi_before"] = [*(x for x in ss.get("nkpi_before") or [] if x["name"] != named), mine][-10:]
 
     _added(m)
     desk.take(m, "draft_kpi", take)  # before the fields are drawn: a drawn field can't be filled in
@@ -1958,15 +2115,13 @@ def _new_kpi(m: AppModel) -> None:
         ss.pop("nkpi_guess", None)
         ideas = m.suggest_kpis()
         if ideas:
-            meta(
-                "Gaia suggests these from what your columns mean. Pick one, and Gaia writes it for you to check."
-            )
+            meta("Suggested from what your columns mean.")
         for n, x in enumerate(ideas):
             if st.button(f"{x['name']} · {ui._short(x['asset'])}", key=f"nkpi_idea_{n}", type="tertiary"):
                 ss["nkpi_name"], ss["nkpi_asset"], ss["nkpi_words"] = x["name"], x["asset"], x["words"]
                 ss["nkpi_asked"] = (x["name"], x["asset"], x["words"])
                 desk.start(
-                    m, "draft_kpi", "Writing the formula and trying it on the table…", partial(_idea, m, x)
+                    m, "draft_kpi", "Drafting the formula and testing it on the table…", partial(_idea, m, x)
                 )
                 st.rerun()
     elif ss.get("nkpi_words"):
@@ -1994,7 +2149,7 @@ def _new_kpi(m: AppModel) -> None:
         index=None,
         format_func=table_name,
         key="nkpi_asset",
-        placeholder="Gaia recommends one when you say how it is calculated",
+        placeholder="Suggested once you enter how it is calculated",
     )
     fits = _table_fits(m, asset, fit, table_name)
     opened = bool(asset) and ss.get("nkpi_open") == asset
@@ -2012,33 +2167,30 @@ def _new_kpi(m: AppModel) -> None:
         and fits
     ):
         if fresh:
-            st.info(
-                "Check the table Gaia recommends, then press Draft it again.", icon=":material/table_view:"
-            )
+            st.info("Check the recommended table, then press Draft it again.", icon=":material/table_view:")
         else:
-            says = "Writing the formula and trying it on the table…"
+            says = "Drafting the formula and testing it on the table…"
             ss["nkpi_asked"] = asked
-            desk.start(
-                m, "draft_kpi", says, lambda _: (name, asset, words, m.draft_kpi(name, str(asset), words))
-            )
+            keep = (ss.get("nkpi_keep") or ("",))[0] == asset
+            desk.start(m, "draft_kpi", says, partial(_drafted, m, name, str(asset), words, keep))
     going = desk.get(m, "draft_kpi")
     # why the last draft failed says nothing about what is in the fields now
     if going is None or going.going or going.error is None or ss.get("nkpi_asked", asked) == asked:
         desk.show(m, "draft_kpi", taken=True)
     if any((name, words, asset)):
-        row.button("Start over", key="nkpi_over", type="tertiary", on_click=_forget_new_kpi)
+        row.button("Start over", key="nkpi_over", type="tertiary", on_click=_forget_new_kpi, args=(m,))
     if not opened:
         if need.button(
             "Write the formula",
             key="nkpi_manual",
             type="tertiary",
             needs=asset,
-            say="Pick its table first.",
+            say="Choose its table first.",
             on=row,
         ):
             ss["nkpi_open"] = asset
             st.rerun()
-        meta("Gaia writes the formula. The owner approves it.")
+        meta("AI drafts the formula. The owner approves it.")
         return
     sql = st.text_area("Formula", key="nkpi_sql", height=80, placeholder="SUM(net_amount) / COUNT(*)")
     of, value = ss.get("nkpi_value") or ("", None)
@@ -2053,10 +2205,10 @@ def _new_kpi(m: AppModel) -> None:
             "Unit",
             key="nkpi_unit",
             placeholder="minutes, USD, %, orders",
-            help="What the number is counted in.",
+            help="The unit of the number.",
         )
     if value is not None and of == sql:
-        meta(f"Today this comes to <b>{e(_number(value, name, sql, units.clean(unit)))}</b>.")
+        meta(f"Result on current data: <b>{e(_number(value, name, sql, units.clean(unit)))}</b>.")
         if (twice := ss.get("nkpi_copies") or ("", ""))[0] == sql:
             kpi_numbers_said(m, {"copies": twice[1]}, str(asset), "new")
     elif (
@@ -2071,10 +2223,11 @@ def _new_kpi(m: AppModel) -> None:
         is not None
     ):
         if got[0] is None:
-            st.info("This formula gives nothing on today's data. Check the columns it uses.")
+            st.info("This formula returns nothing on current data. Check the columns it uses.")
         else:
             ss["nkpi_value"], ss["nkpi_copies"] = (sql, got[0]), (sql, got[1])
             st.rerun()
+    kpi_rows_said(m, str(asset), sql)
     cols = m.kpi_columns(str(asset))
     dims = st.multiselect(
         "Break it down by (optional)",
@@ -2085,10 +2238,14 @@ def _new_kpi(m: AppModel) -> None:
     )
     if like := m.kpi_like(name, str(asset), sql):
         st.warning(
-            f"{like['name']} is already official on this table. This KPI would be a second one about the same thing, and "
-            "people would see two numbers. Gaia recommends changing the official one in the list if it is wrong, "
-            "or giving this one a name that says how it differs.",
+            f"{like['name']} is already official on this table. A second KPI for the same thing would "
+            "show people two numbers. Gaia recommends correcting the official one, or giving this "
+            "one a name that says how it differs.",
             icon=":material/difference:",
+        )
+    else:
+        kpi_beside_said(
+            m, name, str(asset), sql, [x for x in ss.get("nkpi_before") or [] if x["name"] != name]
         )
     definition = st.text_area("What it means", key="nkpi_def", height=80)
     wrote = ss.get("nkpi_wrote") or ("", "")
@@ -2157,8 +2314,8 @@ def _new_meaning(m: AppModel, asset: str, sql: str) -> None:
     """The formula was changed by hand and what it means wasn't: say so, and offer the words for the new one."""
     said = m.kpi_words(asset, sql)
     st.warning(
-        "You changed the formula, and the words above still describe the one before."
-        + (f" Gaia suggests: “{said}”" if said else " Change them so they say what it calculates now."),
+        "You changed the formula, and the description above still describes the previous one."
+        + (f" Gaia suggests: “{said}”" if said else " Update it to match."),
         icon=":material/edit_note:",
     )
     if said:
@@ -2169,12 +2326,18 @@ def _take_meaning(said: str) -> None:
     st.session_state["nkpi_def"] = said
 
 
-def _forget_new_kpi() -> None:
+def _forget_new_kpi(m: AppModel) -> None:
     """A new KPI starts empty, the table too: a table left from the one before gave the next one a wrong number."""
     ss = st.session_state
-    for k in ("nkpi_name", "nkpi_words", "nkpi_sql", "nkpi_unit", "nkpi_def"):
-        ss[k] = ""
-    ss["nkpi_asset"], ss["nkpi_dims"] = None, []
+    ui._keep_no_more(*NEW_KPI)
+    ss["nkpi_name"], ss["nkpi_words"], ss["nkpi_asset"] = "", "", None
+    # These aren't drawn after this. An empty value set for a field that isn't drawn stays behind the one its box gets
+    # later, and came back as "what was typed" when the page was left and opened again.
+    for k in ("nkpi_sql", "nkpi_unit", "nkpi_def", "nkpi_dims"):
+        ss.pop(k, None)
+    if (w := desk.get(m, "draft_kpi")) is not None and w.going:
+        ss["nkpi_dropped"] = w.started  # what it writes is for the KPI that was dropped
+    desk.drop(m, "draft_kpi")
     for k in (*NEW_KPI_SEEN, "nkpi_open"):
         ss.pop(k, None)
 
@@ -2194,9 +2357,15 @@ def _table_fits(m: AppModel, asset: str | None, fit: dict[str, Any], called: Any
     what this KPI measures, until the person takes Gaia's or says theirs is right."""
     ss = st.session_state
     first = next(iter(fit["tables"]), None)
+    was, now = ss.get("nkpi_moved") or ("", "")
+    if asset and asset == now != was:
+        meta(
+            f"{e(called(was))} doesn't have what this KPI needs, so <b>{e(called(now))}</b> is used instead."
+        )
+        return True
     if not asset or first is None:
         return True
-    others = [called(x["asset"]) for x in fit["tables"][1:]]
+    others = [called(x["asset"]) for x in fit["tables"][1:] if x["asset"] != asset]
     more = f" {e(', '.join(others))} could fit too." if others else ""
     missing = tuple(fit["missing"])
     if not missing:
@@ -2217,8 +2386,9 @@ def _table_fits(m: AppModel, asset: str | None, fit: dict[str, Any], called: Any
 
     strip(
         "kpi_table",
-        f"Gaia finds nothing about {e(' or '.join(missing))} in {e(called(asset))}, so this KPI would measure something "
-        f"else. Gaia recommends <b>{e(called(best))}</b>, which has columns about {e(', '.join(first['has']))}.{more}",
+        f"{e(called(asset))} has nothing about {e(' or '.join(missing))}, so this KPI would "
+        f"measure something else. Gaia recommends <b>{e(called(best))}</b>, which has columns "
+        f"about {e(', '.join(first['has']))}.{more}",
     )
     bar = st.container(horizontal=True, key="nkpi_which")
     bar.button(f"Use {called(best)}", key="nkpi_use", type="primary", on_click=use)
@@ -2255,7 +2425,7 @@ def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:
                     pub["published"], key=lambda k: str(k.get("published_at") or ""), reverse=True
                 )
             ],
-            "No KPI is in the catalog yet.",
+            "No KPIs are in the catalog yet.",
         )
     with right:
         auto = pub["mode"] == "auto_on_approve"
@@ -2263,7 +2433,7 @@ def kpi_publish(m: AppModel, lib: dict[str, Any]) -> None:
             m,
             PUBLISH_JOB,
             "Publishing is automatic" if auto else "Publish the official KPIs",
-            "Official KPIs become metric views in Databricks, so dashboards and Genie use the same number.",
+            "Official KPIs become metric views in Databricks, for dashboards and Genie.",
             "Publish now",
             primary=not auto and bool(pub["waiting"]) and not pub["blocked"],
         )

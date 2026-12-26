@@ -100,9 +100,9 @@ def grant(
     principal, scope = principal.strip(), (scope or "*").strip() or "*"
     Role(role)
     if not principal:
-        raise ValueError("Name the user or group.")
+        raise ValueError("Enter the user or group.")
     if not (reason or "").strip():
-        raise ValueError("Say why this role is being given. It goes in the audit log.")
+        raise ValueError("Enter why this role is being given. It is saved in the audit log.")
     _auditor_rules(store, principal, role, scope)
     k = _key(principal, role, scope)
     if any(_row_key(r) == k for r in store.select("gaia_roles")):
@@ -161,15 +161,15 @@ def _auditor_rules(store: StateStore, principal: str, role: str, scope: str) -> 
     }
     if role == Role.AUDITOR.value:
         if scope != "*":
-            raise ValueError("The auditor role covers every table: give it with scope *.")
+            raise ValueError("The auditor role covers every table. Give it with scope *.")
         if held - {Role.AUDITOR.value}:
             raise ValueError(
-                f"This person holds other roles ({', '.join(sorted(held))}): remove their other roles first. "
-                "An auditor is read-only, and the auditor role overrides the others."
+                f"This person holds other roles ({', '.join(sorted(held))}). Remove them first. An "
+                "auditor is read-only, and the auditor role overrides the others."
             )
     elif Role.AUDITOR.value in held:
         raise ValueError(
-            "This person is an auditor: remove their auditor role first. An auditor holds no other role."
+            "This person is an auditor and can hold no other role. Remove the auditor role first."
         )
 
 
@@ -210,12 +210,12 @@ def keep_an_admin(
         return
     if unsure := [x for x, ok in found.items() if ok is None]:
         raise LastAdmin(
-            f"Gaia couldn't ask Databricks whether {' or '.join(unsure)} can sign in, so {principal} stays an admin "
-            "for now. Try again later."
+            f"Databricks couldn't confirm that {' or '.join(unsure)} can sign in, so {principal} "
+            "stays an admin for now. Try again later."
         )
     raise LastAdmin(
-        f"This is the only admin who can sign in: nobody in Databricks can sign in as {' or '.join(found)}. Make "
-        "someone else an admin first."
+        "This is the only admin who can sign in. No one in Databricks can sign in as "
+        f"{' or '.join(found)}. Make someone else an admin first."
     )
 
 
@@ -242,7 +242,7 @@ def revoke(
     ``keep``: refuses to take away the last admin."""
     scope = (scope or "*").strip() or "*"
     if not (reason or "").strip():
-        raise ValueError("Say why this role is being removed. It goes in the audit log.")
+        raise ValueError("Enter why this role is being removed. It is saved in the audit log.")
     k = _key(principal, role, scope)
     found = [r for r in store.select("gaia_roles") if _row_key(r) == k]
     entity = f"{principal}:{role}:{scope}"

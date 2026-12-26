@@ -64,7 +64,7 @@ def test_a_reload_of_to_review_keeps_the_filters(g) -> None:
     assert _address(at) == {"sure": "-90"}
     again = _open(g, "Review queue", **_address(at))  # a new session, as after a reload
     assert again.selectbox(key="queue_conf").value == -90
-    assert "1 of 4 waiting drafts fit your filters" in _words(again)
+    assert "1 of 4 waiting drafts match your filters" in _words(again)
     again.button(key="queue_clear").click().run()
     assert not again.exception, again.exception
     assert again.selectbox(key="queue_conf").value == 0 and _address(again) == {}
@@ -120,3 +120,29 @@ def test_a_decision_on_the_items_page_can_be_undone_and_never_hits_the_next_one(
     next(b for b in at.button if b.label == "Undo").click().run()
     assert not at.exception, at.exception
     assert items.get_current(g.store, "column_meaning", iid)["status"] == "proposed"
+
+
+def test_undo_opens_the_list_the_draft_went_back_to(g) -> None:
+    """After the last question the page goes on to the next kind; Undo then said nothing there."""
+    g.store.delete("gaia_column_meanings", {"asset_id": T, "status": "proposed"})
+    g.store.update(
+        "gaia_column_meanings", {"status": "proposed", "question_for_owner": None}, {"asset_id": T}
+    )
+    row = g.store.select("gaia_column_meanings", {"asset_id": T, "is_current": True})[0]
+    items.add_version(
+        g.store,
+        "table_meaning",
+        None,
+        {"asset_id": T, "business_name": "Members", "description": "People.", "status": "proposed",
+         "confidence": 0.8, "proposed_by": "ai:fake", "proposed_at": items.now(), "assigned_role": "engineer"},
+        actor="ai", actor_type="ai", action="propose",
+    )  # fmt: skip
+    at = _open(g, "Review queue", show="columns")
+    next(b for b in at.button if b.label == "Approve").click().run()
+    assert not at.exception, at.exception
+    assert items.get_current(g.store, "column_meaning", str(row["meaning_id"]))["status"] != "proposed"
+    assert at.session_state["queue_type"] == "tables"
+    next(b for b in at.button if b.label == "Undo").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state["queue_type"] == "columns"
+    assert "Undone. It needs a decision again." in _words(at)

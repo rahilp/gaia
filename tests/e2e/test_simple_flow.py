@@ -125,7 +125,7 @@ def test_home_keeps_questions_to_answer_apart_from_drafts_to_review(core) -> Non
     assert question("column_meaning", {**row, "alternatives_json": names}) == (
         "Should this be called “Location Name” or “Store Name”?"
     )
-    assert "2 ways" in question("kpi_candidate", {"status": "needs_owner", "variants_json": "[{}, {}]"})
+    assert "2 versions" in question("kpi_candidate", {"status": "needs_owner", "variants_json": "[{}, {}]"})
     assert question("column_meaning", {"status": "proposed"}) == ""
 
 
@@ -134,7 +134,7 @@ def test_a_step_says_when_a_job_runs_only_if_it_runs_by_itself(core) -> None:
 
     m = AppModel(core, ENGINEER)
     core.cfg.autopilot.enabled = True
-    assert "by itself" in schedule(m, "gaia-dq-draft")
+    assert "automatically" in schedule(m, "gaia-dq-draft")
     core.cfg.autopilot.enabled = False
     assert schedule(m, "gaia-dq-draft") == ""
 
@@ -303,6 +303,8 @@ def test_newly_described_tables_get_rules_without_a_button(core) -> None:
         [{"rule_id": "r1", "asset_id": tables[0], "version": 1, "is_current": True, "status": "proposed"}],
     )
     core.runtime.triggered.clear()
+    assert m.start_due_drafts() == []  # the first run was asked for, and hasn't said yet that it ended
+    _run_row(core, "gaia-dq-draft", "succeeded")
     assert m.start_due_drafts() == ["gaia-dq-draft"]
     assert core.runtime.triggered == [("gaia-dq-draft", {"asset": ",".join(tables[1:])})]
     assert m.start_due_drafts() == []  # each table is asked for once, rules or not
@@ -332,7 +334,7 @@ def test_a_failure_that_a_second_run_cant_fix_isnt_retried(core) -> None:
     assert m.start_due_drafts() == [] and core.runtime.triggered == []
     (ask,) = _asked(m)
     assert ask["title"] == "The job “Check for outside changes” failed"
-    assert "isn't allowed" in ask["detail"] and "Settings → Grants" in ask["detail"]
+    assert "lacks a permission" in ask["detail"] and "Settings → Grants" in ask["detail"]
     assert m.start_due_drafts() == []
     assert len(core.store.select("gaia_audit_log", {"action": "auto_gave_up"})) == 1  # recorded once
 

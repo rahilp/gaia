@@ -85,7 +85,7 @@ def test_domains_are_validated_in_plain_english(g) -> None:
     admin = AppModel(g, Actor(name=g.admin_principal()))
     with pytest.raises(ValueError, match="Finance needs an owner and a helper"):
         admin.save_ownership([{"name": "Finance", "tables": "gaia_demo.pos.*", "owner": "", "stewards": ""}])
-    with pytest.raises(ValueError, match="its own name"):
+    with pytest.raises(ValueError, match="a unique name"):
         row = {"name": "A", "tables": "x.*", "owner": "o", "stewards": "s"}
         admin.save_ownership([row, dict(row)])
     with pytest.raises(PermissionError):

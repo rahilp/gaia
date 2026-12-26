@@ -7,21 +7,23 @@ Nothing here deploys, refreshes or merges without a recorded approval, and nothi
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 from gaia.adapters.base import GitOps, PipelineOps
 from gaia.domain.assets import AssetRef
 from gaia.domain.enums import ActorType, Role, Status
-from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash
+from gaia.domain.pipelines import DeployedRef, PipelineSpec, code_hash, written_for
 from gaia.domain.review import SELF_APPROVAL, SELF_PROMOTION, Actor, Approval
 from gaia.domain.scrub import plain_error, scrub_error
 from gaia.services import access, items
 from gaia.services.container import Gaia
 from gaia.services.pipelines import bundle, cost
-from gaia.services.pipelines.draft import load_spec, out_of_step, running_art, running_spec
+from gaia.services.pipelines.draft import load_spec, out_of_step, running_art, running_spec, spec_of
 from gaia.services.platform_writes import Write, platform_write
 from gaia.services.review import ReviewService
 
@@ -71,7 +73,7 @@ def _approved(g: Gaia, pid: str) -> dict[str, Any]:
     if why := _decided_since(g, pid, files):
         raise ReleaseError(why)
     if content_hash(files) != art["code_hash"]:
-        raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
+        raise ReleaseError("The stored code doesn't match the approved code. Draft and review it again.")
     return art
 
 
@@ -81,8 +83,25 @@ def running_code(g: Gaia, pid: str, env: str) -> dict[str, Any]:
     if art is None or art["status"] not in (Status.APPROVED.value, Status.PUBLISHED.value):
         return _approved(g, pid)
     if content_hash(items.loads(art["files_json"], {})) != art["code_hash"]:
-        raise ReleaseError("The stored code doesn't match the approved hash; draft and review it again.")
+        raise ReleaseError("The stored code doesn't match the approved code. Draft and review it again.")
     return art
+
+
+def spec_for(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec:
+    """The pipeline this code was written for, on the schedule people agreed to. An edit that was kept is code of the
+    version it was made in, which isn't always the newest one."""
+    now = load_spec(g, pid)
+    own = spec_of(g, pid, art)
+    if own is None:
+        return now
+    own.schedule, own.timezone = now.schedule, now.timezone
+    return own
+
+
+def next_spec(g: Gaia, pid: str) -> PipelineSpec:
+    """The pipeline that a release of the current code would put into production."""
+    art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
+    return spec_for(g, pid, art) if art else load_spec(g, pid)
 
 
 def _decided_since(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
@@ -263,10 +282,60 @@ def _bundle(g: Gaia, spec: PipelineSpec, art: dict[str, Any]) -> dict[str, str]:
     )
 
 
+def _put(g: Gaia, ops: PipelineOps, spec: PipelineSpec, files: dict[str, str], env: str) -> DeployedRef:
+    """Deploy these files, and check that they are what the pipeline runs now: a file that an earlier version left
+    behind would load its table with the new version."""
+    ref = ops.deploy(spec, files, env, earlier=_earlier(g, spec.pipeline_id))
+    _, there = ops.current_spec(ref)
+    want = approved_part(files)
+    if (got := approved_part(there, ref.others)) != want:
+        odd = sorted(k for k in {*got, *want} if got.get(k) != want.get(k))
+        raise ReleaseError(
+            "The files in Databricks don't match this version, so it wasn't run. These differ: "
+            f"{', '.join(odd[:5])}{' and more' if len(odd) > 5 else ''}. Deploy it again. If it "
+            "happens again, someone else is changing this folder."
+        )
+    return ref
+
+
+def _earlier(g: Gaia, pid: str) -> set[str]:
+    """The files of every version of this pipeline's code."""
+    rows = items.history(g.store, "pipeline_artifact", f"{pid}:code")
+    return {path for r in rows for path in items.loads(r["files_json"], {})}
+
+
+CODE = ("transformations/", "governance/", "tasks/")
+
+
+def approved_part(files: dict[str, str], others: Collection[str] = ()) -> dict[str, str]:
+    """The files a person approves: ``governance/`` is reviewed and hashed with the code too (D-126). ``others``: files
+    somebody else had there when Gaia deployed. In ``governance/`` and ``tasks/`` they never run; in
+    ``transformations/`` they do as soon as someone points the pipeline at the whole folder, so there they count."""
+    idle = {x for x in others if not x.startswith("transformations/")}
+    return {k: v for k, v in files.items() if k.startswith(CODE) and k not in idle}
+
+
+def _others(ref: DeployedRef) -> list[str]:
+    if not ref.others:
+        return []
+    return [
+        (
+            "The pipeline's folder also has files that Gaia didn't write: "
+            f"{', '.join(ref.others[:5])}{' and more' if len(ref.others) > 5 else ''}. They don't run "
+            "with this version and were left in place."
+        )
+    ]
+
+
+def _this_version(art: dict[str, Any]) -> dict[str, Any]:
+    """Where a report about this code goes: a newer version can be drafted while the test runs, and it wasn't tested."""
+    return {"artifact_id": art["artifact_id"], "version": art["version"]}
+
+
 # -- validate (no approval needed: a validate-only update writes no data) ----------------------------------
 def validate(g: Gaia, pid: str, *, actor: str = "gaia:pipe-validate") -> ReleaseResult:
     art = _artifact(g, pid)
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     ops = _ops(g)
     with platform_write(
         g.store,
@@ -282,7 +351,7 @@ def validate(g: Gaia, pid: str, *, actor: str = "gaia:pipe-validate") -> Release
             ).get("dev")
         },
     ) as w:
-        ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
+        ref = _put(g, ops, spec, _bundle(g, spec, art), "dev")
         w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id)
         _remember(g, pid, ref, actor=actor)  # deployed even if validating fails, so pause/drift see it
         res = ops.validate(ref)
@@ -299,7 +368,7 @@ def validate(g: Gaia, pid: str, *, actor: str = "gaia:pipe-validate") -> Release
     g.store.update(
         "gaia_pipeline_artifacts",
         {"validation_report_json": items.dumps(report), "cost_estimate_json": items.dumps(est)},
-        {"artifact_id": art["artifact_id"], "is_current": True},
+        _this_version(art),
     )
     items.audit(
         g.store,
@@ -328,7 +397,7 @@ def deploy_dev(
     g: Gaia, pid: str, *, actor: str = "gaia:pipe-deploy", timeout_s: float = 3600
 ) -> ReleaseResult:
     art = _approved(g, pid)
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     ops = _ops(g)
     prev = deployed(g, pid).get("dev")
     w: Write | None = None
@@ -342,8 +411,9 @@ def deploy_dev(
             target=_target(spec, "dev", code_hash=art["code_hash"]),
             before={"code_hash": prev.code_hash if prev else None},
         ) as w:
-            ref = ops.deploy(spec, _bundle(g, spec, art), "dev")
+            ref = _put(g, ops, spec, _bundle(g, spec, art), "dev")
             w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
+            w.note(others=ref.others)
     except Exception as e:
         _record(
             g, art, "dev", actor=actor, result="failed", error=str(e), attempt_id=w.attempt_id if w else None
@@ -357,14 +427,27 @@ def deploy_dev(
         }
     )
     _remember(g, pid, ref, actor=actor)
+    edits = _replaced(g, pid, "dev", actor)
     uid, state, err = _run_update(g, pid, spec, ref, "dev", actor=actor, timeout_s=timeout_s)
     out = ReleaseResult(pid, "dev", "deployed", ok=state == "COMPLETED", update_id=uid)
     if out.ok:
-        out.messages = reconcile(g, spec)
+        out.messages = [
+            *(
+                ["It replaced an edit that someone had made to the code in dev outside Gaia."]
+                if edits
+                else []
+            ),
+            *_others(ref),
+            *reconcile(g, spec),
+        ]
     else:
         out.messages = [
             f"The run in dev {'was canceled' if state == 'CANCELED' else 'failed'}. "
-            + (plain_error(err) if err else "Databricks gave no reason; its pipeline page has the event log.")
+            + (
+                plain_error(err)
+                if err
+                else "Databricks gave no reason. See the event log on its pipeline page."
+            )
         ]
     _record(
         g,
@@ -388,10 +471,22 @@ def deploy_dev(
     g.store.update(
         "gaia_pipeline_artifacts",
         values,
-        {"artifact_id": art["artifact_id"], "is_current": True},
+        _this_version(art),
     )
     _collect(g, pid)
     return out
+
+
+RUN_ENDED = {
+    "COMPLETED": "The run finished.",
+    "CANCELED": "The run was cancelled.",
+    "TIMED_OUT": "The run hasn't ended yet, and Gaia stopped waiting for it.",
+}
+REBUILD_ENDED = {
+    "COMPLETED": "The tables are rebuilt.",
+    "CANCELED": "The rebuild was cancelled.",
+    "TIMED_OUT": "The rebuild hasn't ended yet, and Gaia stopped waiting for it.",
+}
 
 
 def _run_update(
@@ -420,7 +515,7 @@ def _run_update(
             entity_id=pid,
             op=op,
             target=_target(spec, env),
-            intended={"datasets": full_refresh, "history_lost": history_lost or []}
+            intended={"datasets": spec.with_asides(full_refresh), "history_lost": history_lost or []}
             if full_refresh is not None
             else None,
             approval_ref=approval_ref,
@@ -452,8 +547,8 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
         if a["status"] in (Status.APPROVED.value, Status.PUBLISHED.value)  # published once its table is built
     }
     for d in spec.published():
-        if not d.target or d.layer in ("validation", "quarantine"):
-            continue
+        if not d.target or d.layer in ("validation", "quarantine") or d.kind == "merge_task":
+            continue  # a SQL job writes into a table that also holds other rows
         a = arts.get(d.target.lower())
         if a is None:
             continue
@@ -473,8 +568,8 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
             out.append(f"{d.name}: {got:,} rows, same as the approved mapping")
         else:
             out.append(
-                f"{d.name}: {got:,} rows. The approved mapping had {int(expected):,} when it was checked. Rows that a "
-                "check kept aside, and rows that arrived since, make the difference"
+                f"{d.name}: {got:,} rows. The approved mapping had {int(expected):,} when it was checked. A check "
+                "can have kept rows aside, or the source has changed since"
             )
     return out
 
@@ -482,7 +577,7 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
 def no_place(g: Gaia, pid: str, spec: PipelineSpec | None = None) -> str:
     """Why production has nowhere to put this pipeline's tables, or "". Two pipelines can't share a table, and a
     pipeline can't replace one Mapping built (D-229). A SQL job writes into the tables that are there."""
-    spec = spec or load_spec(g, pid)
+    spec = spec or next_spec(g, pid)
     if spec.style == "sql_job":
         return ""
     home = "Choose another schema in Settings, Modules, Pipelines, Production tables go to."
@@ -505,6 +600,23 @@ def no_place(g: Gaia, pid: str, spec: PipelineSpec | None = None) -> str:
 def dev_failed(art: dict[str, Any]) -> bool:
     ran = items.loads(art.get("validation_report_json"), {}).get("first_run") or {}
     return bool(ran) and ran.get("state") != "COMPLETED"
+
+
+def not_run_in_dev(g: Gaia, pid: str, art: dict[str, Any]) -> str:
+    """Why this code can't go to production yet, or "": it has to be in dev, and its last run there has to have ended
+    well. The record of that run counts. That the same code is in dev isn't enough: a test without writing also puts
+    it there, and so does an edit someone kept."""
+    dev = deployed(g, pid).get("dev")
+    runs = [
+        r
+        for r in g.store.select("gaia_pipeline_deployments", {"pipeline_id": pid, "env": "dev"})
+        if r["code_hash"] == art["code_hash"] and r["result"] in ("deployed", "failed")
+    ]
+    if dev is None or dev.code_hash != art["code_hash"] or not runs:
+        return "Deploy this version to dev and let it run before promoting it."
+    if dev_failed(art) or max(runs, key=lambda r: str(r["deployed_at"]))["result"] == "failed":
+        return "This version's last run in dev failed. Test it again before promoting it."
+    return ""
 
 
 # -- promotion (a separate approval by the technical owner) ------------------------------------------------
@@ -532,9 +644,41 @@ def second_promoter(g: Gaia, pid: str, art: dict[str, Any], actor: Actor) -> boo
     return same
 
 
-def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult:
+def _replaced(g: Gaia, pid: str, env: str, actor: str) -> int:
+    """The code Gaia just deployed took the place of these edits, so nobody can decide on them any more."""
+    from gaia.services.pipelines import drift
+
+    return drift.close_gone(g, pid, env, "replaced", actor)
+
+
+def open_edits(g: Gaia, pid: str, replaces: Collection[str], *, env: str = "prod", look: bool = False) -> str:
+    """Why the code can't be deployed there, or "": someone edited it outside Gaia, and the person who asks wasn't
+    told. ``replaces``: the edits they were told about. ``look``: read the code in Databricks once more."""
+    from gaia.services.pipelines import drift
+
+    if env not in deployed(g, pid):
+        return ""
+    if look:
+        drift.check(g, pid)
+    new = [
+        x
+        for x in drift.open_events(g, pid)
+        if str(x["entity_id"]).endswith(f"@{env}") and str(x["drift_id"]) not in replaces
+    ]
+    if not new:
+        return ""
+    return (
+        f"Someone edited the code in {'production' if env == 'prod' else env} outside Gaia, and "
+        "this would replace that edit. First decide in the step Run and watch: keep the edit or "
+        "restore the approved code."
+    )
+
+
+def promote(
+    g: Gaia, pid: str, actor: Actor, *, note: str = "", replaces: Collection[str] = ()
+) -> ReleaseResult:
     art = _approved(g, pid)
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     roles = ReviewService(g.store).roles_for(actor, None)
     if not roles & PROMOTERS:
         raise access.deny(
@@ -546,12 +690,11 @@ def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult
             entity_type="pipeline",
             entity_id=pid,
         )
-    dev = deployed(g, pid).get("dev")
-    if dev is None or dev.code_hash != art["code_hash"]:
-        raise ReleaseError("Deploy this version to dev and let it run before promoting it.")
-    if dev_failed(art):
-        raise ReleaseError("This version's last run in dev failed. Test it again before promoting it.")
+    if why := not_run_in_dev(g, pid, art):
+        raise ReleaseError(why)
     if why := no_place(g, pid, spec):
+        raise ReleaseError(why)
+    if why := open_edits(g, pid, replaces, look=True):
         raise ReleaseError(why)
     same = second_promoter(g, pid, art, actor)
     mode = g.cfg.pipelines.deploy_mode()
@@ -593,14 +736,21 @@ def _deploy_prod(
             },
             approval_ref=approval_ref,
         ) as w:
-            ref = ops.deploy(
+            ref = _put(
+                g,
+                ops,
                 prod,
                 bundle.bundle_files(
-                    g, prod, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+                    g,
+                    prod,
+                    items.loads(art["files_json"], {}),
+                    version=int(art["pipeline_version"]),
+                    home=spec,
                 ),
                 "prod",
             )
             w.note(platform_pipeline_id=ref.platform_id, job_id=ref.job_id, code_hash=art["code_hash"])
+            w.note(others=ref.others)
     except Exception as e:
         _record(
             g,
@@ -621,6 +771,7 @@ def _deploy_prod(
         }
     )
     _remember(g, spec.pipeline_id, ref, actor=actor)
+    _replaced(g, spec.pipeline_id, "prod", actor)
     _record(
         g,
         art,
@@ -633,7 +784,10 @@ def _deploy_prod(
         attempt_id=w.attempt_id if w else None,
     )
     return ReleaseResult(
-        spec.pipeline_id, "prod", "released", messages=[f"Deployed v{art['pipeline_version']} to prod"]
+        spec.pipeline_id,
+        "prod",
+        "released",
+        messages=[f"Version {art['pipeline_version']} runs in production now.", *_others(ref)],
     )
 
 
@@ -672,7 +826,7 @@ def _open_pr(
     if branch == p.release_branch:
         raise ReleaseError("Refusing to push to the release branch.")
     prod = for_env(g, spec, "prod")
-    files = bundle.bundle_files(g, prod, items.loads(art["files_json"], {}), version=version)
+    files = bundle.bundle_files(g, prod, items.loads(art["files_json"], {}), version=version, home=spec)
     root = bundle.folder(spec)
     report = items.loads(art["validation_report_json"], {})
     est = items.loads(art["cost_estimate_json"], {})
@@ -706,14 +860,21 @@ def _open_pr(
             intended={"branch": branch, "base": p.release_branch, "code_hash": art["code_hash"]},
             approval_ref=approval_ref,
         ) as w:
-            url = git_ops(g).open_pull_request(
+            git, earlier = git_ops(g), _earlier(g, spec.pipeline_id)
+            left = [  # the bundle runs its whole folder, so what an earlier version left there goes
+                f"{root}/{k}"
+                for k, v in git.files_at(p.release_branch, root).items()
+                if k not in files and k in earlier and written_for(spec, v)
+            ]
+            url = git.open_pull_request(
                 branch,
                 p.release_branch,
                 {f"{root}/{k}": v for k, v in files.items()},
                 f"GAIA: {spec.name} v{version}",
                 body,
+                delete=left,
             )
-            w.note(pr_url=url, branch=branch)
+            w.note(pr_url=url, branch=branch, deleted=left)
     except Exception as e:
         _record(
             g,
@@ -768,18 +929,31 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
         return ReleaseResult(
             pid, "prod", "merged", pr_url=last["pr_url"], messages=["Merged; your CI/CD deploys it."]
         )
-    spec = load_spec(g, pid)
+    spec = spec_for(g, pid, art)
     merged = gops.files_at(sha or "", bundle.folder(spec))
     code = {k: v for k, v in merged.items() if k in items.loads(art["files_json"], {})}
     files = items.loads(art["files_json"], {})
     msg = None
+    from gaia.services.pipelines.requests import undecided
+
     if (
+        art["code_hash"] != last["code_hash"]
+    ):  # neither the one that was merged nor the new one may go out by itself
+        msg = (
+            "Gaia wrote a newer version of the code after this pull request was opened. Release that version "
+            "instead. Nothing was deployed."
+        )
+    elif (
         art["status"] != Status.APPROVED.value
         or content_hash(code) != last["code_hash"]
         or len(code) != len(files)
     ):
         msg = "The merged code isn't the approved code (edited in the pull request?). Nothing was deployed."
     elif why := _decided_since(g, pid, files):  # someone said no while the pull request was open
+        msg = f"{why} Nothing was deployed."
+    elif left := undecided(g, pid):  # reopened while the pull request was open
+        msg = f"Decide {left} first, then release it again. Nothing was deployed."
+    elif why := open_edits(g, pid, _known_edits(g, pid, last), look=True):  # made while it was open
         msg = f"{why} Nothing was deployed."
     if msg:
         _set_release_state(g, last, "blocked", actor=actor)
@@ -800,13 +974,23 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
     return out
 
 
+def _known_edits(g: Gaia, pid: str, asked: dict[str, Any]) -> list[str]:
+    """The edits in production that were open when this release was asked for, so its window named them."""
+    from gaia.domain.evidence import canonical_time
+    from gaia.services.pipelines.drift import open_events
+
+    at = canonical_time(asked["deployed_at"]) or ""
+    return [str(x["drift_id"]) for x in open_events(g, pid) if (canonical_time(x["detected_at"]) or "") <= at]
+
+
 # -- export ------------------------------------------------------------------------------------------------
 def export(g: Gaia, pid: str, *, env: str = "dev") -> bytes:
     """The bundle as a zip (approved or not: reading code deploys nothing)."""
     art = _artifact(g, pid)
-    spec = for_env(g, load_spec(g, pid), env)
+    home = spec_for(g, pid, art)
+    spec = for_env(g, home, env)
     files = bundle.bundle_files(
-        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"]), home=home
     )
     return bundle.archive(files, bundle.folder(spec))
 
@@ -899,10 +1083,9 @@ def run_now(g: Gaia, pid: str, actor: Actor, *, env: str = "prod", timeout_s: fl
     if ref is None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")
     ready = precheck(g, pid, actor=actor.name)
-    if not ready.ok:
-        raise ReleaseError(
-            "A source column is gone: " + "; ".join(f"{a}: {c}" for a, c in ready.blocked.items())
-        )
+    if ready.stops(env):  # what only another environment reads doesn't stop this one
+        gone = ready.missing(env)
+        raise ReleaseError("A source column is gone: " + "; ".join(f"{a}: {c}" for a, c in gone.items()))
     spec = for_env(g, load_spec(g, pid), env)
     uid, state, err = _run_update(g, pid, spec, ref, env, actor=actor.name, timeout_s=timeout_s)
     _collect(g, pid)
@@ -912,7 +1095,7 @@ def run_now(g: Gaia, pid: str, actor: Actor, *, env: str = "prod", timeout_s: fl
         "ran",
         ok=state == "COMPLETED",
         update_id=uid,
-        messages=[f"run {(state or 'failed').lower()}" + (f": {scrub_error(err, 200)}" if err else "")],
+        messages=[RUN_ENDED.get(state, "The run failed.") + (f" {scrub_error(err, 200)}" if err else "")],
     )
 
 
@@ -944,11 +1127,17 @@ def full_refresh(
     if ref is None:
         raise ReleaseError(f"{pid} isn't deployed to {env}.")
     art = running_code(g, pid, env)
-    spec = for_env(g, running_spec(g, pid, env), env)
+    home = running_spec(g, pid, env)
+    spec = for_env(g, home, env)
     if gone := [n for n in datasets if n != "*" and n not in {d.name for d in spec.published()}]:
-        raise ReleaseError(f"The version that runs there doesn't build {', '.join(gone)}.")
+        raise ReleaseError(f"The deployed version doesn't build {', '.join(gone)}.")
     names = [d.name for d in spec.published()] if datasets == ["*"] else datasets
     locked = [n for n in names if not spec.dataset(n).resettable()]
+    open_code: dict[str, str] = {}
+    if locked:  # before the approval is used: these two only refuse
+        if why := open_edits(g, pid, (), env=env, look=True):
+            raise ReleaseError(why)
+        open_code = _unlocked(spec, items.loads(art["files_json"], {}), locked)
     approval_ref: str | None = None
     flags: tuple[str, ...] = ()
     if locked:
@@ -968,8 +1157,10 @@ def full_refresh(
             )
         if not others:
             raise ReleaseError(
-                f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today and loses "
-                "older history. "
+                (
+                    f"A full refresh of {', '.join(locked)} rebuilds it from what the sources hold today. "
+                    "Older history is lost. "
+                )
                 + (
                     "Accept that first"
                     if both
@@ -1008,7 +1199,7 @@ def full_refresh(
         )
     ops = _ops(g)
     files = bundle.bundle_files(
-        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"])
+        g, spec, items.loads(art["files_json"], {}), version=int(art["pipeline_version"]), home=home
     )
     who = actor.name
     uid, state = "", "FAILED"
@@ -1019,7 +1210,7 @@ def full_refresh(
             unlocked = spec.model_copy(deep=True)
             for d in unlocked.datasets:
                 if d.name in locked:
-                    d.properties.pop(RESET_ALLOWED, None)
+                    d.properties[RESET_ALLOWED] = "true"
             with platform_write(
                 g.store,
                 actor=who,
@@ -1031,7 +1222,10 @@ def full_refresh(
                 before={"protected": locked},
                 approval_ref=approval_ref,
             ) as w:
-                ops.deploy(unlocked, files, env)
+                opened = bundle.bundle_files(
+                    g, unlocked, open_code, version=int(art["pipeline_version"]), home=home
+                )
+                _put(g, ops, unlocked, opened, env)
                 w.note(unprotected=locked)
         uid, state, _err = _run_update(
             g,
@@ -1055,8 +1249,32 @@ def full_refresh(
         "refreshed",
         ok=state == "COMPLETED",
         update_id=uid,
-        messages=[f"full refresh {state.lower()}"],
+        messages=[
+            REBUILD_ENDED.get(state, "The rebuild failed. Look at the last run in the step Run and watch.")
+        ],
     )
+
+
+_LOCK = re.compile(r"""(['"])pipelines\.reset\.allowed\1\s*=\s*(['"]?)false\2""", re.IGNORECASE)
+
+
+def _unlocked(spec: PipelineSpec, code: dict[str, str], names: list[str]) -> dict[str, str]:
+    """The approved code with a full refresh allowed for these tables only. Databricks goes by the property in the
+    code of the table (docs, 2026-12-26: ``pipelines.reset.allowed`` "controls whether a full refresh is allowed for
+    this table"), so it is said there and not only in Gaia's own copy of the settings."""
+    from gaia.services.pipelines import render
+
+    out = dict(code)
+    for n in names:
+        path = render.path(spec.dataset(n))
+        text, found = _LOCK.subn("'pipelines.reset.allowed' = 'true'", out.get(path, ""))
+        if not found:
+            raise ReleaseError(
+                f"The setting in {path} that protects the history of {n} is missing, so the table can't "
+                "be rebuilt. Restore the approved code, or draft the pipeline again."
+            )
+        out[path] = text
+    return out
 
 
 def _reprotect(
@@ -1130,8 +1348,8 @@ def _reprotect(
         critical=critical,
     ) as w:
         try:
-            ops.deploy(spec, files, env)
+            _put(g, ops, spec, files, env)
             w.note(retried=False)
         except Exception as first:
             w.note(retried=True, first_error=scrub_error(first, 200))
-            ops.deploy(spec, files, env)
+            _put(g, ops, spec, files, env)

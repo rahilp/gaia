@@ -22,8 +22,8 @@ def setup(m: AppModel, steps: list[dict[str, Any]]) -> None:
     left = sum(1 for s in steps if not s["done"])
     ui._header(
         "Get started",
-        "Gaia reads your tables and drafts what every column means, so people can agree on it. It needs a few "
-        f"decisions from you first, and never changes your data. {left} of {len(steps)} steps left.",
+        "A few decisions are needed before AI drafts your column meanings. Your data is never "
+        f"changed. {left} of {len(steps)} steps left.",
     )
     with st.container(key="panel_rows_setup"):
         for i, s in enumerate(steps):
@@ -95,9 +95,7 @@ def back(m: AppModel) -> None:
     with st.container(
         key="notestrip_setup", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
     ):
-        st.markdown(
-            f"You're setting Gaia up: {done} of {len(steps)} steps done. Save here, then go back to the list."
-        )
+        st.markdown(f"Setup: {done} of {len(steps)} steps done.")
         if st.button("Back to Get started", key="setup_back"):
             st.switch_page(ui._pages()["Home"])
 
@@ -117,23 +115,55 @@ def not_here(m: AppModel) -> None:
         st.markdown(
             '<div class="need-title">Don\'t see your data?</div><div class="gaia-meta">'
             + (
-                "If it is still in Salesforce, a database or another system, Gaia drafts how to bring it in."
+                "If it is in Salesforce, a database or another system, Gaia drafts how to load it."
                 if ready
-                else "Gaia can draft how to bring it in from Salesforce, a database or another system. That needs "
-                "Mapping and Pipelines turned on."
+                else (
+                    "Gaia can draft how to load it from Salesforce, a database or another system. This needs "
+                    "Mapping and Pipelines turned on."
+                )
             )
             + "</div>",
             unsafe_allow_html=True,
         )
-        if not (m.can_connect() if ready else m.is_admin()):
-            return
-        if st.button("My data isn't here yet" if ready else "Turn them on", key="nothere_go"):
+        if (m.can_connect() if ready else m.is_admin()) and st.button(
+            "My data isn't here yet" if ready else "Turn them on", key="nothere_go"
+        ):
             if ready:
                 from gaia.ui import connect
 
                 connect.ask(m)  # here, at once: Pipelines first reads everything it shows
             else:
                 go_settings("modules")
+    if ready and "Pipelines" in ui._menu(m):
+        _on_the_way(m)
+
+
+def _on_the_way(m: AppModel) -> None:
+    """The systems somebody is connecting: their tables aren't in the list above yet, and the rest is done in
+    Pipelines."""
+    left = [r for r in m.systems() if r["state"][0] not in ("Rejected", "Retired") and not _all_here(r)]
+    if not left:
+        return
+    said = ", ".join(f"<b>{e(str(r['name']))}</b> ({e(str(r['state'][0]).lower())})" for r in left)
+    with st.container(
+        key="notestrip_connecting",
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="center",
+    ):
+        st.markdown(
+            f"Being connected: {said}. Continue on the first page of Pipelines.",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        if st.button("Go to Pipelines", key="nothere_systems"):
+            st.session_state["wizard_pipelines"] = 0
+            st.switch_page(ui._pages()["Pipelines"])
+
+
+def _all_here(r: dict[str, Any]) -> bool:
+    got = r.get("arrived")  # None for a whole schema: how many tables to expect isn't known
+    return got[0] >= got[1] if got else r["state"][0] == "Set up"
 
 
 def path(m: AppModel, c: dict[str, Any]) -> None:
@@ -145,11 +175,11 @@ def path(m: AppModel, c: dict[str, Any]) -> None:
     sub = (
         f"Step {at + 1} of {len(stages)}: {stages[at]['title']}"
         if at is not None
-        else "Every step you use is done"
+        else "All steps in use are done"
     )
     with st.container(key="panel_rows_way"):
         st.html(
-            f'<div class="stand-head"><div class="panel-title">Your way through<span>{e(sub)}</span></div></div>'
+            f'<div class="stand-head"><div class="panel-title">Setup progress<span>{e(sub)}</span></div></div>'
         )
         for i, s in enumerate(stages):
             mark = '<span class="gmi">check</span>' if s["state"] == "done" else str(i + 1)

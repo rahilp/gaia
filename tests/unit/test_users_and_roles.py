@@ -35,7 +35,7 @@ def test_everyone_is_listed_and_only_an_admin_changes_them(g) -> None:
     assert n == 2 and _held(m, "ANA@x") == {("engineer", "*"), ("owner", "main.sales.*")}
     assert m.set_roles("ana@x", [("owner", "main.sales.*")], "moved") == 1
     assert _held(m, "ana@x") == {("owner", "main.sales.*")}
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter a reason"):
         m.set_roles("ana@x", [], " ")
     eng = AppModel(g, Actor(name="eng@x", groups=[ENGINEER_GROUP]))
     for call in (eng.users, lambda: eng.set_roles("eng@x", [("admin", "*")], "me")):
@@ -88,7 +88,7 @@ def test_a_name_databricks_does_not_know_is_no_admin(g) -> None:
 
     m = ask({ADMIN.name}, set())
     m.set_roles("gaia-admn@x", [("admin", "*")], "a typing mistake")
-    with pytest.raises(ValueError, match="only admin who can sign in: nobody in Databricks"):
+    with pytest.raises(ValueError, match=r"only admin who can sign in\. No one in Databricks"):
         m.set_roles(ADMIN.name, [], "stepping down")
     with pytest.raises(ValueError, match="only admin who can sign in"):
         m.remove_role(ADMIN.name, "admin", "*", "stepping down")
@@ -98,7 +98,7 @@ def test_a_name_databricks_does_not_know_is_no_admin(g) -> None:
     assert m.last_admin("gaia-admn@x") == ""
     assert ask(None, set()).last_admin("gaia-admn@x") == ""
     # Databricks can't be asked, or says that person may not sign in any more: Gaia keeps the admin
-    assert "couldn't ask Databricks" in ask(None, set()).last_admin(ADMIN.name)
+    assert "Databricks couldn't confirm" in ask(None, set()).last_admin(ADMIN.name)
     assert "only admin who can sign in" in ask({"gaia-admn@x"}, set(), {"gaia-admn@x"}).last_admin(ADMIN.name)
     # a real second one
     ask({"gaia-admn@x"}, set()).set_roles(ADMIN.name, [], "stepping down")

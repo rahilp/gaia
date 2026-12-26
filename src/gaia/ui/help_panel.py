@@ -19,8 +19,8 @@ e = html.escape
 BUTTON = "Ask Gaia"
 KEPT = 12  # questions a chat keeps
 WHY_WRITTEN = {
-    "budget": "The AI budget is nearly used up, so this comes straight from the written help.",
-    "failed": "The AI had no answer Gaia could check, so this comes straight from the written help.",
+    "budget": "The AI budget is nearly used up. This answer is from the written help.",
+    "failed": "The AI answer couldn't be verified. This answer is from the written help.",
 }
 
 
@@ -71,11 +71,11 @@ def about(page: Page, step: Step | None, staff: bool) -> str:
         out.append(f"<h4>{'This section' if page.title == 'Settings' else 'This step'}: {e(step.title)}</h4>")
         out.append(_bullets(step.do))
         if step.staff and not staff:
-            out.append("<p><i>An engineer or admin does this step. You can look around.</i></p>")
+            out.append("<p><i>An engineer or admin does this step. You can view it.</i></p>")
     elif page.do:
         out.append("<h4>What to do here</h4>" + _bullets(page.do))
     if page.asked:
-        out.append("<h4>Questions people ask</h4>" + questions(page.asked))
+        out.append("<h4>Common questions</h4>" + questions(page.asked))
     if page.words:
         out.append(f"<details><summary>Words on this page</summary>{words(page.words)}</details>")
     return f'<div class="help-text">{"".join(out)}</div>'
@@ -120,8 +120,13 @@ def _reply(m: AppModel, x: svc.Asked, i: int, last: bool) -> None:
         ask = f" You can also ask an admin: {', '.join(admins)}." if admins else ""
         near = [p for p in r.more if p.question][:2]
         st.html(
-            "<div class=\"help-a\"><p>Gaia's help has no answer to that. This chat explains how Gaia works and can't see your data. "
-            + e(("One of these may help, or try other words." if near else "Try other words.") + ask)
+            (
+                '<div class="help-a"><p>No answer found in Gaia\'s help. This chat explains how to use '
+                "Gaia and can't see your data. "
+            )
+            + e(
+                ("See the related questions below, or try other words." if near else "Try other words.") + ask
+            )
             + "</p></div>"
         )
         if last:
@@ -148,8 +153,9 @@ def chat(where: str) -> None:
     with st.container(key=f"help_chat_{where}"):
         asked = st.chat_input("Ask how something works", key=f"help_ask_{where}", max_chars=svc.MAX_QUESTION)
         if asked and asked.strip():
-            with st.spinner("Looking in Gaia's help…"):
+            with st.spinner("Searching Gaia's help…"):
                 _ask(m, asked.strip())
+        st.html('<div class="help-note">Don\'t enter personal data here.</div>')
         log = _log()
         if not log:
             st.html(
@@ -190,9 +196,9 @@ class Panel:
 
 # The Help page ----------------------------------------------------------------------------------------------
 HOW_IT_WORKS = (
-    ("Gaia drafts", "It reads the tables you chose and writes meanings, quality rules, mappings and KPIs."),
-    ("You decide", "Approve what's right, fix what's close, reject what's wrong. Home shows what's waiting."),
-    ("Gaia publishes and watches", "Approved work goes to Unity Catalog, and Gaia checks it every day."),
+    ("Gaia drafts", "It reads the tables you chose and drafts meanings, quality rules, mappings and KPIs."),
+    ("You decide", "Approve, correct or reject each draft. Home shows what's waiting."),
+    ("Gaia publishes and watches", "Approved work goes to Unity Catalog and is checked every day."),
 )
 
 
@@ -203,7 +209,7 @@ def page() -> None:
     m = ui._model()
     ui._header(
         "Help",
-        "Ask a question, or read how Gaia works. On any other page, Ask Gaia at the top does the same.",
+        "Ask a question or read the guide.",
     )
     came = str(st.session_state.get("_came_from") or "")
     guide = ui._guide()
@@ -229,17 +235,17 @@ def page() -> None:
 
     menu = set(m.screens())
     with st.container(key="panel_rows_asked_help"):
-        panel_head("help_asked", "Questions people ask")
+        panel_head("help_asked", "Common questions")
         for title, asked in [
             ("About Gaia", GENERAL),
             *((p.title, p.asked) for name, p in PAGES.items() if name in menu and p.asked),
         ]:
             with st.expander(title):
                 st.html(f'<div class="help-text">{questions(asked)}</div>')
-        with st.expander("Words Gaia uses"):
+        with st.expander("Terms used in Gaia"):
             st.html(f'<div class="help-text">{words(tuple(WORDS))}</div>')
     if admins := m.help_admins():
-        st.html('<div class="help-note">Still stuck? Ask a Gaia admin: ' + e(", ".join(admins)) + ".</div>")
+        st.html('<div class="help-note">For more help, ask a Gaia admin: ' + e(", ".join(admins)) + ".</div>")
     if not parts:
         st.markdown(intro)
         return
@@ -260,7 +266,7 @@ def page() -> None:
         shown = ui._in_guide(parts, q)
         if not shown:
             with st.container(key="prow_none_guide"):
-                st.markdown("Nothing in the guide mentions that.")
+                st.markdown("No matches in the guide.")
         for part in shown:
             head, _, rest = part.partition("\n")
             with st.expander(head.strip(), expanded=bool(q) and len(shown) <= 3):

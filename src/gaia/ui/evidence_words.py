@@ -10,51 +10,51 @@ from typing import Any
 SAME_NAME, LIKE_NAME = 0.8, 0.4  # how much of two names has to agree to be said to match, or to look alike
 
 KEPT_ASIDE = (
-    "If the files get new columns later, Gaia keeps their values aside until someone approves adding them."
+    "If the files get new columns later, their values are kept aside until someone approves adding them."
 )
 
 
 def _meaning(m: re.Match[str]) -> str:
     if m[2] == "no meaning yet":
-        return f"The source column is “{m[1]}”. Nobody has approved what it means yet."
+        return f"The source column is “{m[1]}”. Its meaning isn't approved yet."
     return f"The source column holds “{m[1]}”."
 
 
 def _name(m: re.Match[str]) -> str:
     n = float(m[1])
     if n >= SAME_NAME:
-        return "Its name matches the new column's name."
+        return "Its name fits the new column's name or description."
     if n >= LIKE_NAME:
-        return "Its name agrees with the new column's name only in part."
+        return "Its name fits the new column's name or description only in part."
     return "Its name differs from the new column's name."
 
 
 def _rank(m: re.Match[str]) -> str:
     at, of = int(m[1]), int(m[2])
     if of == 1:
-        return "It is the only source column that came close."
+        return "Only one source column came close."
     if at == 1:
-        return f"It fits best of the {of} closest source columns."
+        return f"Best match of the {of} closest source columns."
     return f"By name and type alone, {at - 1} of the {of} closest source columns {'fits' if at == 2 else 'fit'} better."
 
 
 def _sample(m: re.Match[str]) -> str:
     n, empty = int(m[1].replace(",", "")), float(m[2])
-    cast = " Gaia converts it to the new column's type." if m[3] else ""
+    cast = " It is converted to the new column's type." if m[3] else ""
     if n == 1:  # a count over all rows gives one
-        return f"Gaia tried it on your data, and {'the answer was empty' if empty else 'it works'}.{cast}"
+        return f"Tested on your data: {'the result was empty' if empty else 'it works'}.{cast}"
     if not n:
-        return "Gaia tried it, but there were no rows to try it on." + cast
+        return "Not tested, because there were no rows." + cast
     if empty >= 100:
-        said = "it was empty in all of them"
+        said = "empty in all of them"
     elif empty:
-        said = f"it was empty in {m[2]}% of them"
+        said = f"empty in {m[2]}% of them"
     # one decimal: below 0.05% it says 0.0, which is no row only in a small sample
     elif n < 2000:
-        said = "it was filled in all of them"
+        said = "filled in all of them"
     else:
-        said = "it was filled in nearly all of them"
-    return f"Gaia tried it on {n:,} rows, and {said}.{cast}"
+        said = "filled in nearly all of them"
+    return f"Tested on {n:,} rows: {said}.{cast}"
 
 
 def person(who: str) -> str:
@@ -67,7 +67,7 @@ def person(who: str) -> str:
 
 def _changed_by(m: re.Match[str]) -> str:
     who = m[1].strip()
-    return "Databricks doesn't say who changed it." if who == "unknown" else f"{person(who)} changed it."
+    return "Databricks doesn't record who changed it." if who == "unknown" else f"{person(who)} changed it."
 
 
 def _figure(x: str) -> str:
@@ -86,11 +86,10 @@ _COUNTED: list[tuple[str, Any]] = [
     (
         r"Observed p0\.1 to p99\.9, widened by a margin\.",
         lambda m: (
-            "Gaia took the range from today's values, without the few most unusual ones, and left some room on "
-            "both sides."
+            "The range is based on today's values, without extreme outliers, plus some room on both sides."
         ),
     ),
-    (r"profile: 0 nulls in ([\d,]+) rows", lambda m: f"It is filled in on all {m[1]} rows today."),
+    (r"profile: 0 nulls in ([\d,]+) rows", lambda m: f"Filled in on all {m[1]} rows today."),
     (
         r"profile: ([\d,]+) distinct of ([\d,]+) non-null rows",
         lambda m: (
@@ -107,26 +106,26 @@ _COUNTED: list[tuple[str, Any]] = [
     ),
     (
         r"Every value is distinct today and the column identifies a row\.",
-        lambda m: "The column tells one row from another, and no value repeats today.",
+        lambda m: "The column identifies a row, and no value repeats today.",
     ),
-    (r"Observed value set of a code\.", lambda m: "These are the values the column holds today."),
+    (r"Observed value set of a code\.", lambda m: "These are the values in the column today."),
     (
         r"At least 99% of values share one shape\.",
-        lambda m: "Nearly all of today's values are written the same way.",
+        lambda m: "Nearly all of today's values have the same format.",
     ),
     (
         r"Latest timestamp column; default cadence until load history says otherwise\.",
-        lambda m: "Gaia doesn't know yet how often this table is loaded, so it starts with its usual limit.",
+        lambda m: "No load history yet, so the default limit is used.",
     ),
-    (r"timestamp column: (.*)", lambda m: f"Gaia reads the time of the last load from {m[1]}."),
+    (r"timestamp column: (.*)", lambda m: f"The last load time comes from {m[1]}."),
     (r"cadence: default \(no load history yet\)", lambda m: ""),
-    (r"meaning: (.*) \((.*?)\)", lambda m: f"Gaia reads the column as “{m[1]}”."),
+    (r"meaning: (.*) \((.*?)\)", lambda m: f"The column's meaning is “{m[1]}”."),
 ]
 
-_WAS = {"name": "The name was", "statement": "The words were", "expression sql": "The SQL was"}
+_WAS = {"name": "The name was", "statement": "The wording was", "expression sql": "The SQL was"}
 _FROM = {
     "existing code": "the code that was pasted",
-    "workshop notes": "the words or notes someone gave it",
+    "workshop notes": "the words or notes someone provided",
     "query history": "conditions that people's queries repeat",
 }
 
@@ -181,7 +180,7 @@ _WORDS: list[tuple[re.Pattern[str], Any]] = [
         (r"expression does not run: (.*)", lambda m: f"The formula doesn't run on your data: {m[1]}"),
         (
             r"repaired: the first expression, (.*), failed \((.*)\)",
-            lambda m: f"Gaia's first formula, {m[1]}, didn't run ({m[2]}). Gaia wrote this one instead.",
+            lambda m: f"Gaia's first formula, {m[1]}, didn't run ({m[2]}), so Gaia wrote this one.",
         ),
         (r"model: (.*)", lambda m: m[1]),
         # how a pipeline gets its rows, as it was said before
@@ -219,11 +218,11 @@ _WORDS: list[tuple[re.Pattern[str], Any]] = [
         (r"source status: \w+, version \d+", lambda m: "That meaning was approved."),
         (
             r"Deterministic match to an approved meaning; no model call\.?",
-            lambda m: "An approved meaning says this already.",
+            lambda m: "Matches an approved meaning.",
         ),
         (
             r"drafted with the meanings of (\d+) columns?",
-            lambda m: f"Gaia read the meanings of {m[1]} column{'' if m[1] == '1' else 's'} first.",
+            lambda m: f"Based on the meanings of {m[1]} column{'' if m[1] == '1' else 's'}.",
         ),
         (
             r"mapped from nothing via unmapped, mapping approved by .*",

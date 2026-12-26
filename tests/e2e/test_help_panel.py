@@ -51,12 +51,15 @@ def _html(at: Any) -> str:
 def test_every_page_has_help_and_its_chat_answers(app_env) -> None:
     at = _app(app_env.admin_principal())
     assert "Help: Home" in _html(at)
+    ask_not_to = "Don't enter personal data here."
+    assert ask_not_to in _html(at).replace("&#x27;", "'")
     at.chat_input(key="help_ask_panel").set_value("Can I undo an approval?").run()
     assert not at.exception, at.exception
     assert "<b>Undo</b>" in _html(at) and "Can I undo an approval?" in _html(at)
+    assert ask_not_to in _html(at).replace("&#x27;", "'")  # also once there are answers
 
     at.chat_input(key="help_ask_panel").set_value("What is the weather in Paris?").run()
-    assert "help has no answer to that" in _html(at)
+    assert "No answer found in Gaia's help" in _html(at)
     at.button(key="help_clear_panel").click().run()
     assert "Paris" not in _html(at) and "can't see your data" in _html(at).replace("&#x27;", "'")
 

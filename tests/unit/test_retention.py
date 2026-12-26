@@ -61,7 +61,7 @@ def test_legal_hold_blocks_purge(g) -> None:
 def test_legal_hold_setting_needs_reason_and_admin(g) -> None:
     from gaia.ui.model import AppModel
 
-    with pytest.raises(settings_svc.SettingsError, match="Say why"):
+    with pytest.raises(settings_svc.SettingsError, match="Enter why"):
         settings_svc.save(g.store, g.cfg, "audit", {"legal_hold": True}, "admin@x")
     with pytest.raises(PermissionError):
         AppModel(g, Actor(name="someone@x")).save_settings("audit", {"legal_hold": True}, note="n")
@@ -198,7 +198,7 @@ def test_app_purge_needs_reason_and_respects_hold(g) -> None:
     from gaia.ui.model import AppModel
 
     admin = AppModel(g, Actor(name=g.admin_principal()))
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter why"):
         admin.module_action("quality", "uninstall", purge=True, confirm="purge quality")
     admin.module_action("quality", "uninstall", purge=True, confirm="purge quality", reason="client exit")
     assert g.runtime.triggered[-1] == (
@@ -219,7 +219,7 @@ def test_unreadable_settings_keep_the_hold_on(g, monkeypatch) -> None:
 
     monkeypatch.setattr(settings_svc, "saved", broken)
     assert retention.legal_hold_on(g)
-    with pytest.raises(retention.LegalHoldError, match="Couldn't check the legal hold"):
+    with pytest.raises(retention.LegalHoldError, match="The legal hold couldn't be checked"):
         job_teardown(g, "quality", purge=True, reason="r", requested_by="a@x")
     assert g.store.table_exists("gaia_dq_rules")
     assert _module_actions(g.store, "quality")[-2:] == ["purge_requested", "purge_refused"]

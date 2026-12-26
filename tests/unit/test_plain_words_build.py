@@ -123,7 +123,7 @@ def _next_page() -> None:
 def test_the_next_item_says_it_took_the_place_of_the_last() -> None:
     at = AppTest.from_function(_next_page, default_timeout=60).run()
     assert not at.exception
-    assert at.info[0].value == "This is the next one that waits."
+    assert at.info[0].value == "This is the next item waiting."
 
 
 def test_a_build_that_was_cut_off_isnt_being_built() -> None:

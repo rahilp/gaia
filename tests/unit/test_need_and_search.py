@@ -20,7 +20,7 @@ def test_a_button_that_needs_a_text_says_so_instead_of_being_off() -> None:
     at = AppTest.from_function(_page).run()
     assert not at.button(key="go").disabled
     at.button(key="go").click().run()
-    assert [w.value for w in at.warning] == ["Say why first. The reason is kept in the audit log."]
+    assert [w.value for w in at.warning] == ["Enter a reason first. It is saved in the audit log."]
     assert not at.success
     # the text and the click arrive together, as they do in a browser
     at.text_input(key="why").input("It is a phone number")

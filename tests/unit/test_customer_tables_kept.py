@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from types import SimpleNamespace as N
 from typing import Any
 from unittest import mock
@@ -198,14 +199,14 @@ def _publish(g: Any, row: dict[str, Any], dies: bool = True) -> dict[str, Any]:
 def test_no_mode_writes_to_a_table_gaia_did_not_build(m: Any, mode: str) -> None:
     _publish(m, _artifact(m, mode))
     (out,) = m.store.select("gaia_map_artifacts")
-    assert m.engine.calls == [] and "Gaia didn't build it" in out["publish_error"]
+    assert m.engine.calls == [] and "was not built by Gaia" in out["publish_error"]
     m.existing = T.upper()  # the person chose to load it
     if mode in ("merge", "append"):
         _publish(m, out)
         assert m.engine.calls == [mode]
         # and that doesn't make it Gaia's to replace
         m.store.update("gaia_map_artifacts", {"published_at": items.now()}, {"artifact_id": "p:a"})
-        assert "didn't build it" in str(target.not_ours(m, T, "table", "p"))
+        assert "was not built by Gaia" in str(target.not_ours(m, T, "table", "p"))
 
 
 @pytest.mark.parametrize("mode", ["table", "view", "merge", "append"])
@@ -395,6 +396,29 @@ def test_a_local_migration_that_stopped_halfway_runs_again() -> None:
     assert current_version(st, "core") == list_migrations("sqlite", "core")[-1].number
 
 
+def test_two_local_processes_can_add_the_same_column_at_once(tmp_path, monkeypatch) -> None:
+    """The other one adds it after this one has looked and before its script runs."""
+    st, other = (SQLiteStateStore(tmp_path / "state.db") for _ in range(2))
+    st.execute_script("CREATE TABLE t (a TEXT);")
+    look, looks = st._unless_there, []
+
+    def slow(m):
+        out = look(m)
+        looks.append(m.group(2))
+        if len(looks) == 1:
+            other.execute_script("ALTER TABLE t ADD COLUMN b TEXT;")
+        return out
+
+    monkeypatch.setattr(st, "_unless_there", slow)
+    st.execute_script("ALTER TABLE t ADD COLUMN b TEXT;\nALTER TABLE t ADD COLUMN c TEXT;")
+    st.insert("t", [{"a": "1", "b": "2", "c": "3"}])
+    assert other.select("t") == [{"a": "1", "b": "2", "c": "3"}]
+    with pytest.raises(
+        sqlite3.OperationalError, match="duplicate column"
+    ):  # another type isn't the same column
+        st.execute_script("ALTER TABLE t ADD COLUMN b INTEGER;")
+
+
 def test_a_failed_write_that_left_nothing_is_no_claim(m: Any) -> None:
     with (
         pytest.raises(RuntimeError),
@@ -404,4 +428,4 @@ def test_a_failed_write_that_left_nothing_is_no_claim(m: Any) -> None:
         ),
     ):  # fmt: skip
         raise RuntimeError("no")
-    assert "didn't build it" in str(target.not_ours(m, T, "table", "p"))
+    assert "was not built by Gaia" in str(target.not_ours(m, T, "table", "p"))

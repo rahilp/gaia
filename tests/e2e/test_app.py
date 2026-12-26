@@ -233,7 +233,7 @@ def test_every_screen_renders(demo, tmp_path, monkeypatch, cfg) -> None:
     home = AppTest.from_function(_screen, args=("Home",), default_timeout=180).run()
     panel = " ".join(str(e.proto) for e in home.get("html"))
     top = " ".join(x.value for x in home.markdown)
-    assert any(x in top for x in ("need you", "needs you", "all caught up"))
+    assert any(x in top for x in ("need attention", "needs attention"))
     assert "Data health" in panel and "Decisions" in panel
     item_page = AppTest.from_function(_screen, args=("Review item",), default_timeout=180)
     item_page.session_state["item"] = ("column_meaning", item["meaning_id"])
@@ -440,13 +440,13 @@ def test_a_stopped_warehouse_is_not_a_first_setup(demo, monkeypatch) -> None:
     with monkeypatch.context() as mp:
         mp.setattr(store, "table_exists", refuse)
         assert not admin.setup_done() and "could not be processed by the warehouse" in admin.no_answer
-        with pytest.raises(ValueError, match="doesn't answer"):
+        with pytest.raises(ValueError, match="isn't responding"):
             admin.finish_setup()
         at = AppTest.from_function(_main, default_timeout=60)
         at.run()
         assert not at.exception, at.exception
         page = " ".join(x.value for x in at.markdown)
-        assert "reach its data right now" in page and "Finish setting up" not in page
+        assert "data is unavailable" in page and "Finish setting up" not in page
         assert [b.key for b in at.button] == ["entry_retry"]
     assert admin.setup_done() and not admin.no_answer
 

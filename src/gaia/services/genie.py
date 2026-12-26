@@ -565,9 +565,9 @@ def share_name(name: str) -> str:
     """A group's name or a person's sign-in address, as someone typed it."""
     v = str(name or "").strip()
     if not v or len(v) > 200 or any(c in v for c in "`\n\r,;\"'"):
-        raise ValueError("Give one group name or one email address.")
+        raise ValueError("Enter one group name or one email address.")
     if SERVICE.fullmatch(v):
-        raise ValueError("Share with a group or a person, not a service principal.")
+        raise ValueError("Share with a group or a person. Service principals aren't supported.")
     if "@" in v and (" " in v or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v)):
         raise ValueError(f"{v} doesn't look like an email address.")
     return v
@@ -582,7 +582,7 @@ def share(
     Raises ValueError when there is no space yet or a name isn't one."""
     names = sorted({share_name(n) for n in names if str(n).strip()})
     if not names:
-        raise ValueError("Give a group name or an email address.")
+        raise ValueError("Enter a group name or an email address.")
     main = state(g)
     if not main or not main.get("space_id") or main.get("error") == REMOVED:
         raise ValueError("There is no Genie space to share yet.")

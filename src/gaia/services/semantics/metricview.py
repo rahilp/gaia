@@ -31,8 +31,10 @@ SPEC_VERSION = 1.1  # metric view YAML specification version (a number in the YA
 VIEW_COMMENT = "KPIs certified in Gaia. Change them in Gaia (KPI library), not here: edits made here are flagged for review."
 GAIA_MARK = "certified in gaia"  # in the comment of every metric view Gaia makes
 DRIFT = "gaia:drift"
-DRIFT_QUESTION = "Someone changed this KPI in the metric view outside Gaia. Keep their change or restore it?"
-GONE_QUESTION = "This KPI isn't in its metric view any more, and Gaia didn't take it out. Put it back?"
+DRIFT_QUESTION = (
+    "This KPI was changed in the metric view, outside Gaia. Keep the change or restore the approved version?"
+)
+GONE_QUESTION = "This KPI was removed from its metric view outside Gaia. Put it back?"
 STAGING_SUFFIX = "__gaia_check"  # transient view a new definition is checked on before replace (D-129)
 log = logging.getLogger(__name__)
 _CERT = re.compile(r"(?:\s*Unit: [^\n]{1,40}\.)?\s*Certified \d{4}-\d{2}-\d{2}\. Owner: .*$")
@@ -425,10 +427,23 @@ def publish_kpi(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
         published = [h for h in hist if h.get("published_hash")]
         if not published:
             continue
-        mine = live.get(measure_name(str(k["name"])))
+        # its measure has the name of the version that was written, and the KPI may have a new one since
+        # (a name it had before can be another KPI's by now, and then that measure isn't its own)
+        others = {
+            measure_name(str(o["name"]))
+            for o in kpis
+            if o["kpi_id"] != k["kpi_id"] and o["status"] == Status.PUBLISHED.value
+        }
+        names = [measure_name(str(x["name"])) for x in (published[-1], k)]
+        mine = next((live[n] for n in names if n in live and n not in others), None)
         # Retired since it was last written: Gaia took it out itself, and now it is wanted again (D-261). The
         # retired version is a later one when the KPI was retired while Gaia was still writing it (D-283).
-        last = int(published[-1]["version"])
+        # A reopened version has the hash of the one before it and was never written itself, so what counts is the
+        # version that was.
+        wrote = [
+            int(p["kpi_version"]) for p in g.store.select("gaia_kpi_publications", {"kpi_id": k["kpi_id"]})
+        ]
+        last = max(wrote, default=int(published[-1]["version"]))
         if mine is None and any(
             h["status"] == Status.RETIRED.value and int(h["version"]) >= last for h in hist
         ):
@@ -614,6 +629,12 @@ def _fail(g: Gaia, row: Row, stats: PublishStats, error: str) -> Row:
     return out
 
 
+def _names_written(g: Gaia, row: Row) -> set[str]:
+    """The measures of a KPI that can still be in its view: a KPI renamed and then retired is there by its old name."""
+    hist = items.history(g.store, "kpi", str(row["kpi_id"]))
+    return {measure_name(str(h["name"])) for h in [row, *hist] if h is row or h.get("published_hash")}
+
+
 def withdraw_kpis(g: Gaia, stats: Any) -> None:
     """Rebuild each metric view that still has a retired KPI's measure; drop it if none are left."""
     from gaia.services.semantics.decide import clean_dimensions
@@ -627,10 +648,11 @@ def withdraw_kpis(g: Gaia, stats: Any) -> None:
     for asset in assets:
         view = refs[asset]
         live = live_measures(g, view)
-        gone = {measure_name(str(r["name"])) for r in retired if r["source_asset"] == asset}
+        keep = view_kpis(g, asset)
+        gone = {n for r in retired if r["source_asset"] == asset for n in _names_written(g, r)}
+        gone -= {measure_name(str(k["name"])) for k in keep}
         if not live or not gone & set(live) or not _made_for(g, view, asset):
             continue
-        keep = view_kpis(g, asset)
         rid = next(str(r["kpi_id"]) for r in retired if r["source_asset"] == asset)
         old = g.publisher.get_metric_view(view)
         try:

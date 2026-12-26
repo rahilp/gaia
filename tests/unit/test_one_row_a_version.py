@@ -114,7 +114,7 @@ def test_the_log_keeps_the_attempt_that_was_refused(g) -> None:
         ("propose:ai", "failed"),
     ]
     said = items.loads(log[3]["after_json"], {})
-    assert said["attempt"] == log[2]["event_id"] and "Someone else just changed this one" in said["error"]
+    assert said["attempt"] == log[2]["event_id"] and "Someone else just changed this" in said["error"]
 
 
 def test_two_who_change_the_same_version_leave_one_new_one(g, s) -> None:

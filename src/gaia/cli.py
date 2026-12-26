@@ -497,12 +497,22 @@ def _dispatch(g: Any, args: argparse.Namespace, actor: Actor) -> int:
             domains=lambda: g.cfg.ownership.domains,
             two_people=lambda: g.cfg.review.two_people,
         )
+        from gaia.services.leftout import counted_again
+        from gaia.services.mapping.regroup import try_again
         from gaia.services.quality.can_run import check as rule_can_run
 
+        rv.mapping_retry = lambda row: try_again(g, row)
+        rv.filter_edit = lambda row: counted_again(g, row)
         rv.rule_check = lambda row, run: rule_can_run(g, row, run=run)
+        from gaia.services.rule_counts import check as formula_runs
+
+        rv.formula_runs = lambda row: formula_runs(g, row)
         from gaia.services.semantics.sql import checked_formula
 
         rv.formula_check = lambda row, sql: checked_formula(g, str(row["source_asset"]), sql)
+        from gaia.services.semantics.decide import unit_after
+
+        rv.unit_after = lambda row, sql: unit_after(g, row, sql)
         if args.cmd == "queue":
             rows = rv.queue(module=args.module, role=args.role, min_confidence=args.min_confidence)
             for r in rows:

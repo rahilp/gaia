@@ -18,7 +18,10 @@ log = logging.getLogger(__name__)
 MAX_TABLE_CANDIDATES = 40
 MAX_BUSINESS_NAMES = 25
 ANSWER_TOKENS = 2000  # a model that thinks first writes that down too: at 400 its answer was cut off (L2-7)
-CLARIFY = "Tell Gaia a bit more: do you want to connect, describe, check, fix, match, build, protect or explain something?"
+CLARIFY = (
+    "Add more detail. Do you want to connect, describe, check, fix, match, build, protect or "
+    "explain something?"
+)
 
 
 def interpret(g: Any, cat: Catalog, text: str, *, use_model: bool = True) -> Goal:
@@ -50,14 +53,14 @@ def interpret(g: Any, cat: Catalog, text: str, *, use_model: bool = True) -> Goa
         goal.objects = [o for o, _ in found]
         if found:
             names = " and ".join(f"{o.label} (for “{'”, “'.join(w)}”)" for o, w in found)
-            said.append(f"It chose {names}, because the names there match your words.")
+            said.append(f"Selected {names}, because the names match your description.")
     if (
         goal.source == "keyword"
         and not (goal.unknown or goal.out_of_scope)
         and (more := _where_the_time_is(cat, parsed.clean_text, goal))
     ):
         goal.objects.append(more[0])
-        said.append(f"It added {more[0].label}, because that table has “{more[1]}” for {more[2]}.")
+        said.append(f"Added {more[0].label}, because that table has “{more[1]}” for {more[2]}.")
     _nearest_first(goal, cat, said)
     goal.guess = " ".join(said)
     if goal.goal_type == GoalType.UNCLEAR and not goal.clarification:

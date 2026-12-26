@@ -92,10 +92,7 @@ def test_gaia_drafts_a_left_join_and_says_why(og) -> None:
     hist = items.history(og.store, "map_join", j["join_id"])
     drafted = min(hist, key=lambda r: int(r["version"]))
     assert drafted["rationale"].startswith("Left join: keep every txn_hdr row and bring in loc")
-    assert (
-        "Gaia recommends left, so no txn_hdr row is left out without anyone deciding it"
-        in drafted["rationale"]
-    )
+    assert "Gaia recommends left, so no txn_hdr row is dropped by default" in drafted["rationale"]
 
 
 def test_a_filter_on_the_joined_table_keeps_every_row_of_a_left_join(og) -> None:

@@ -13,9 +13,9 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.context import SchemaCache
 from gaia.services.masking import NO_SECRET, mask_value
-from gaia.services.matching.check import matcher
+from gaia.services.matching.check import matcher, measure
 from gaia.services.matching.paths import leaves, resolve
-from gaia.services.matching.sets import plan_of
+from gaia.services.matching.sets import decided, plan_of
 
 SIDES = ("left", "right")
 # A number or code is often as long as a phone or card number (1234567890). In a column that isn't personal it is
@@ -95,7 +95,7 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
     for side in SIDES:
         s = _source(plan, str(pair[f"{side}_asset"]))
         if s is None:
-            raise KeyError("The rules don't use this table any more.")
+            raise KeyError("The rules no longer use this table.")
         used = {c.lower() for c in [*s.key, *(c for f in plan.fields for c in f.columns.get(s.asset) or [])]}
         more = [
             c
@@ -108,7 +108,7 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
         got = g.engine.sql(m.show(s, str(pair[f"{side}_rid"]), more))[0]
         n = int(got["n"] or 0)
         if not n:
-            raise KeyError("One of these records isn't in its table any more.")
+            raise KeyError("One of these records is no longer in its table.")
 
         def hidden(cols: list[str], asset: str = s.asset) -> bool | str:
             """By the whole column, and by the name of the field that is read inside it."""
@@ -174,6 +174,45 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
         if x["verdict"] == "different" and f.kind == "number" and not any(x["hidden"].values()):
             x["verdict"] = "near" if nearly(x["left"], x["right"]) else "different"
     return {**out, "keys": keys, "keys_hidden": covers, "shown": shown}
+
+
+def groups(g: Gaia, row: Row, most: int, skip: int) -> tuple[int, list[dict[str, Any]]]:
+    """(how many there are, ``most`` of them after ``skip``): every group of records that these rules and people's
+    answers make one, counted as the table of matches is, the largest first. No value of a record is in it."""
+    plan, sid = plan_of(row), str(row["set_id"])
+    same, apart = decided(g, sid)
+    # the count takes far longer than a page of it, and the pages of one list belong together
+    kept: Any = g.extras.setdefault("match_groups", {})
+    key = (sid, plan.plan_hash(), tuple(sorted(same)), tuple(sorted(apart)))
+    at, got = kept.get(key, (0.0, None))
+    if got is None or time.monotonic() - at > KEPT_S:
+        got = measure(g, sid, plan, same=same, apart=apart, keep=0)
+        if "groups" not in got.checks:
+            raise ValueError(" ".join(got.checks["problems"]) or "These rules couldn't be run.")
+        if len(kept) > 20:
+            kept.clear()
+        kept[key] = (time.monotonic(), got)
+    m = matcher(g, sid, plan, same, apart, _columns(g, plan))
+    out: dict[int, dict[str, Any]] = {}
+    total = 0
+    for r in g.engine.sql(m.groups(got.rounds, got.overrides, most, skip)):
+        total = int(r["total"])
+        s = plan.sources[int(r["src"])]
+        rules = [int(x) for x in str(r["rules"] or "").split(",") if x]
+        one = out.setdefault(
+            int(r["at"]),
+            {
+                "at": int(r["at"]),
+                "records": [],
+                "by_person": -1 in rules,
+                "rules": [plan.rules[i].label() for i in sorted(rules) if i >= 0],
+                "fields": [
+                    {"name": f.name, "kind": f.kind, "verdict": r[f"v{j}"]} for j, f in enumerate(plan.fields)
+                ],
+            },
+        )
+        one["records"].append({"asset": s.asset, "system": s.system, "rid": str(r["rid"])})
+    return total, list(out.values())
 
 
 def labels(

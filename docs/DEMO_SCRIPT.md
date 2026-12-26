@@ -121,8 +121,7 @@ and say what the auditor sees.
 
    A full reset deletes roles granted in the app, so do this after every full reset. The scripted prep (2.3)
    can grant both for you: add `ENGINEER=<second engineer>` and `AUDITOR=<auditor>` to `make demo-prep-dev`
-   (it never grants anything to you). Then sign in as each one in its own browser profile. The auditor's sidebar reads "Auditor: read only. Nothing can be changed
-   from this account." and the app opens on **Audit**.
+   (it never grants anything to you). Then sign in as each one in its own browser profile. The auditor's sidebar reads "Auditor: read only." and the app opens on **Audit**.
 5. **Settings → Tables**: confirm the four `gaia_demo` patterns. **Settings → Grants → Download grant
    script** and run it if the scope changed. **Settings → Models and budget → Test the connection** must pass.
 6. **Settings → Modules → Pipelines**: set **Dev tables go to** and **Production tables go to** (for example
@@ -276,7 +275,7 @@ per act; the clicks below still confirm the app shows it.
 | Team goals and **Focus on this** | 2 | 2 |
 | Masking off with a reason and a time limit, the banner, then **Turn masking back on** | 11 | 2 |
 | Audit → **Download everything**: every source plus `manifest.json` with sha256 | 11 | 2 |
-| A table comment someone else wrote (needs the optional comment in 2.3): **Tables** → `erp.loc` → **Description** card. **Now** and **After publishing** both show the customer's comment: "The table has a comment Gaia didn't write, so Gaia keeps it." Accept the draft; it stays in Gaia. | 4 | 2 |
+| A table comment someone else wrote (needs the optional comment in 2.3): **Tables** → `erp.loc` → **Description** card. **Now** and **After publishing** both show the customer's comment: "The table has a comment Gaia didn't write, so it is kept." Accept the draft; it stays in Gaia. | 4 | 2 |
 
 ---
 
@@ -305,7 +304,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
 
 **Clicks**
 1. Open **Home**.
-2. Point at the card at the top (**N things need you**), then **Your way through**, then open **Numbers and activity**.
+2. Point at the card at the top (**N items need attention**), then **Setup progress**, then open **Numbers and activity**.
 
 **Say**
 > "Crunchy Fit has three source systems and a second ERP from an acquisition. The column names are
@@ -314,7 +313,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
 > in their catalog yet. Every one of these is waiting for a person."
 
 **They see**
-- The headline "*N* things need you", with one line and one button for each.
+- The headline "*N* items need attention", with one line and one button for each.
 - Under **Numbers and activity**, gauges: **Data health**, **Meanings approved** (0%), **Decisions** with a bar per module, **AI budget
   this month**.
 - One tile per module saying where it stands.
@@ -327,7 +326,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
   Model calls go only to the serving endpoints you name in Settings → Models and budget.
 - *Which model?* Whichever endpoints you approve. GAIA logs every call with tokens and cost.
 
-**If it fails.** Home shows "Gaia hasn't found your tables yet": discovery didn't run. Switch to the local
+**If it fails.** Home shows "No tables found yet": discovery didn't run. Switch to the local
 backup and start job 1 for next time.
 
 ---
@@ -400,7 +399,7 @@ meanings, which you edit before anything exists.
 **They see**
 - `crm.mbr_mstr`: business owner *Priya Shah, VP Member Experience*, about 2,000 rows.
 - Table names: Members, Member Addresses, Transactions, Transaction Details, Locations, Customers.
-- Column cards like **Email** · `C_EML · crm.mbr_mstr` · **Sure** · "Personal data: Likely".
+- Column cards like **Email** · `C_EML · crm.mbr_mstr` · **95% confident** · "Personal data: Likely".
 
 **Wow.** `C_EML` becomes *Email*, flagged as personal data, with "aliased as email in 6 queries" as the
 evidence. GAIA learns from how people already use the data.
@@ -423,8 +422,8 @@ evidence. GAIA learns from how people already use the data.
 approve a table description that becomes the Unity Catalog table comment.
 
 **Clicks**
-1. **Meanings → Review meanings**. Press **Approve all *N*** beside **Gaia is sure about …**. Point at
-   "Its confidence is 90% or higher", and at **… to check one by one** underneath: GAIA sorted the pile first.
+1. **Meanings → Review meanings**. Press **Approve all *N*** beside **High confidence: …**. Point at
+   "Confidence is 90% or higher", and at **… to check one by one** underneath: GAIA sorted the pile first.
 2. Find **Line Order Date** (`DT1 · pos.txn_dtl`). Press **Details**.
 3. On **Review item**, walk down: **Proposal**, **Why**, then open **Evidence** for the masked samples.
    Press **Approve**. The next item opens by itself.
@@ -654,7 +653,7 @@ incident.
 
 **Clicks**
 1. **Data quality → Review rules**. Show a card: the rule in plain words, its kind, severity, and
-   "Passes on today's data" or how many rows would fail.
+   "Passes on current data" or how many rows would fail.
 2. Show the `pos.txn_hdr` rules and their dry-run failures: duplicates, future dates, negative amounts,
    refunds over the amount, orphan locations, ship before order.
 3. Approve "Each Transaction ID appears once." Point at "Would fail 0.5% of rows today (40 of 8,040)".
@@ -775,7 +774,7 @@ an approval.
    owner's call; as an admin you stand in, and GAIA flags it as an admin decision for the owner (Act 11).
 3. Show **Active Members**: 15 uses count status A only, 8 count A or F. Link it to the *Active member*
    business rule from Act 6. Say it's the owner's call. (Active Members v1 was certified yesterday.)
-4. Show **Not a KPI** and **Turned down**.
+4. Show **Not a KPI** and **Rejected**.
 5. Step 3 **KPI library**: certified KPIs, **Edit**, **Add a KPI by hand**. A KPI added by hand has to be
    certified by someone other than its author.
 6. Step 4 **Publish**: **Published** (Active Members, already there) and **Waiting to publish** (Revenue).
@@ -802,7 +801,7 @@ an approval.
 - *Power BI and Tableau?* KPI discovery also reads AI/BI dashboards, Power BI and Tableau when turned on
   in **Settings → Modules → Mapping**.
 - *What if someone edits the metric view in Databricks?* GAIA flags it and sends it back for review.
-- *What if it's not really a KPI?* **Not a KPI**, with a reason. **Turned down** lists them to reopen.
+- *What if it's not really a KPI?* **Not a KPI**, with a reason. **Rejected** lists them to reopen.
 - *Can someone write a KPI and certify it themselves?* No. GAIA refuses the author and logs the attempt.
 
 **If it fails**
@@ -844,7 +843,7 @@ the settings history.
 - *Can we start with just Core?* Yes. Modules install in order: Core, then Mapping, Quality, Pipelines
   (needs Mapping) and KPIs.
 
-**If it fails.** "Only Gaia admins see settings": you're signed in without the admin role. Show the local
+**If it fails.** "Only Gaia admins can view settings": you're signed in without the admin role. Show the local
 backup as `gaia-admin@insightglobal.example`.
 
 ---
@@ -855,8 +854,7 @@ backup as `gaia-admin@insightglobal.example`.
 log is intact, without seeing a single data value. Aim it at internal audit and HIPAA buyers.
 
 **Clicks**
-1. Switch to the **auditor** window. Point at the `auditor` pill and "Auditor: read only. Nothing can be
-   changed from this account." The menu has only **Audit**, **Review item** and **Help**. The page says
+1. Switch to the **auditor** window. Point at the `auditor` pill and "Auditor: read only." The menu has only **Audit**, **Review item** and **Help**. The page says
    "Times are UTC. The audit log never shows data values."
 2. **Show**: *Approval exceptions*. Your decisions from this demo are there: *Recorded for someone else*
    (`STATUS`, Elena Ruiz by email, with the evidence you typed), *Admin decided for the owner* (the rule
@@ -936,7 +934,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
   set **From (UTC)** to yesterday, or press **Clear filters**.
 - **Is the log intact?** says *Not yet* or **Seals** is 0: the nightly jobs haven't run since the reset (2.3
   step 12). Say it runs every night and seals rows once they are 6 hours old.
-- "Couldn't record this view, so nothing is shown.": GAIA couldn't write the access log row, so it shows
+- "This view could not be recorded, so nothing is shown.": GAIA couldn't write the access log row, so it shows
   nothing. That's deliberate. Switch to the local backup.
 - **Evidence pack (zip)** is slow: it builds on click. Talk through the list above while it runs.
 
@@ -1038,7 +1036,7 @@ Home and run the prep again. It needs the `gaia-demo-reset` job (`make demo-rese
 
 **Quick reset** (same day, second audience): instead of a full reset, **Reopen** the items you decided on
 stage (open each → **Reopen**), **Retire** the Gross and Net revenue KPIs and **Reopen** the Revenue
-candidate under **Turned down** or **Retired or removed**. **Retire** the *Active member* rule and the row
+candidate under **Rejected** or **Retired or removed**. **Retire** the *Active member* rule and the row
 filter that uses it: proposing the rule again on stage starts a fresh version that needs both approvals.
 Retire, then **Reopen**, the `txn_dtl` table description (retiring clears the table comment Gaia wrote). This keeps the pre-run jobs. The pipeline stays promoted, so
 for Act 8 show the deployments table and **Run and watch**, or do a full reset. It leaves extra audit rows,

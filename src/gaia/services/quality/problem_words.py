@@ -56,7 +56,7 @@ def late(table: str, result: Mapping[str, Any] | None, when: Callable[[datetime]
     """What a failing freshness rule found, with the day."""
     t, age = newest(result), (result or {}).get("metric_value")
     if t is None:
-        return f"{table} holds no row with a date, so Gaia can't tell when it was last loaded"
+        return f"{table} has no dated rows, so its last load is unknown"
     if float(age or 0) < 0:
         return f"The newest date in {table} is in the future: {when(t)}"
     return f"{table} has had no new data since {when(t)}"
@@ -83,13 +83,13 @@ def whom(g: Gaia, asset_id: str, me: str = "") -> str:
     person = own.owner or own.reviewer
     mail = f" ({own.owner_email})" if own.owner and own.owner_email else ""
     if me and me.lower() in {str(x).lower() for x in (own.owner, own.owner_email, own.reviewer) if x}:
-        return "You are down as the owner of this table. Ask whoever loads it"
+        return "You own this table. Ask whoever loads it"
     if own.domain is None and person.lower() in {"admins", g.admin_principal().lower()}:
         return (
-            "Nobody is set as the owner of this table yet. Ask whoever loads it, and set an owner under Settings, "
+            "This table has no owner yet. Ask whoever loads it, and set an owner under Settings, "
             "Business owners"
         )
-    return f"Ask {person}{mail}, who looks after this table"
+    return f"Ask {person}{mail}, the contact for this table"
 
 
 def _pct(v: Any) -> str:
@@ -99,6 +99,24 @@ def _pct(v: Any) -> str:
 
 def _count(v: Any) -> str:
     return "" if v is None else f"{round(float(v)):,}"
+
+
+def _counted(found: Mapping[str, Any] | None) -> tuple[int, int]:
+    """The rows that break a rule and the rows that were read, or 0 and 0 when the check has no count: it couldn't
+    run, or this person isn't shown it. That is never "no row breaks it"."""
+    r = found or {}
+    samples = items.loads(r.get("samples_json"), None)
+    if r.get("rows_failed") is None or (isinstance(samples, dict) and samples.get("error")):
+        return 0, 0
+    return int(r["rows_failed"]), int(r.get("rows_checked") or 0)
+
+
+def _old_numbers(text: str, inc: Mapping[str, Any], found: Mapping[str, Any], bad: int, seen: int) -> bool:
+    """Whether the words a problem was opened with give numbers that a newer check has replaced."""
+    if inc.get("run_id") and inc["run_id"] == found.get("run_id"):
+        return False
+    numbers = set(re.findall(r"\d+(?:[.,]\d+)*", text))
+    return bool(numbers) and not {f"{bad:,}", f"{seen:,}"} <= numbers
 
 
 def say(
@@ -118,7 +136,7 @@ def say(
     ask = whom(g, str(inc["asset_id"]), me)
     summary, cause, todo = (plain(inc.get(k)) for k in ("summary", "likely_cause", "suggested_action"))
     type_ = str((rule or {}).get("rule_type") or "")
-    over = "The last check found it in order again." if found and found.get("passed") in (True, 1) else ""
+    over = "The last check passed again." if found and found.get("passed") in (True, 1) else ""
     if type_ == "freshness":
         hours = float((items.loads((rule or {}).get("params_json"), {}) or {}).get("max_age_hours") or 0)
         t, age = newest(found), (found or {}).get("metric_value")
@@ -127,9 +145,9 @@ def say(
             title = f"New data arrived late in {table}"
         return Said(
             title,
-            "The job that loads this table didn't run, or it ran and found no new rows.",
-            f"{ask}, and ask whether the last load ran. Once new data is in, run the checks again. If nobody loads "
-            "this table any more, retire the rule.",
+            "The job that loads this table didn't run, or found no new rows.",
+            f"{ask}, and ask whether the last load ran. Once new data is in, run the checks again. If "
+            "the table is no longer loaded, retire the rule.",
             [
                 ("New data is expected", f"every {_age(hours)}" if hours else ""),
                 ("Newest data", when(t) if t else "No date found"),
@@ -140,18 +158,22 @@ def say(
     if rule and type_ == "row_count_change":
         return Said(
             f"The number of rows in {table} changed more than usual",
-            cause or "The last load brought only part of the rows, or brought some of them twice.",
+            cause or "The last load may have been incomplete, or loaded some rows twice.",
             f"{ask}, and ask whether the last load was complete.",
             [("What the rule says", said(rule))],
             over,
         )
     if rule:
-        bad, seen = int((found or {}).get("rows_failed") or 0), int((found or {}).get("rows_checked") or 0)
-        title = f"{said(rule).rstrip('.')}: rows in {table} break this rule"
+        bad, seen = _counted(found)
+        title = (
+            f"{said(rule).rstrip('.')}: rows in {table} {'broke' if over and not bad else 'break'} this rule"
+        )
         if bad and seen:
             title = f"{bad:,} of {seen:,} rows in {table} break a rule: {said(rule).rstrip('.')}"
+        if summary and not (seen and _old_numbers(summary, inc, found or {}, bad, seen)):
+            title = summary
         return Said(
-            summary or title,
+            title,
             cause or "Something changed in how the rows are entered or loaded, or the rule no longer fits.",
             todo
             or f"Look at the rows below, under See rows. {ask}. If the rows are fine, open the rule and change it.",

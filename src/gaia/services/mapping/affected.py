@@ -32,6 +32,9 @@ from gaia.services.mapping.sqlbuild import (
 
 log = logging.getLogger(__name__)
 CHANGES = "Changes what you approved: "
+# Spark adds decimal fractions (DOUBLE) up in another order after another join, and the last digits then differ: about
+# 1 in 10^13 of the total. One more row in a table of a billion changes a total by 1 in 10^9.
+SAME_TOTAL = "1e-11"
 
 
 @dataclass
@@ -149,7 +152,7 @@ def _values(g: Gaia, project: Project, plan: Plan, sql: str) -> str:
     key = "concat_ws('|', " + ", ".join(f"COALESCE(CAST({k} AS STRING), '<null>')" for k in keys) + ")"
     one = value if whole_group(value) else f"MAX({value})"
     return (
-        f"SELECT {key} AS k, CAST({one} AS STRING) AS v {frm}"
+        f"SELECT {key} AS k, CAST({one} AS STRING) AS v, typeof({one}) AS t {frm}"
         + (f" WHERE {' AND '.join(where)}" if where else "")
         + f" GROUP BY {', '.join(keys)}"
     )
@@ -160,10 +163,15 @@ def compare(
 ) -> tuple[int | None, int]:
     """(keys of both plans whose value differs, keys of both). ``instead``: the SQL under the new plan."""
     was = _values(g, project, before, sql)
+    x, y = "TRY_CAST(a.v AS DOUBLE)", "TRY_CAST(b.v AS DOUBLE)"
+    rounding = (  # counts, whole numbers, decimals and texts have to be exactly the same
+        f"(a.t IN ('double', 'float') AND b.t IN ('double', 'float') "
+        f"AND ABS({x} - {y}) <= {SAME_TOTAL} * GREATEST(ABS({x}), ABS({y})))"
+    )
     try:
         now = _values(g, project, after, instead or sql)
         r = g.engine.sql(
-            f"SELECT COUNT(*) AS n, SUM(CASE WHEN a.v <=> b.v THEN 0 ELSE 1 END) AS d "
+            f"SELECT COUNT(*) AS n, SUM(CASE WHEN a.v <=> b.v OR {rounding} THEN 0 ELSE 1 END) AS d "
             f"FROM ({was}) a JOIN ({now}) b ON a.k = b.k"
         )[0]
     except Exception as e:

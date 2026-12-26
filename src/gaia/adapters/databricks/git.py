@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections.abc import Collection
 from typing import Any
 
 API = "https://api.github.com"
@@ -31,7 +32,16 @@ class GitHubGitOps:
             raise RuntimeError(f"GitHub {method} {path}: {r.status_code} {r.text[:200]}")
         return r.json() if r.text else {}
 
-    def open_pull_request(self, branch: str, base: str, files: dict[str, str], title: str, body: str) -> str:
+    def open_pull_request(
+        self,
+        branch: str,
+        base: str,
+        files: dict[str, str],
+        title: str,
+        body: str,
+        *,
+        delete: Collection[str] = (),
+    ) -> str:
         if branch == base:
             raise ValueError("GAIA never pushes to the release branch")
         sha = self._call("GET", f"/git/ref/heads/{base}")["object"]["sha"]
@@ -46,6 +56,13 @@ class GitHubGitOps:
             if cur.status_code == 200:
                 payload["sha"] = cur.json()["sha"]
             self._call("PUT", f"/contents/{path}", json=payload)
+        for path in sorted(delete):
+            old = self._call("GET", f"/contents/{path}", params={"ref": branch})
+            self._call(
+                "DELETE",
+                f"/contents/{path}",
+                json={"message": f"GAIA: remove {path}", "sha": old["sha"], "branch": branch},
+            )
         pr = self._call("POST", "/pulls", json={"title": title, "head": branch, "base": base, "body": body})
         return str(pr["html_url"])
 
@@ -61,5 +78,7 @@ class GitHubGitOps:
         for t in tree.get("tree", []):
             if t["type"] == "blob" and t["path"].startswith(folder.rstrip("/") + "/"):
                 blob = self._call("GET", f"/git/blobs/{t['sha']}")
-                out[t["path"][len(folder.rstrip("/")) + 1 :]] = base64.b64decode(blob["content"]).decode()
+                out[t["path"][len(folder.rstrip("/")) + 1 :]] = base64.b64decode(blob["content"]).decode(
+                    errors="replace"
+                )
         return out

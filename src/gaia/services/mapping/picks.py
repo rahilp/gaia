@@ -37,7 +37,7 @@ from gaia.services.mapping.sqlbuild import (
     qualify_expr,
 )
 from gaia.services.masking import Sensitivity
-from gaia.services.profiling import _q
+from gaia.services.profiling import _q, profile_from_rows
 from gaia.services.sqlsafe import text_literal
 
 log = logging.getLogger(__name__)
@@ -92,6 +92,15 @@ class Way:
             return f"MAX(CASE WHEN {self.when} THEN {value} END)"
         by = f"CASE WHEN {self.when} THEN {self.order} END" if self.when else self.order
         return f"MAX_BY({value}, {by})"
+
+
+@dataclass
+class Settled:
+    """An approved column that takes one of several values, and how it chooses its row."""
+
+    pick: Pick
+    way: Way
+    reads: set[str]  # the tables that the choice of the row reads
 
 
 def _words(text: str) -> list[str]:
@@ -163,12 +172,19 @@ def _codes(
     pick are then the same in all of a key's rows."""
     sens = Sensitivity(g)
     says = source_meanings(g, asset)
+    seen = profile_from_rows(AssetRef.parse(asset), g.store.select("gaia_profiles", {"asset_id": asset}))
+    counted = {c.column_name.lower(): c.distinct_count for c in seen.columns} if seen else {}
     by, out = ", ".join(keys), []
     whole = "concat_ws('|', " + ", ".join(f"COALESCE(CAST({v} AS STRING), '<null>')" for v in values) + ")"
     for col, typ in (SchemaCache(g).columns(asset) or {}).items():
         if col.lower() in skip or not str(typ).lower().startswith(("string", "varchar", "char", "boolean")):
             continue
         if sens.verdict(asset, col).sensitive:  # its value would stand in the SQL (D-119)
+            continue
+        # one scan of the table for each column: not for names and numbers, nor for a column with one value. The
+        # profile may be of a sample or a little old, so only what is far from a code column is left out.
+        n = counted.get(col.lower())
+        if n is not None and seen and (n > 2 * MAX_CODES or (n == 1 and not seen.sampled)):
             continue
         ref = colref(alias, col)
         rows = g.engine.sql(
@@ -228,6 +244,68 @@ def _main_row(codes: list[dict[str, Any]], order: str) -> Way | None:
     return None
 
 
+def _approved(
+    g: Gaia, project: Project, decided: set[str], by_alias: dict[str, set[str]], alias_asset: dict[str, str]
+) -> list[Settled]:
+    """How the approved columns choose their row, read from their SQL: the open columns beside them follow it."""
+    from gaia.services.mapping.propose import mapping_id
+
+    out = []
+    for t in project.model.columns:
+        cur = (
+            items.get_current(g.store, "mapping", mapping_id(project.item_prefix, t.name))
+            if t.name.lower() in decided and not t.business_key
+            else None
+        )
+        if not cur or not cur.get("transform_expr"):
+            continue
+        try:
+            tree = sqlsafe.parse_one(qualify_expr(str(cur["transform_expr"]), by_alias)[0])
+            while isinstance(tree, exp.Cast | exp.TryCast | exp.Paren):
+                tree = tree.this
+            if not isinstance(tree, exp.Anonymous) or not tree.expressions:
+                continue
+            first, order, when = tree.expressions[0], "", ""
+            by = tree.expressions[1] if len(tree.expressions) == 2 else None
+            chosen = by if tree.name.lower() == "max_by" and by is not None else first
+            if tree.name.lower() not in {"max", "max_by"} or (by is not None) != (
+                tree.name.lower() == "max_by"
+            ):
+                continue
+            if isinstance(chosen, exp.Case):
+                ifs = chosen.args.get("ifs") or []
+                if chosen.this or chosen.args.get("default") or len(ifs) != 1:
+                    continue
+                when, inner = sqlsafe.render(ifs[0].this), ifs[0].args["true"]
+            else:
+                inner = chosen
+            if by is not None:
+                order = sqlsafe.render(inner)
+            elif not when:
+                continue  # MAX(a column): no row is chosen
+            value, used = qualify_expr(sqlsafe.render(first if by is not None else inner), by_alias)
+            reads = {alias_asset[x] for x in qualify_expr(when or order, by_alias)[1]}
+            tables = {alias_asset[x] for x in used}
+        except (sqlsafe.UnsafeSQL, ExprError, KeyError) as e:  # SQL a person wrote another way
+            log.info("no row choice read from %s: %s", t.name, scrub_error(e, 200))
+            continue
+        if len(tables) != 1 or _says_which(t.name, t.type, "", value):
+            continue
+        m = re.fullmatch(r"\w+\.`?(\w+)`? = '([^'\\]*)'", when)
+        said = (
+            f"the row where {m[1]} is {m[2]}, as for {t.name}" if m else f"the row that {t.name} comes from"
+        )
+        way = Way(f"{said}, which is approved", when, order, single=by is None)
+        refs = items.loads(cur.get("source_refs_json"), []) or []
+        out.append(Settled(Pick(t.name.lower(), t, tables.pop(), value, list(refs)), way, reads))
+    return out
+
+
+def _only(ways: Sequence[Way]) -> Way | None:
+    """The one way that all of them choose their row by."""
+    return ways[0] if len({w.when or w.order for w in ways}) == 1 else None
+
+
 def _key_sql(keys: dict[str, str], by_alias: dict[str, set[str]]) -> list[str] | None:
     try:
         return [qualify_expr(x, by_alias)[0] for x in keys.values()]
@@ -246,11 +324,37 @@ def settle(
 ) -> int:
     """Change the open drafts that would take one of several values. Returns how many."""
     n = 0
-    try:
-        n = _settle(g, project, driving, joins, attempts, decided, by_alias)
-    except ExprError as e:
-        log.info("no look at repeated values for %s: %s", project.name, scrub_error(e, 200))
+    for look in (_settle, _other_kind):
+        try:
+            args = (by_alias,) if look is _settle else ()
+            n += look(g, project, driving, joins, attempts, decided, *args)
+        except ExprError as e:
+            log.info("no look at repeated values for %s: %s", project.name, scrub_error(e, 200))
+        except Exception as e:  # the drafts stay, and none of them is a sure one
+            _unread(attempts, [t.name for t in project.model.columns if not t.business_key], decided, e)
     return n + _not_added_up(g, project, joins, attempts, decided)
+
+
+def _unread(attempts: dict[str, Attempt], names: Sequence[str], decided: set[str], e: Exception) -> None:
+    """Gaia couldn't look whether these columns take one of several values: each says so and asks, and the other
+    columns go on."""
+    why = scrub_error(str(e).splitlines()[0] if str(e) else type(e).__name__, 200)
+    log.warning("no look at repeated values of %s: %s", ", ".join(names), why)
+    for name in names:
+        a = attempts.get(name.lower())
+        if (
+            a is None
+            or name.lower() in decided
+            or not a.val.get("compiled")
+            or not a.decision.source_refs
+            or a.val.get("one_of_many")
+        ):
+            continue
+        a.val["one_of_many"] = (
+            f"It is unknown whether {name} has several values for one row of the new table, because "
+            f"reading the data failed ({why}). Is this the right source for it?"
+        )
+        a.decision = a.decision.model_copy(update={"confidence": min(a.decision.confidence, 0.4)})
 
 
 def key_of(
@@ -287,8 +391,9 @@ def _settle(
     key_sql, on = key_of(project, driving, joins, attempts)
     keys = _key_sql(key_sql, by_alias)
     if not keys or not on or project.model.one_row_per or not coarser(*key_repeats(g, driving, on)):
-        return _other_kind(g, project, joins, attempts, decided)
+        return 0
     alias_asset = asset_by_alias(project)
+    keyed = {alias_asset[x] for k in key_sql.values() for x in qualify_expr(k, by_alias)[1]}
     found: dict[str, list[Pick]] = {}
     for t in project.model.columns:
         name, a = t.name.lower(), attempts.get(t.name.lower())
@@ -308,8 +413,9 @@ def _settle(
         asset = tables.pop()
         found.setdefault(asset, []).append(Pick(name, t, asset, value, list(d.source_refs)))
     if not found or keygap.find(g, driving, on):  # rows of different things: the key is the question
-        return _other_kind(g, project, joins, attempts, decided)
+        return 0
     n = 0
+    settled = _approved(g, project, decided, by_alias, alias_asset)
     # without a key of the main table, rows that tie on all of these give the same values in every column
     reads = {
         colref(project.aliases()[driving], str(k[0]))
@@ -323,16 +429,27 @@ def _settle(
         *sorted(reads),
         *(p.sql for a, picks in found.items() if a.lower() == driving.lower() for p in picks),
     ]
-    lead: Way | None = None  # how the row of the main table is chosen, which joined values follow
+    # how the row of the main table is chosen, which joined values follow
+    order = _newest(g, driving, project.aliases()[driving], every)[0]
+    of_main = [x.way for x in settled if {r.lower() for r in x.reads} == {driving.lower()}]
+    lead = _only([_as_here(w, [], every, order, g, driving) for w in of_main])
     for asset, picks in sorted(found.items(), key=lambda x: x[0].lower() != driving.lower()):
-        path = join_path(joins, driving, {asset} - {driving})
+        # the key can come from a joined table, and the rows are grouped by it: that table is read here too
+        path = join_path(joins, driving, ({asset} | keyed) - {driving})
         if any(j.get("fan_out") for j in path):
             continue  # that join is stopped already, and its fix decides this
-        some, way = _of_table(g, project, driving, path, asset, picks, attempts, keys, every, lead)
+        there = [x for x in settled if {r.lower() for r in x.reads} == {asset.lower()}]
+        try:
+            some, way = _of_table(g, project, driving, path, asset, picks, attempts, keys, every, lead, there)
+        except ExprError:
+            raise
+        except Exception as e:
+            _unread(attempts, [p.target.name for p in picks], decided, e)
+            continue
         n += some
         if asset.lower() == driving.lower():
-            lead = way
-    return n + _other_kind(g, project, joins, attempts, decided)
+            lead = way or lead
+    return n
 
 
 def _of_table(
@@ -346,22 +463,33 @@ def _of_table(
     keys: list[str],
     every: list[str],
     lead: Way | None,
+    settled: Sequence[Settled] = (),
 ) -> tuple[int, Way | None]:
     """(how many drafts changed, how the row was chosen for the columns whose own words don't say). A joined table has
-    one row for each row of the main table, so which of its rows is used follows from the main table's row (``lead``)."""
+    one row for each row of the main table, so which of its rows is used follows from the main table's row (``lead``).
+    ``settled``: the approved columns that choose their row by this table. A blank is a value too: the newest row of a
+    driver has no end date, and an older row's date beside it would be wrong."""
     alias, table = project.aliases()[asset], AssetRef.parse(asset).table
     frm = from_clause(g, project, driving, path)
     where = " WHERE " + " AND ".join(f"({k}) IS NOT NULL" for k in keys)
     by = ", ".join(keys)
     got = g.engine.sql(
         "SELECT COUNT(*) AS n, "
-        + ", ".join(f"SUM(CASE WHEN d{i} > 1 THEN 1 ELSE 0 END) AS d{i}" for i in range(len(picks)))
+        + ", ".join(
+            f"SUM(CASE WHEN d{i} + b{i} > 1 THEN 1 ELSE 0 END) AS d{i}, "
+            f"SUM(CASE WHEN d{i} = 1 AND b{i} = 1 THEN 1 ELSE 0 END) AS b{i}"
+            for i in range(len(picks))
+        )
         + " FROM (SELECT "
-        + ", ".join(f"COUNT(DISTINCT {p.sql}) AS d{i}" for i, p in enumerate(picks))
+        + ", ".join(
+            f"COUNT(DISTINCT {p.sql}) AS d{i}, MAX(CASE WHEN ({p.sql}) IS NULL THEN 1 ELSE 0 END) AS b{i}"
+            for i, p in enumerate(picks)
+        )
         + f" {frm}{where} GROUP BY {by}) x"
     )[0]
     total = int(got["n"] or 0)
     many = {p.name: int(got[f"d{i}"] or 0) for i, p in enumerate(picks)}
+    blanks = {p.name: int(got[f"b{i}"] or 0) for i, p in enumerate(picks)}  # of these: one value, or none
     if not any(many.values()):
         return 0, None
     values = [p.sql for p in picks]
@@ -371,7 +499,9 @@ def _of_table(
     joined, main = asset.lower() != driving.lower(), AssetRef.parse(driving).table
     ways = {p.name: _choose(codes, p, order) for p in picks}
     # "postal_code" beside "billing_city": the same row, so the same address
-    agreed = {w.when: w for w in ways.values() if w}
+    agreed = [_as_here(x.way, codes, every, order, g, driving) for x in settled] + [
+        w for w in ways.values() if w
+    ]
     if lead and joined:
         said = lead.said.replace("the row", f"the one of the {main} row", 1)
         other: Way | None = replace(lead, said=said, single=False, kinds="")
@@ -393,9 +523,11 @@ def _of_table(
             if kinds
             else "",
         )
-    rest = next(iter(agreed.values())) if len(agreed) == 1 else other
+    rest = _only(agreed) or other
     # the same column again under another name ("shipping_city" beside "billing_city") is another row's value
-    taken = {p.sql for p in picks if ways[p.name]}
+    taken = {p.sql for p in picks if ways[p.name]} | {
+        x.pick.sql for x in settled if _choose(codes, x.pick, order)
+    }
     n = 0
     for p in picks:
         way = ways[p.name] or (other if p.sql in taken else rest)
@@ -413,7 +545,7 @@ def _of_table(
         except Exception as e:  # the pick doesn't run: the draft stays, but not as a sure one
             log.info("pick for %s: %s", p.name, scrub_error(str(e).splitlines()[0], 200))
             sql, blank = "", 0
-        _put(attempts[p.name], p, way, sql, many[p.name], total, blank, table, project.entity)
+        _put(attempts[p.name], p, way, sql, many[p.name], total, blank, table, project.entity, blanks[p.name])
         if joined and sql:
             a = attempts[p.name]
             why = (
@@ -423,6 +555,21 @@ def _of_table(
             a.decision = a.decision.model_copy(update={"rationale": why})
         n += 1
     return n, rest
+
+
+def _as_here(
+    way: Way, codes: list[dict[str, Any]], every: list[str], order: str, g: Gaia, driving: str
+) -> Way:
+    """An approved choice of a row, for the columns that are still open: a kind that has one set of values for the
+    approved columns can have several for these, and rows that tie for those need not be the same for these."""
+    if way.when:
+        single = any(
+            one and way.when == f"{c['ref']} = {text_literal(v)}" for c in codes for v, _, one in c["values"]
+        )
+        return replace(way, single=single, order=way.order or order)
+    if unique_keys(g, driving):
+        return way
+    return replace(way, order=f"STRUCT({', '.join([way.order, *every])})")
 
 
 def _not_added_up(
@@ -475,6 +622,10 @@ def _not_added_up(
                 f"in a table made from {table} first, and using that table here. Or is the value of one row right for "
                 f"{t.name}?"
             )
+            a.val["add_up_first"] = {
+                "table": asset,
+                "column": col,
+            }  # its button drafts that table (``summed``)
             a.decision = a.decision.model_copy(update={"confidence": min(a.decision.confidence, 0.4)})
             n += 1
     return n
@@ -496,15 +647,28 @@ def _rows_used(g: Gaia, j: dict[str, Any], alias: str) -> tuple[int, int]:
 
 
 def _put(
-    a: Attempt, p: Pick, way: Way, sql: str, many: int, total: int, blank: int, table: str, entity: str
+    a: Attempt,
+    p: Pick,
+    way: Way,
+    sql: str,
+    many: int,
+    total: int,
+    blank: int,
+    table: str,
+    entity: str,
+    or_blank: int = 0,
 ) -> None:
+    """``or_blank``: how many of ``many`` have one value in some rows and a blank in others."""
+    alike = "" if not or_blank else ", or a value in one row and a blank in another"
     says = (
-        f"{many:,} of {total:,} rows of {entity} have several different values for {p.target.name} in {table}. "
+        f"{many:,} of {total:,} rows of {entity} have several different values for {p.target.name} in {table}{alike}. "
         if many
         else ""
     )
     if sql:
         empty = f" {blank:,} rows have no such value and stay empty." if blank and way.when else ""
+        if blank and or_blank and not way.when:
+            empty = f" That leaves {blank:,} rows empty, because their row has no value for it."
         a.val |= {
             "expr": sql,
             "sample_rows": total,
@@ -528,6 +692,7 @@ def _put(
 def _other_kind(
     g: Gaia,
     project: Project,
+    driving: str,
     joins: list[dict[str, Any]],
     attempts: dict[str, Attempt],
     decided: set[str],

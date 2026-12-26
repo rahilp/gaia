@@ -26,7 +26,7 @@ from typing import Any
 
 from gaia.domain.enums import ActorType
 from gaia.domain.scrub import scrub_error
-from gaia.services import items
+from gaia.services import items, job_state
 from gaia.services.container import Gaia
 
 log = logging.getLogger(__name__)
@@ -98,7 +98,7 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         r"DELTA_CONCURRENT|Max retries exceeded|RemoteDisconnected|warehouse .{0,40}(starting|stopped)|"
         r"DEADLINE_EXCEEDED|SERVICE_UNAVAILABLE|database is locked",
         "Databricks was busy or briefly out of reach.",
-        "Nothing is needed from you unless it keeps happening.",
+        "No action is needed unless it keeps happening.",
         True,
     ),
     (
@@ -112,15 +112,15 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         "model",
         r"ENDPOINT_NOT_FOUND|serving endpoint .{0,60}(not found|does not exist)|chat_endpoint is not set|"
         r"rate limit of 0|models? .{0,30}not (available|enabled)",
-        "The AI model Gaia is set to use can't be reached.",
-        "An admin picks a model that answers in Settings → Models and budget, then runs the job again.",
+        "The AI model in Settings can't be reached.",
+        ("An admin chooses a working model in Settings → Models and budget, then runs the job again."),
         False,
     ),
     (
         "permission",
         r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|INSUFFICIENT_PRIVILEGES|does not have (the )?[A-Z_ ]*"
         r"(privilege|permission)|not authorized|\b403\b|Forbidden|PermissionDenied|USE (CATALOG|SCHEMA)",
-        "Gaia isn't allowed to do something this job needs.",
+        "Gaia lacks a permission this job needs.",
         "An admin runs the grants in Settings → Grants, then runs the job again.",
         False,
     ),
@@ -128,15 +128,15 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
         "missing",
         r"TABLE_OR_VIEW_NOT_FOUND|SCHEMA_NOT_FOUND|CATALOG_NOT_FOUND|NO_SUCH_CATALOG|RESOURCE_DOES_NOT_EXIST|"
         r"cannot be found|doesn't exist|does not exist|UNRESOLVED_COLUMN|no such (table|column)",
-        "A table or column this job reads is gone or was renamed.",
-        "Check the tables in Settings → Tables. Gaia picks the change up the next time it finds tables.",
+        "A table or column this job reads was removed or renamed.",
+        ("Check the tables in Settings → Tables. The change is picked up the next time Gaia finds tables."),
         False,
     ),
     (
         "cancelled",
         r"\bcancel+ed\b|\bCANCELED\b|\bCANCELLED\b",
         "The run was cancelled.",
-        "Run it again from Jobs when you want it.",
+        "Run it again from Jobs.",
         False,
     ),
     (  # the same input gives the same error: a second run only spends compute and model calls
@@ -151,7 +151,7 @@ _KNOWN: tuple[tuple[str, str, str, str, bool], ...] = (
 )
 _UNKNOWN = Diagnosis(
     "unknown",
-    "The job stopped on an error Gaia doesn't recognise.",
+    "The job stopped on an unrecognized error.",
     "Run it again. If it fails again, show the full error, on the Jobs page, to an engineer.",
     True,
 )
@@ -171,11 +171,11 @@ def _audit_found(text: str) -> Diagnosis | None:
     )
     return Diagnosis(
         "audit",
-        f"The check worked, and it found {n} problem{'' if n == 1 else 's'} in the audit log."
+        f"The check ran and found {n} problem{'' if n == 1 else 's'} in the audit log."
         + (f" {'The first one: ' if n > 1 else ''}{first}" if first else ""),
-        "Look at it in Audit, under “Is the log intact?”, and accept it there if it is fine."
+        "Review it in Audit, under “Is the log intact?”, and accept it if it is expected."
         if n == 1
-        else "Look at them in Audit, under “Is the log intact?”, and accept the ones that are fine.",
+        else "Review them in Audit, under “Is the log intact?”, and accept the ones that are expected.",
         False,
     )
 
@@ -257,6 +257,12 @@ def _running(g: Gaia, *jobs: str) -> bool:
         if started is None or started > cutoff:
             return True
     return False
+
+
+def _busy(g: Gaia, job: str, params: dict[str, str] | None = None) -> bool:
+    """Queued or running, as far as anyone knows. Gaia's own record starts minutes after a run is asked for, and a
+    second start in between would do the same work twice, or be refused."""
+    return _running(g, job) or job_state.state(g, job, params, fresh=True).busy
 
 
 def _count(g: Gaia, item_type: str, statuses: tuple[str, ...] | None = None) -> int:
@@ -451,16 +457,21 @@ def start_due(g: Gaia, *, actor: str, actor_type: ActorType = ActorType.USER) ->
     for d in due(g):
         # One start of a job per pass, and none while it runs: the platform skips a second run of a job
         # that takes one at a time, and a skipped start must not be remembered as done.
-        if d.key in seen or d.job in started or _running(g, d.job):
+        if d.key in seen or d.job in started:
             continue
-        try:
-            run_id = g.runtime.trigger_job(d.job, d.params) if d.params else g.runtime.trigger_job(d.job)
-            why_not = None if run_id else "the job isn't deployed"
-        except Exception as e:
-            log.warning("couldn't start %s on its own: %s", d.job, scrub_error(e, 200))
-            run_id, why_not = None, f"it couldn't be started: {scrub_error(e, 200)}"
-        if run_id and _skipped(g, run_id):
-            why_not = "Databricks skipped the run because another run of the job was going"
+        with job_state.board(g).starting:  # a person may press the button of the same job right now
+            if _busy(g, d.job, d.params):
+                continue
+            try:
+                run_id = g.runtime.trigger_job(d.job, d.params) if d.params else g.runtime.trigger_job(d.job)
+                why_not = None if run_id else "the job isn't deployed"
+            except Exception as e:
+                log.warning("couldn't start %s on its own: %s", d.job, scrub_error(e, 200))
+                run_id, why_not = None, f"it couldn't be started: {scrub_error(e, 200)}"
+            if run_id and _skipped(g, run_id):
+                why_not = "Databricks skipped the run because another run of the job was going"
+            if run_id and not why_not:
+                job_state.note_start(g, d.job, run_id, d.params, actor)
         if why_not:
             _wait(g, d.key, d.job, why_not, actor, actor_type)
             seen.add(d.key)
@@ -668,7 +679,7 @@ def has_work(g: Gaia) -> bool:
         return False
     waiting = _waiting(g)
     seen = {str(r["entity_id"]) for r in _started(g)} | waiting
-    if any(d.key not in seen and not _running(g, d.job) for d in due(g)):
+    if any(d.key not in seen and not _busy(g, d.job, d.params) for d in due(g)):
         return True
     from gaia.services import second_opinion
 

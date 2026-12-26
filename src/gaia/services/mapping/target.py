@@ -171,18 +171,18 @@ def not_ours(g: Gaia, target: str, mode: str = "table", project_id: str = "") ->
         }
         if replaces and project_id and others and not any(str(r["project_id"]) == project_id for r in built):
             return (
-                f"{target} was already built by another mapping project. Building it here would replace it, and its rows "
-                "would be gone. Give this table another name"
+                f"{target} was already built by another mapping project. Building it here would replace "
+                "it and its rows would be lost. Give this table another name"
             )
         return None
     harm = (
-        "Building the new table would replace it, and its rows would be gone"
+        "Building the new table would replace it, and its rows would be lost"
         if replaces
         else "Loading the new rows would change it"
     )
     return (
-        f"{target} already exists and Gaia didn't build it. {harm}. Give the new table another name, or set it up to "
-        "load into the one that is there"
+        f"{target} already exists and was not built by Gaia. {harm}. Give the new table another "
+        "name, or set it up to load into the existing one"
     )
 
 
@@ -211,7 +211,7 @@ def finish(g: Gaia, plan: Plan) -> Plan | list[str]:
         return blockers
     warnings = [p for p in model.problems() if p.startswith("choose what happens")]
     warnings += [
-        f"{old} was built by this project before. It stays with its rows, and Gaia doesn't update it any more"
+        f"{old} was built by this project before. It keeps its rows and is no longer updated"
         for old in left_behind(g, plan.project.project_id, plan.target_object)
         if g.engine is not None and g.engine.table_exists(AssetRef.parse(old))
     ]

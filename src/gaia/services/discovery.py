@@ -110,8 +110,8 @@ def check_uninstall(g: Gaia, module: str) -> None:
         if reads := corrected_use.in_use(g):
             more = f" and {len(reads) - 3} more" if len(reads) > 3 else ""
             raise ValueError(
-                f"{', '.join(reads[:3])}{more} read corrected data. On the Quality page, choose Use the loaded "
-                "data for each, then turn Data quality off."
+                f"{', '.join(reads[:3])}{more} read corrected data. On the Quality page, choose Use the "
+                "loaded data for each, then turn Data quality off."
             )
 
 

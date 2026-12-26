@@ -62,9 +62,7 @@ def save(store: Any, goal: Goal, actor: str, *, admin: bool = False) -> str:
         before = _get(store, goal.goal_id)
         _check_owner(store, before, actor, admin=admin)
         if before.get("status") != "active":
-            raise ValueError(
-                "Someone archived this goal, so it can't be changed. Clear it and plan it again."
-            )
+            raise ValueError("This goal was archived, so it can't be changed. Clear it and plan it again.")
         store.update(TABLE, row | {"owner": before["owner"]}, {"goal_id": goal.goal_id})
         items.audit(
             store, actor=actor, actor_type=ActorType.USER, entity_type="goal", entity_id=goal.goal_id,

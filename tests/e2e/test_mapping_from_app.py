@@ -80,7 +80,7 @@ def test_no_business_key_warns_and_the_builder_round_trips() -> None:
     )
     assert again.model == chk.model
     no_key = check_target("target: t\ncolumns:\n  - { name: a }\n")
-    assert no_key.ok and "Tick Identifies a row" in no_key.warnings[0].message
+    assert no_key.ok and "Select Identifies a row" in no_key.warnings[0].message
 
 
 def test_bad_yaml_blocks_creation(g) -> None:

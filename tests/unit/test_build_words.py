@@ -42,12 +42,12 @@ def test_evidence_is_said_in_words_and_once() -> None:
         "It holds the pickup date.",
     )
     assert got == [
-        "Its name matches the new column's name.",
-        "It fits best of the 5 closest source columns.",
-        "Gaia tried it on 1,000 rows, and it was filled in all of them.",
+        "Its name fits the new column's name or description.",
+        "Best match of the 5 closest source columns.",
+        "Tested on 1,000 rows: filled in all of them.",
     ]
     assert evidence_words.lines(["sample of 1 rows: 0.0% null, type string"], "") == [
-        "Gaia tried it on your data, and it works."
+        "Tested on your data: it works."
     ]
     old = "Already a Unity Catalog table: the staging view reads it directly."
     assert len(evidence_words.lines([old, old], None)) == 1 and evidence_words.lines([old], old) == []
@@ -74,7 +74,7 @@ def test_a_grouped_count_isnt_called_the_sources_rows() -> None:
 def test_a_table_already_in_the_catalog_has_nothing_to_load() -> None:
     row = {"ingestion_path": "unity_catalog", "asset_id": "c.s.orders", "status": "proposed"}
     ask = asks.ask_for("pipeline_source", row)
-    assert ask and "nothing has to be loaded" in ask.why
+    assert ask and "no load is needed" in ask.why
 
 
 def test_only_clear_sources_need_no_decision() -> None:
@@ -96,8 +96,8 @@ def test_only_clear_sources_need_no_decision() -> None:
         {**row, "confidence": 0.5},
     ]
     assert control._clear(m, [row, *others]) == [row]
-    assert "Nothing needs deciding here" in control._nothing_to_decide(2, 2)
-    assert "Nothing needs deciding here" not in control._nothing_to_decide(1, 2)
+    assert "All 2 tables are already in your catalog" in control._nothing_to_decide(2, 2)
+    assert "You can confirm" not in control._nothing_to_decide(1, 2)
 
 
 def test_a_formula_gaia_wrote_is_said_to_be_gaias() -> None:
@@ -190,10 +190,10 @@ def test_the_window_before_production_counts_the_rows_each_check_sets_aside(monk
     d = {"expectations": checks, "artifact": {"code_hash": "h"}}
     got = {k: control._fails_words(v) for k, v in control._fail_today(m, d).items()}
     assert got == {
-        "none": "No row fails this today.",
+        "none": "No rows fail this today.",
         "one": "1 row fails this today.",
         "many": "1,200 rows fail this today.",
-        "hidden": "Gaia can't say how many rows fail this today.",
+        "hidden": "The number of rows that fail this today is unknown.",
     }
     control._fail_today(m, d)
     assert asked == list(seen)  # read once
@@ -247,7 +247,7 @@ def test_after_a_release_it_says_when_the_first_run_is_and_offers_it(monkeypatch
     control._first_run(
         m, _live(runs=ran, deployments=put), "p"
     )  # new code since: its new table isn't there yet
-    assert "the next run does: " in said[2] and len(buttons) == 3
+    assert "The next run does: " in said[2] and len(buttons) == 3
     ran[0]["started_at"] = "2026-12-26T05:00:00Z"
     control._first_run(m, _live(runs=ran, deployments=put), "p")
     assert len(said) == 3
@@ -268,7 +268,7 @@ def test_the_window_before_production_names_what_the_mapping_leaves_out(monkeypa
     (one, a), (two, b) = control._mapping_leaves_out(m, "p")
     assert "customers" in one and "x &lt;&gt; &#x27;Y&#x27;" in one
     assert control._out_words(a) == "It leaves out 25 rows today."
-    assert "orders" in two and "stores" in two and control._out_words(b) == "It leaves out no row today."
+    assert "orders" in two and "stores" in two and control._out_words(b) == "It leaves out no rows today."
 
 
 def test_a_pipelines_filters_and_joins_come_from_the_mappings_it_loads(monkeypatch) -> None:
@@ -295,7 +295,10 @@ def test_a_pipelines_filters_and_joins_come_from_the_mappings_it_loads(monkeypat
     spec = SimpleNamespace(datasets=[SimpleNamespace(target="c.s.cust"), SimpleNamespace(target=None)])
     monkeypatch.setattr(draft, "load_spec", lambda g, pid: spec)
     got = AppModel.pipeline_narrows.__wrapped__(
-        SimpleNamespace(g=SimpleNamespace(store=store), _only_blanks=lambda _r: None), "p"
+        SimpleNamespace(
+            g=SimpleNamespace(store=store), _only_blanks=lambda _r: None, _takes_from=lambda _r: None
+        ),
+        "p",
     )
     assert [r["item_id"] for r in got] == ["f1", "j1"]
 
@@ -308,7 +311,7 @@ def test_a_source_says_what_really_stops_a_release(path) -> None:
     said = asks.ask_for("pipeline_source", row)
     assert said is not None
     assert "until this is settled" not in said.reject
-    assert "reopen this" in said.reject and "only waiting, a release isn't stopped" in said.reject
+    assert "reopen this" in said.reject and "Until you decide, releases aren't blocked" in said.reject
 
     # and the release agrees: it refuses a rejected source the code still has, and never a waiting one
     def refused(status: str) -> str | None:

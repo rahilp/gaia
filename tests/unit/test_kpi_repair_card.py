@@ -43,13 +43,13 @@ def test_a_fix_is_approved_with_one_button() -> None:
 
 def test_a_fix_nothing_could_be_compared_with_warns() -> None:
     at = _run({"expression_sql": "SUM(X)", "dimensions": [], "rationale": "r", "same_number": False})
-    assert "couldn't compare" in at.warning[0].value
+    assert "couldn't be compared" in at.warning[0].value
 
 
 def test_gaia_is_asked_for_a_fix_and_its_question_is_shown() -> None:
     assert _run({}).button(key="kfind_k1").label == "Fix it for me"
     at = _run({"question": "Which column?", "tried": [{}, {}]})
-    assert at.info[0].value == "Gaia tried 1 fix. Which column?"
+    assert at.info[0].value == "1 fix tested. Which column?"
     at.button(key="kfind_k1").click().run()
     assert not at.exception, at.exception
     assert at.session_state["calls"] == [("find", "k1")]

@@ -143,11 +143,11 @@ def test_accept_a_finding_with_a_reason(g, admin, auditor) -> None:
     found = admin.audit_integrity()["open_findings"]
     assert found
     fid = found[0]["finding_id"]
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter why"):
         admin.acknowledge_finding(fid, " ")
     with pytest.raises(PermissionError, match="read-only"):
         auditor.acknowledge_finding(fid, "ok")
-    with pytest.raises(ValueError, match=r"didn.t show up"):
+    with pytest.raises(ValueError, match=r"was not found when checked again"):
         admin.acknowledge_finding("nope", "cause found")
     admin.acknowledge_finding(fid, "cause found: test edit")
     assert _audit(g, action="acknowledge")
@@ -179,7 +179,7 @@ def test_set_secret_never_stores_the_value(g, admin, auditor, caplog) -> None:
     assert "SENTINEL_SECRET_77" not in caplog.text
     with pytest.raises(ValueError, match="key name"):
         admin.set_secret("bad key/x", value)
-    with pytest.raises(ValueError, match="Type the value"):
+    with pytest.raises(ValueError, match="Enter the value"):
         admin.set_secret("k", "")
     with pytest.raises(PermissionError):
         AppModel(g, ENGINEER).set_secret("k", "v")

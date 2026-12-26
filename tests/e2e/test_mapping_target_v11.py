@@ -233,5 +233,5 @@ def test_a_table_gaia_didnt_build_is_never_replaced(tg):
     from gaia.services.mapping.target import not_ours
 
     g, _ = tg
-    assert "didn't build it" in str(not_ours(g, SRC))
+    assert "was not built by Gaia" in str(not_ours(g, SRC))
     assert not_ours(g, "gaia_demo.curated.nothing_here") is None

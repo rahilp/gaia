@@ -29,6 +29,15 @@ from gaia.domain.questions import (
 )
 from gaia.domain.review import route_proposal
 from gaia.domain.sensitivity import Verdict
+from gaia.domain.stated import (
+    VAGUE_QUESTION,
+    exact_limit,
+    identity_against,
+    part_against,
+    period_guessed,
+    vague_limit,
+    without_today,
+)
 from gaia.domain.unfamiliar import misfit, nameless, readable, shares_a_word, unclear_name, words
 from gaia.llm.gateway import AIFailed, BudgetExceeded, Gateway
 from gaia.llm.templates import render
@@ -767,6 +776,75 @@ def blank_note(p: ColumnProfile) -> tuple[str, str | None]:
     return note, BLANK_QUESTION.format(values=shown(maybe[:3]), column=p.column_name)
 
 
+def _speaks_against(
+    packet: ContextPacket, column: str, p: ColumnMeaningProposal, prof: ColumnProfile | None
+) -> list[str]:
+    """What the draft states and the counts, or everything Gaia read about the column, speak against."""
+    col, u = packet.schema_.column(column), packet.usage.for_column(column)
+    known = [column, col.comment if col else "", *u.aliases, *u.expression_aliases, packet.schema_.comment]
+    known += [f"{k.business_name} {k.description}" for k in packet.known_meanings.get(column, [])]
+    said = [period_guessed(p.description, " ".join(x or "" for x in known))] if not _in_words(prof) else []
+    if prof is not None:
+        said.append(part_against(p.description, prof))
+        said.append(identity_against(p.description, prof, packet.asset.asset_id, p.semantic_type.value))
+    return [x for x in said if x]
+
+
+def _in_words(p: ColumnProfile | None) -> bool:
+    return p is None or not p.data_type.lower().startswith(
+        ("tinyint", "smallint", "int", "bigint", "float", "double", "decimal")
+    )
+
+
+LIMIT_NOTE = "Gaia read the limit from the data: every row fits it"
+LIMIT_ROWS = 20  # of each side, or the line could be chance
+
+
+def limit_in_data(g: Gaia, packet: ContextPacket, column: str) -> str | None:
+    """The exact limit behind a yes or no such as "on time", when two times of the same row explain it in every row:
+    "It is true when a and b are at most 120 minutes apart." One query, only for a draft that leaves the limit out."""
+    col = packet.schema_.column(column)
+    times = [c.name for c in packet.schema_.columns if c.data_type.lower().startswith("timestamp")][:4]
+    pairs = [(a, b) for i, a in enumerate(times) for b in times[i + 1 :]]
+    if col is None or col.data_type.lower() != "boolean" or not pairs:
+        return None
+
+    def tick(name: str) -> str:
+        return "`" + name.replace("`", "``") + "`"
+
+    parts = []
+    for i, (a, b) in enumerate(pairs):
+        d = f"(unix_timestamp({tick(b)}) - unix_timestamp({tick(a)})) / 60.0"
+        for name, v in ((f"d{i}", d), (f"a{i}", f"abs({d})")):
+            parts += [f"MIN({v}) AS {name}_lo", f"MAX({v}) AS {name}_hi"]
+        parts.append(f"COUNT({d}) AS n{i}")
+    flag = tick(column)
+    try:
+        rows = g.engine.sql(
+            f"SELECT {flag} AS f, {', '.join(parts)} FROM {g.engine.table_name(packet.asset)} "
+            f"WHERE {flag} IS NOT NULL GROUP BY {flag}"
+        )
+    except Exception as e:  # the draft stands without it, and asks
+        log.info("no limit read for %s.%s: %s", packet.asset.asset_id, column, type(e).__name__)
+        return None
+    by = {bool(r["f"]): r for r in rows}
+    if len(by) < 2:
+        return None
+    for i, (a, b) in enumerate(pairs):
+        if min(int(r[f"n{i}"] or 0) for r in by.values()) < LIMIT_ROWS:
+            continue
+        for yes in (True, False):
+            near, far = by[yes], by[not yes]
+            says = "true" if yes else "false"
+            if n := exact_limit(float(near[f"a{i}_hi"]), float(far[f"a{i}_lo"])):
+                return f"It is {says} when {a} and {b} are at most {n} minutes apart."
+            if n := exact_limit(float(near[f"d{i}_hi"]), float(far[f"d{i}_lo"])):
+                return f"It is {says} when {b} is at most {n} minutes after {a}."
+            if n := exact_limit(-float(near[f"d{i}_lo"]), -float(far[f"d{i}_hi"])):
+                return f"It is {says} when {a} is at most {n} minutes after {b}."
+    return None
+
+
 def _proposal_row(
     g: Gaia,
     packet: ContextPacket,
@@ -800,6 +878,9 @@ def _proposal_row(
     if prof is not None and (wrong := scale_against(p.description, prof)):
         evidence.append(wrong)
         confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
+    for wrong in _speaks_against(packet, col, p, prof):
+        evidence.append(wrong)
+        confidence = min(confidence, GUESS_CONFIDENCE, max(0.0, rv.bulk_approve_min_confidence - 0.01))
     unit = p.unit or _unit_in(p.description)
     if not unit_shown(packet, col, unit):
         evidence.append(UNIT_NOTE.format(unit=unit))
@@ -812,7 +893,13 @@ def _proposal_row(
         evidence.append(HIDDEN_NOTE)
     elif p.pii == PII.NONE and (guessed := code_note([(x.value, x.meaning) for x in p.code_guesses])):
         evidence.append(guessed)
-    own = p.question_for_owner
+    own, description = p.question_for_owner, without_today(p.description, col)
+    if limit := vague_limit(description):
+        if fact := limit_in_data(g, packet, col):
+            description = f"{description.rstrip().rstrip('.')}. {fact}"
+            evidence.append(LIMIT_NOTE)
+        else:
+            own = own or VAGUE_QUESTION.format(limit=limit)
     if own and not hidden and asks_what_values_mean(own) and values_say(prof):
         own = None  # "What do Active and Inactive mean?": they say it
         evidence.append(VALUES_SAY)
@@ -830,7 +917,7 @@ def _proposal_row(
     row = _base_row(asset_id, col, dtype, f"ai:{g.llm_backend.name}:{template}")
     row.update(
         business_name=p.business_name,
-        description=p.description,
+        description=description,
         semantic_type=p.semantic_type.value,
         unit=p.unit,
         pii=p.pii.value,

@@ -38,6 +38,9 @@ class Collector:
 def g(store: Any) -> Any:
     gg = gaia(store)
     job_setup(gg, "core")
+    # a rule's formula is tried on the table before it is approved
+    ran = [{"n": 10, "v": 4} | {f"{k}{i}": 0 for k in "pb" for i in range(4)}]
+    gg.engine = SimpleNamespace(table_name=lambda ref: ref.asset_id, sql=lambda q: ran)
     return gg
 
 
@@ -192,7 +195,7 @@ def test_ticking_and_unticking_changes_nothing(built: Any, monkeypatch: Any) -> 
     assert at.checkbox(key=built_row).value is True  # in without a pattern
     for key in ("sc_cat_shop", "sc_one_shop.raw.returns", built_row):
         at.checkbox(key=key).set_value(not at.checkbox(key=key).value).run()
-        assert any("coming in" in x.label for x in at.metric), key
+        assert any("being added" in x.label for x in at.metric), key
         at.checkbox(key=key).set_value(not at.checkbox(key=key).value).run()
         assert not at.exception, at.exception
         assert not at.metric, key  # nothing to save
@@ -253,7 +256,7 @@ def _button(at: AppTest, label: str) -> Any:
 def test_the_page_stays_on_the_rule_after_each_approval(g: Any, monkeypatch: Any) -> None:
     rid, other = _rule(g), _rule(g, "Other rule")
     at = _page(g, monkeypatch, "Review item", item=("business_rule", rid))
-    _button(at, "Approve the words").click().run()
+    _button(at, "Approve the wording").click().run()
     assert not at.exception, at.exception
     assert at.session_state["item"] == ("business_rule", rid)
     assert "check the formula" in at.success[0].value
@@ -351,7 +354,7 @@ def test_a_run_opens_with_what_it_did(g: Any, monkeypatch: Any) -> None:
     at.button(key="run_open_0").click().run()
     assert not at.exception, at.exception
     page = " ".join(x.value for x in at.markdown)
-    assert "New tables" in page and "`a.b.c`" in page and "1 thing couldn't be done" in page
+    assert "New tables" in page and "`a.b.c`" in page and "1 item failed" in page
 
 
 # Lists that pick only what they show ------------------------------------------------------------------------

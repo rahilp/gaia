@@ -15,12 +15,12 @@ from datetime import date
 from typing import Any
 
 from gaia.domain.assets import AssetRef
-from gaia.domain.enums import ActorType
+from gaia.domain.enums import ActorType, Status
 from gaia.domain.nested import table_and_column
 from gaia.domain.pipelines import PipelineSpec
 from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import CLASS_TAG_PREFIX, GAIA_PII_TAG
-from gaia.services import items
+from gaia.services import items, snapshot
 from gaia.services.container import Gaia
 from gaia.services.leftout import Part
 from gaia.services.mapping.project import load_project
@@ -90,14 +90,27 @@ def envs(g: Gaia, pid: str | None = None) -> list[str]:
 
 
 def quarantine_tables(
-    g: Gaia, spec: PipelineSpec | None = None, env: str | None = None
+    g: Gaia,
+    spec: PipelineSpec | None = None,
+    env: str | None = None,
+    *,
+    ever: bool = False,
+    sens: Any = None,
 ) -> list[QuarantineTable]:
     """Quarantine tables of one pipeline (or every current one), with the tags each column should carry.
-    ``env=None``: every environment (dev and prod land in different schemas)."""
+    ``env=None``: every environment (dev and prod land in different schemas). ``ever``: for showing the rows that are
+    there now. A column is personal when any mapping that was approved for it read a personal one: the rows can be
+    from before the newest mapping, and that one can still wait for its approval."""
     from gaia.services.masking import Sensitivity
 
+    sens = sens or Sensitivity(g)  # one for them all: they read the same tables, in dev and in production
     if spec is None or env is None:
         specs: list[PipelineSpec] = []
+        now = {"is_current": True}
+        wide = ("gaia_pipelines", "gaia_mappings", "gaia_column_meanings")
+        snapshot.together(
+            g.store, [*(snapshot.read(t, now) for t in wide), snapshot.read("gaia_map_projects")]
+        )
         if spec is not None:
             specs = [spec]
         elif g.store.table_exists("gaia_pipelines"):
@@ -111,7 +124,7 @@ def quarantine_tables(
         for sp in specs:
             for one in [env] if env else envs(g, sp.pipeline_id):
                 try:
-                    for t in quarantine_tables(g, sp, one):
+                    for t in quarantine_tables(g, sp, one, ever=ever, sens=sens):
                         if t.fq_name.lower() not in seen:
                             seen.add(t.fq_name.lower())
                             out.append(t)
@@ -122,17 +135,23 @@ def quarantine_tables(
 
     spec = for_env(g, spec, env)
     honor = {t.lower() for t in g.cfg.privacy.honor_platform_pii_tags}
-    sens = Sensitivity(g)
     mappings: dict[str, list[tuple[dict[str, Any], Any]]] = {}
     for pid in spec.project_ids:
         project = _project(g, pid)
         for m in (
-            g.store.select("gaia_mappings", {"project_id": pid, "is_current": True})
+            g.store.select("gaia_mappings", {"project_id": pid, **({} if ever else {"is_current": True})})
             if g.store.table_exists("gaia_mappings")
             else []
         ):
-            if m.get("status") in APPROVED:
+            if m.get("status") in APPROVED or (
+                ever and m.get("reviewed_at") and m.get("status") != Status.REJECTED.value
+            ):
                 mappings.setdefault(str(m["target_column"]).lower(), []).append((m, project))
+    if any(e.action == "quarantine" for d in spec.datasets for e in d.expectations):
+        refs = (r for ms in mappings.values() for m, project in ms for r in row_refs(m, project))
+        read = {str(a) for a in (table_and_column(r)[0] for r in refs) if a}
+        snapshot.together(g.store, [snapshot.read("gaia_profiles", {"asset_id": a}) for a in sorted(read)])
+        sens.ahead(read)
     out = []
     for d in spec.datasets:
         if not any(e.action == "quarantine" for e in d.expectations):
@@ -170,9 +189,18 @@ def quarantine_tables(
 AGREED = "approve:delete_quarantined"
 
 
-def old_rows(g: Gaia, table: str, before: str) -> Part:
-    """The rows of a quarantine table set aside before a date."""
-    known = next((t.columns for t in quarantine_tables(g) if t.fq_name.lower() == table.lower()), {})
+def old_rows(g: Gaia, pid: str, table: str, before: str) -> Part:
+    """The rows of a quarantine table set aside before a date, by the version of the pipeline that runs."""
+    from gaia.services.pipelines.draft import running_spec
+    from gaia.services.pipelines.release import deployed
+
+    known = {
+        c
+        for env in deployed(g, pid)
+        for t in quarantine_tables(g, running_spec(g, pid, env), env, ever=True)
+        if t.fq_name.lower() == table.lower()
+        for c in t.columns
+    }
     day = date.fromisoformat(before).isoformat()
     return Part(
         f"Rows in {table} set aside before {day}",
@@ -191,23 +219,24 @@ def rows_aside(g: Gaia, t: QuarantineTable) -> Part:
 
 
 def rows_back(g: Gaia, running: PipelineSpec, new: PipelineSpec) -> list[tuple[QuarantineTable, Part]]:
-    """The rows that production (``running``) keeps aside now and that the checks of ``new`` would load. A table that
-    ``new`` doesn't have isn't loaded at all, so nothing comes back into it."""
-    from gaia.services.pipelines.change import OUT
+    """The rows that production (``running``) keeps aside now and that pass the checks of ``new``. A table that
+    ``new`` doesn't have isn't loaded at all, so nothing comes back into it. Where the table is ``streaming`` they
+    don't load by themselves: a stream reads each row once, so they stay aside until the table is rebuilt."""
+    from gaia.services.pipelines.change import OUT, condition
     from gaia.services.pipelines.release import for_env
     from gaia.services.sqlsafe import parse_one, render
 
     after = {d.name: d for d in new.datasets}
-    aside = {t.fq_name: t for t in quarantine_tables(g, running, "prod")}
+    aside = {t.fq_name: t for t in quarantine_tables(g, running, "prod", ever=True)}
     out = []
     prod = for_env(g, running, "prod")
     for d in prod.datasets:
         t = aside.get(f"{prod.catalog}.{prod.schema_}.{d.quarantine_name()}")
         if t is None or d.name not in after:
             continue
-        was = {(e.name, e.expr) for e in d.expectations if e.action == "quarantine"}
+        was = {condition(e.expr) for e in d.expectations if e.action == "quarantine"}
         tests = {(e.name, e.expr) for e in after[d.name].expectations if e.action in OUT}
-        if was <= tests:
+        if was <= {condition(x) for _, x in tests}:
             continue
         passes = " AND ".join(f"({render(parse_one(x))})" for _, x in sorted(tests)) or "TRUE"
         whole = rows_aside(g, t)
@@ -215,7 +244,12 @@ def rows_back(g: Gaia, running: PipelineSpec, new: PipelineSpec) -> list[tuple[Q
             (
                 t,
                 Part(
-                    f"Rows of {t.of} that production keeps aside now and this version would load",
+                    f"Rows of {t.of} that production keeps aside now and "
+                    + (
+                        "that pass the checks of this version. They stay aside until the table is rebuilt"
+                        if t.streaming
+                        else "this version would load"
+                    ),
                     f"{whole.sql} WHERE {passes}",
                     personal=whole.personal,
                 ),

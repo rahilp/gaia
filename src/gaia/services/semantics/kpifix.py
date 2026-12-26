@@ -46,8 +46,8 @@ log = logging.getLogger(__name__)
 PURPOSE = "kpi_fix"
 MAX_TRIES = 3
 ALONE_OK = (
-    "This calculation publishes on its own, so another KPI on the same metric view is stopping it. "
-    "Fix that one first."
+    "This calculation publishes on its own, so another KPI on the same metric view is "
+    "blocking it. Fix that one first."
 )
 _REFUSED = re.compile(r"PERMISSION|PRIVILEGE", re.I)
 _NOT_THE_FORMULA = re.compile(

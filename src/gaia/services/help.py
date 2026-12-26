@@ -27,14 +27,22 @@ LONGEST = 900  # characters in one passage of the guide
 KNOWN = 0.5  # share of what was asked that the written help has to cover before it answers by itself
 
 SAME_WORDS = {  # what people call it -> what Gaia calls it
-    "colleague": "user role",
-    "coworker": "user role",
+    "colleague": "user role person",
+    "coworker": "user role person",
+    "invite": "add person",
+    "mobile": "phone",
+    "iphone": "phone",
+    "android": "phone",
+    "tablet": "phone",
+    "price": "cost",
+    "pricing": "cost",
+    "bill": "cost",
     "access": "role users",
     "permission": "role",
     "money": "cost budget tokens",
     "spending": "cost budget tokens",
     "spend": "cost budget tokens",
-    "expensive": "cost budget tokens",
+    "expensive": "cost bill",
     "back": "undo reopen",
     "mistake": "undo reopen",
     "wrong": "undo reopen reject",
@@ -78,6 +86,11 @@ NO_PAGE_ANSWER = "Why is a page missing from my menu?"
 PHRASES = (  # what people say -> what to look for as well
     (re.compile(r"\b(?:take|took|taken|taking)\b.{0,30}\bback\b|\brevert"), "undo"),
     (re.compile(r"\bnothing\b.{0,20}\bhappen"), "job failed"),
+    (re.compile(r"\b(?:log|sign)(?:ging|ing)? ?(?:out|off)\b|\blogout\b"), "sign out databricks"),
+    (
+        re.compile(r"\bwrong (?:button|one|thing)\b|\bby (?:mistake|accident)\b|\baccidentally\b"),
+        "undo approval mistake",
+    ),
 )
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _NUMBER = re.compile(r"\d[\d.,]*")
@@ -85,9 +98,48 @@ _LISTED = re.compile(r"(?:^|(?<=\s))\d[.)]\s")  # the number of a step, not a nu
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _URL = re.compile(r"https?://\S+|www\.\S+|<[^>]*>", re.I)
 # The chat only explains: an answer that says it did something is wrong, whatever it says it did
+_DONE = (
+    r"(?:approved|rejected|changed|deleted|started|stopped|run|ran|set|updated|published|released|removed|added|turned|"
+    r"switched|created|made|fixed|saved|applied|masked|unmasked|granted|given|taken|undone|done|finished|completed|"
+    r"cancell?ed|submitted|sent|moved)"
+)
+_ALSO = r"(?:(?:now|just|already|also|successfully|(?:went|gone) ahead and)\s+)*"
 _DID = re.compile(
-    r"\bI(?:['’]ve|['’]ll| have| will| just| can)?\s+(?:now\s+)?"
-    r"(?:approved?|rejected?|chang|delet|start(?:ed)?|r[au]n|set|updat|publish|remov|add|turn|creat|fix)",
+    rf"\bI(?:['’]ve|['’]ll| have| will| can)?\s+{_ALSO}"
+    r"(?:approved?|rejected?|chang|delet|start(?:ed)?|r[au]n|set|updat|publish|remov|add|turn|creat|fix)"
+    rf"|\b(?:I|we)(?:['’]ve| have)?\s+{_ALSO}{_DONE}\b"
+    r"|(?:^|[.!?]\s+)\W*(?:(?:it['’]?s |it is |all |consider it )?(?:done|finished|all set|taken care of))\s*(?:[.!,:]|$)",
+    re.I,
+)
+# said of a thing: right after "when" or "if" it explains, else it reports what nobody did
+_WAS_DONE = re.compile(
+    rf"\bgaia (?:has|just|already)\s+{_ALSO}{_DONE}\b"
+    rf"|\b(?:your|the|this|that|it|they|all|both|everything)\b[^.!?,;:]{{0,60}}?"
+    rf"(?:\b(?:was|were|has been|have been)\s+{_ALSO}{_DONE}\b"
+    rf"|(?:\b(?:is|are)|['’]s|['’]re)\s+(?:now|already)\s+(?:{_DONE}|off|on|gone|live|in place)\b)",
+    re.I,
+)
+_EXPLAINS = re.compile(
+    r"\b(?:when|once|after|as soon as|if|until|before|whether|unless|while|which|what|who|where|how|why|says?|shows?)\b",
+    re.I,
+)
+# who sees data, and what needs no approval: only in the words of the help
+_LOOSE = re.compile(
+    r"\b(?:no|without(?: an| any)?|(?:n['’]t|not) need(?: an| any)?) approvals?\b"
+    r"|\b(?:anyone|anybody|everyone|everybody) (?:else )?(?:can|will|may)?\s*(?:now )?sees?\b",
+    re.I,
+)
+# Dates and codes, such as a birth date or a member number: no question about Gaia needs them
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|(?-i:May)|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+    r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+)
+_DATES_AND_CODES = re.compile(
+    r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})\b"
+    rf"|\b{_MONTH}\s\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s\d{{4}}\b)?"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?[\s-](?:of\s)?{_MONTH}(?:(?:,?\s|-)\d{{2,4}})?\b"
+    r"|\b(?=(?:[\w-]*\d){3})(?=[\w-]*[a-z])[\w-]{5,}|\b(?-i:(?=(?:[A-Z-]*\d){2})(?=[\d-]*[A-Z])[A-Z\d-]{5,})\b"
+    r"|\b\d(?:[ -]?\d){5,}\b",
     re.I,
 )
 
@@ -132,6 +184,18 @@ def _step_text(s: Step) -> str:
     return " ".join(s.do) + (" An engineer or admin does this step." if s.staff else "")
 
 
+def _lines(block: str) -> str:
+    """A paragraph of the guide on one line, a list with a line for each point, and a table as a list: the chat draws
+    no tables."""
+    rows = [x.strip() for x in block.strip().split("\n")]
+    if len(rows) > 2 and rows[0].startswith("|") and re.fullmatch(r"[|:\-\s]+", rows[1]):
+        cells = [
+            [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", r.strip("|"))] for r in rows[2:]
+        ]
+        return "\n".join(f"- {c[0]}: {'; '.join(x for x in c[1:] if x)}" for c in cells)
+    return "\n".join(" ".join(x.split()) for x in re.split(r"\n(?=\s*(?:[-*]|\d+[.)])\s)", block.strip()))
+
+
 def _guide_parts(guide: str) -> list[tuple[str, str, str]]:
     """The guide in pieces a model can read a few of: (part, title, text)."""
     out: list[tuple[str, str, str]] = []
@@ -141,7 +205,7 @@ def _guide_parts(guide: str) -> list[tuple[str, str, str]]:
             title, _, body = sub.partition("\n") if i else (head, "", sub)
             piece = ""
             for block in re.split(r"\n\s*\n", body):
-                block = " ".join(block.split())
+                block = _lines(block)
                 if piece and len(piece) + len(block) > LONGEST:
                     out.append((head.strip(), title.strip(), piece))
                     piece = ""
@@ -199,6 +263,8 @@ def find(question: str, page: str = "", guide: str = "", limit: int = SENT) -> l
             score *= 1.5 if defines and p.title.startswith("What is: ") else 1.0
             # the page someone is on, and an answer written for the question, before a page of the guide
             score *= (1.35 if page and p.page == page else 1.0) * (1.25 if p.question else 1.0)
+            # "Can I undo it?" on another page is about something else than what this person means
+            score *= 0.7 if p.question and page in PAGES and p.page and p.page != page else 1.0
             if lost and p.title == NO_PAGE_ANSWER:
                 score, covers = math.inf, whole
             scored.append((score, covers / whole, i, p))
@@ -252,10 +318,10 @@ def exact(question: str, guide: str = "") -> Reply | None:
 
 def without_values(text: str) -> str:
     """The question as the model gets it: what looks like personal data or a secret is taken out first."""
-    text = " ".join(text.split())[:MAX_QUESTION]
-    for pattern in SENSITIVE_VALUE_PATTERNS.values():
+    text = " ".join(text.split())
+    for pattern in (*SENSITIVE_VALUE_PATTERNS.values(), _DATES_AND_CODES):
         text = pattern.sub("(hidden)", text)
-    return text
+    return text[:MAX_QUESTION]  # cut last: half an email address isn't recognised as one
 
 
 def context(
@@ -285,6 +351,16 @@ def context(
 GENERAL_ABOUT = "Can this chat answer questions about my data?"
 
 
+def says_done(answer: str) -> bool:
+    """Whether an answer reports that something was done. The chat can't do or see anything."""
+    if _DID.search(answer):
+        return True
+    for part in re.split(r"(?<=[.!?;:])\s+|\n", answer):
+        if (hit := _WAS_DONE.search(part)) and not _EXPLAINS.search(part[: hit.end()]):
+            return True
+    return False
+
+
 def problem(answer: str, used: list[str], ctx: dict[str, Any], guide: str) -> str:
     """Why the model's answer can't be shown; empty when it rests on the passages it was given."""
     given = {p["id"]: f"{p['title']} {p['text']}" for p in ctx["passages"]}
@@ -292,9 +368,11 @@ def problem(answer: str, used: list[str], ctx: dict[str, Any], guide: str) -> st
         return "empty"
     if not used or any(u not in given for u in used):
         return "names no passage it was given"
-    if _DID.search(answer):
+    if says_done(answer):
         return "says it did something"
     read = " ".join(given.values()).lower()
+    if any(m.group().lower() not in read for m in _LOOSE.finditer(answer)):
+        return "says who sees data or what needs no approval in words of its own"
     names = _names(guide)
     for name in _BOLD.findall(answer):
         plain = name.lower().strip(" .:,")
@@ -347,6 +425,8 @@ def ask(
     """Answer one question. Never raises: without a usable answer from the model the written help answers."""
     if (known := exact(question, guide)) is not None:
         return known
+    if not _words(question) and page in PAGES and not earlier:  # "what is this?": the page says it best
+        return written(question, page, guide)
     if of_their_data(question) and (known := exact(GENERAL_ABOUT, guide)) is not None:
         return known
     if len(_words(question)) > 1 and not find(question, page, guide):  # not about Gaia: no model is asked

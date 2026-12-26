@@ -151,7 +151,7 @@ def test_modules_install_and_remove_with_confirmation(g, admin) -> None:
         admin.module_action("mapping", "uninstall", confirm="yes")
     with pytest.raises(ValueError, match='type "purge mapping"'):
         admin.module_action("mapping", "uninstall", purge=True, confirm="mapping")
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter why"):
         admin.module_action("mapping", "uninstall", purge=True, confirm="purge mapping")
     admin.module_action("mapping", "uninstall", purge=True, confirm="purge mapping", reason="test cleanup")
     assert g.runtime.triggered[-1] == (
@@ -335,7 +335,7 @@ def test_one_press_updates_core_and_then_the_modules(app_env, monkeypatch) -> No
     monkeypatch.setattr(type(_live().runtime), "run_status", lambda self, run_id: dict(state), raising=False)
     at.button(key="apply_core").click().run()
     assert not at.exception, at.exception
-    assert any("Gaia is being updated" in t.value for t in at.markdown)
+    assert any("Update in progress" in t.value for t in at.markdown)
     assert not [b for b in at.button if b.key in ("apply_core", "apply_mods")]
     assert _live().runtime.triggered[-1] == ("gaia-core-setup", None)
     app_env.store.raw_query("UPDATE gaia_install SET migration_version = 999 WHERE module = 'core'")
@@ -456,6 +456,25 @@ def test_install_refusal_shows_only_the_real_reason(app_env) -> None:
     assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
 
 
+def test_modules_come_with_a_place_to_write_and_one_message_when_it_is_missing(app_env, monkeypatch) -> None:
+    over = _live().cfg
+    monkeypatch.setattr(over.mapping, "target_schema", "")
+    monkeypatch.setattr(over.pipelines, "prod_schema", "")
+    at = _settings_app(app_env, "modules")
+    at.toggle(key="mod_mapping").set_value(True).run()
+    at.toggle(key="mod_pipelines").set_value(True).run()
+    assert not at.exception, at.exception
+    boxes = {k: next(x for x in at.selectbox if x.key == k) for k in ("first_mapping", "first_pipelines")}
+    assert [x.value for x in boxes.values()] == ["gaia_demo.curated", "gaia_demo.curated_prod"]
+    for x in boxes.values():
+        x.set_value("")
+    at.button(key="save_modules").click().run()
+    said = [x.value for x in at.markdown if "Choose where Gaia may write first" in x.value]
+    assert len(said) == 1 and "Mapping" in said[0] and "Pipelines" in said[0]
+    assert not at.error and not any("install Mapping first" in x.value for x in at.markdown)
+    assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
+
+
 def test_install_starts_the_module_setup_job(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "modules")
     calls = _spy(monkeypatch, "trigger_job")
@@ -561,7 +580,7 @@ def test_a_module_turns_off_only_after_its_name_is_typed(app_env, monkeypatch) -
     calls = _spy(monkeypatch, "trigger_job")
     at.toggle(key="mod_quality").set_value(False).run()
     at.button(key="save_modules").click().run()
-    assert any("Type the module's name" in e.value for e in at.error)
+    assert any("type its name in the box" in e.value for e in at.error)
     assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "uninstall"})
     at.text_input(key="conf_quality").input("quality").run()
     at.button(key="save_modules").click().run()
@@ -593,7 +612,7 @@ def test_scope_picker_ticks_a_schema_and_saves_it(app_env) -> None:
     first = str(one.key).rsplit(".", 1)[1]
     one.check().run()
     assert f"gaia_demo.crm.{first}" in at.session_state["scope_inc"].split("\n")
-    assert any("Tables dropping out" in str(mt.label) for mt in at.metric)
+    assert any("Tables being removed" in str(mt.label) for mt in at.metric)
     at.button(key="scope_save").click().run()
     assert not at.exception, at.exception
     assert f"gaia_demo.crm.{first}" in _live().cfg.scope.include
@@ -730,7 +749,7 @@ def test_putting_the_defaults_back_leaves_what_was_empty_at_first(app_env) -> No
     at.number_input(key="ql_z").set_value(5.0).run()
     _save(at, "modules")
     assert at.checkbox(key="dflt_modules_governance_clear_groups").value is False
-    assert "putting it back clears it" in _see(at)
+    assert "Resetting them clears" in _see(at)
     at.button(key="reset_modules").click().run()
     assert not at.exception, at.exception
     cfg = _live().cfg
@@ -822,7 +841,7 @@ def test_the_last_admin_is_told_before_the_last_press(app_env, monkeypatch) -> N
     at = _settings_app(app_env, "roles")
     who = app_env.admin_principal()
     at.button(key=f"person_{who}").click().run()
-    assert "can't lose every role" in _see(at)
+    assert "must keep at least one role" in _see(at)
     assert not any(b.key == f"per_{who}_out" for b in at.button)
     at.checkbox(key=f"per_{who}_admin").uncheck().run()
     assert any("only admin who can sign in" in x.value for x in at.error)
@@ -854,7 +873,7 @@ def test_try_again_says_which_job_looks_and_that_it_runs(app_env, monkeypatch) -
     at.button(key="scope_try").click().run()
     assert not at.exception, at.exception
     assert [c[0] for c in calls] == ["gaia-core-discover"]
-    assert "looks again by itself when it's done" in _see(at)
+    assert "usually finishes within ten minutes" in _see(at)
 
 
 def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
@@ -865,11 +884,11 @@ def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
     save = at.button(key=f"per_{group}_save")
     assert not save.disabled
     save.click().run()
-    assert any("Nothing has changed yet" in w.value for w in at.warning)
+    assert any("No changes yet" in w.value for w in at.warning)
     at = _settings_app(app_env, "roles")
     at.button(key="people_add").click().run()
     at.button(key="per_new_save").click().run()
-    assert any("Pick a person or group first" in w.value for w in at.warning)
+    assert any("Choose a person or group first" in w.value for w in at.warning)
     assert app_env.store.select("gaia_roles") == before
 
 
@@ -941,11 +960,27 @@ def test_the_page_offers_the_schema_that_was_meant(app_env, monkeypatch) -> None
     at.text_input(key="scope_pat").input("gaia_demo.cmr.orders").run()
     at.button(key="scope_pat_add").click().run()
     assert not at.exception, at.exception
-    assert any("There is no schema called" in w.value and "Did you mean" in w.value for w in at.warning)
+    said = next(w.value for w in at.warning if "No schema called" in w.value)
+    assert "The name is wrong, or Gaia has no access" in said and "Did you mean" in said
     assert not any("can't read" in i.value for i in at.info)
+    # Databricks also says "not found" for a schema Gaia may not see: the grants are there, for this schema only
+    assert any("The name is right" in x.label for x in at.expander)
+    script = next(c.value for c in at.code if "GRANT" in c.value)
+    assert "`cmr`" in script and "`crm`" not in script
     at.button(key="scope_use_gaia_demo.cmr").click().run()
     assert not at.exception and "gaia_demo.crm.orders" in at.text_area(key="scope_adv").value
-    assert not any("There is no schema" in w.value for w in at.warning)
+    assert not any("No schema called" in w.value for w in at.warning)
+    assert not any("The name is right" in x.label for x in at.expander)
+
+
+def test_the_saved_page_gives_the_grants_for_a_schema_databricks_does_not_show(app_env, monkeypatch) -> None:
+    monkeypatch.setattr(AppModel, "not_there", lambda self, xs: {x: "" for x in xs if x == "newcat.closed"})
+    m = AppModel(app_env, Actor(name=app_env.admin_principal()))
+    m.save_scope([*app_env.cfg.scope.include, "newcat.closed.*"], [])
+    at = _settings_app(app_env, "tables")
+    assert not at.exception, at.exception
+    assert any("newcat.closed" in w.value and "Check the spelling" in w.value for w in at.warning)
+    assert any("`newcat`.`closed`" in c.value for c in at.code)
 
 
 def test_a_new_area_starts_with_someone_who_answers(app_env) -> None:
@@ -953,7 +988,7 @@ def test_a_new_area_starts_with_someone_who_answers(app_env) -> None:
     at.button(key="own_add").click().run()
     assert not at.exception, at.exception
     helpers = next(x for x in at.multiselect if x.label == "Helpers")
-    assert helpers.value == [app_env.admin_principal()] and "Gaia put you here" in _see(at)
+    assert helpers.value == [app_env.admin_principal()] and "You were added by default" in _see(at)
 
 
 def test_areas_someone_owns_are_said_in_one_line() -> None:
@@ -962,3 +997,63 @@ def test_areas_someone_owns_are_said_in_one_line() -> None:
     via = [{"role": "owner", "from": f"{x} in Business owners"} for x in ("Fleet", "Sales")]
     said = _held({"roles": [], "via": [*via, {"role": "admin", "from": "admins"}]})
     assert said.count("through") == 2 and "Business owners: Fleet, Sales" in said
+
+
+def test_tables_picked_but_not_saved_are_forgotten_like_other_settings(app_env) -> None:
+    """Seen live: a pattern nobody saved was still there an hour later, and the next Save took it along."""
+    at = _settings_app(app_env)
+    at.text_input(key="scope_pat").input("gaia_demo.erp2.*").run()
+    at.button(key="scope_pat_add").click().run()
+    assert "gaia_demo.erp2.*" in at.text_area(key="scope_adv").value
+    _again(at, "reading")
+    assert "You left Tables without saving" in _see(at)
+    _again(at, "tables")
+    assert not at.exception, at.exception
+    assert at.text_area(key="scope_adv").value == "" and "erp2" not in at.session_state["scope_inc"]
+    assert not any("Tables coming in" in str(x.label) for x in at.metric)
+    _again(at, "reading")
+    assert "without saving" not in _see(at)  # nothing was left behind this time
+
+
+def test_turning_a_module_off_counts_the_drafts_that_leave(app_env) -> None:
+    m = AppModel(_live(), Actor(name=app_env.admin_principal()))
+    n = m.waiting_in("quality")
+    at = _settings_app(app_env, "modules")
+    at.toggle(key="mod_quality").set_value(False).run()
+    assert not at.exception, at.exception
+    said = f"{n:,} draft{' waits' if n == 1 else 's wait'} for a decision"
+    assert (said in _see(at)) is (n > 0)
+
+
+def test_going_back_says_what_the_button_does(app_env) -> None:
+    at = _settings_app(app_env, "reading")
+    at.number_input(key="ctx_days").set_value(40).run()
+    _save(at, "reading")
+    _again(at, "history")
+    was = app_env.cfg.context.query_history_days
+    label = at.button(key="hist_revert").label
+    assert label == f"Set Days of query history to {was}"
+    assert "already" not in _see(at)
+    at.button(key="hist_revert").click().run()
+    assert not at.exception, at.exception
+    assert at.button(key="hist_revert").label == "Set Days of query history to 40"
+    assert "You already went back from this version" in _see(at)
+
+
+def test_a_module_that_is_changing_makes_the_page_watch(app_env, monkeypatch) -> None:
+    from gaia.ui import job_status
+
+    seen: list[dict] = []
+    monkeypatch.setattr(job_status, "watch", lambda m, jobs: seen.append(jobs))
+    monkeypatch.setattr(
+        AppModel,
+        "last_module_action",
+        lambda self, mod: (
+            {"action": "uninstall", "state": "running", "at": None, "after": None}
+            if mod == "semantics"
+            else None
+        ),
+    )
+    at = _settings_app(app_env, "modules")
+    assert not at.exception, at.exception
+    assert seen == [{"gaia-semantics-teardown": None}] and "Being turned off now" in _see(at)

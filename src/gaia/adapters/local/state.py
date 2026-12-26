@@ -101,7 +101,17 @@ class SQLiteStateStore:
     def execute_script(self, sql: str) -> None:
         with self._lock:
             assert not self._tx, "execute_script commits implicitly; not inside transaction()"
-            self._conn.executescript(_ADD_COLUMN.sub(self._unless_there, sql))
+            now = _ADD_COLUMN.sub(self._unless_there, sql)
+            while True:
+                try:
+                    self._conn.executescript(now)
+                    break
+                except sqlite3.OperationalError as e:
+                    # another process added the column between the look and the script: look again, without it
+                    left = _ADD_COLUMN.sub(self._unless_there, sql)
+                    if "duplicate column" not in str(e) or left == now:
+                        raise
+                    now = left
             self._types.clear()
 
     def _unless_there(self, m: re.Match[str]) -> str:

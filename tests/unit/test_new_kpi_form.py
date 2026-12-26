@@ -53,6 +53,12 @@ class Fake:
     def read_only(self) -> bool:
         return False
 
+    def kpi_counts(self, asset: str, sql: str) -> list[str]:
+        return []
+
+    def kpi_beside(self, name: str, asset: str, sql: str, drafts: Any = (), kpi_id: str = "") -> str:
+        return ""
+
     def suggest_kpis(self) -> list[dict[str, str]]:
         return []
 
@@ -68,10 +74,14 @@ class Fake:
     def kpi_value(self, asset: str, sql: str) -> float:
         return 0.3176
 
-    def draft_kpi(self, name: str, asset: str, words: str) -> dict[str, Any]:
+    answers = ""  # the only table that can answer, when the chosen one can't
+
+    def draft_kpi(self, name: str, asset: str, words: str, *, elsewhere: bool = True) -> dict[str, Any]:
         self.drafted.append((name, asset))
+        asset = self.answers or asset
         twice = self.kpi_copies(asset, "SUM(revenue)", name)
         return {
+            "asset": asset,
             "expression_sql": "SUM(revenue)",
             "definition": "All of it.",
             "dimensions": [],
@@ -158,11 +168,11 @@ def test_a_table_that_does_not_fit_is_said_before_anything_is_calculated(fake):
     at.selectbox(key="nkpi_asset").set_value(FUEL).run()  # as the KPI before it left it
     at.text_input(key="nkpi_name").set_value("Revenue per load").run()
     at.text_area(key="nkpi_words").set_value("Total revenue divided by the number of loads").run()
-    assert "Gaia finds nothing about revenue" in _say(at) and "sales.loads" in _say(at)
+    assert "has nothing about revenue" in _say(at) and "sales.loads" in _say(at)
     _press(at, "Draft it")
     assert fake.drafted == []
     next(b for b in at.button if b.label.startswith("Use ")).click().run()
-    assert at.selectbox(key="nkpi_asset").value == LOADS and "Gaia finds nothing" not in _say(at)
+    assert at.selectbox(key="nkpi_asset").value == LOADS and "has nothing about" not in _say(at)
     _press(at, "Draft it")
     assert fake.drafted == [("Revenue per load", LOADS)]
     assert at.text_area(key="nkpi_sql").value == "SUM(revenue)" and "<b>12 USD</b>" in _say(at)
@@ -182,7 +192,7 @@ def test_a_person_may_keep_their_table_and_check_their_own_formula(fake):
     assert "how it is calculated" in at.warning[0].value and "a name" not in at.warning[0].value
     at.text_area(key="nkpi_words").set_value("Revenue of loads").run()
     _press(at, "Keep this table")
-    assert "Gaia finds nothing" not in _say(at)
+    assert "has nothing about" not in _say(at)
     _press(at, "Write the formula")
     at.text_area(key="nkpi_sql").set_value("AVG(gallons)").run()
     _press(at, "See what it comes to today")
@@ -209,6 +219,19 @@ def test_gaia_recommends_the_table_when_nobody_chose_one(fake):
     at.text_input(key="nkpi_name").set_value("Fuel").run()
     at.text_area(key="nkpi_words").set_value("Total cost of gallons").run()
     assert at.selectbox(key="nkpi_asset").value == FUEL  # nobody chose the other one
+
+
+def test_the_form_says_when_gaia_used_another_table(fake):
+    fake.answers = SITES
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue per load").run()
+    at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
+    _press(at, "Draft it")
+    assert at.selectbox(key="nkpi_asset").value == SITES and at.text_area(key="nkpi_sql").value
+    assert "sales.loads doesn't have what this KPI needs, so <b>sales.sites</b> is used instead" in _say(at)
+    assert "has nothing about" not in _say(at)
+    _press(at, "Start over")
+    assert "so Gaia used" not in _say(at)
 
 
 def test_rules_that_match_nothing_are_better_rejected():
@@ -240,7 +263,7 @@ def test_a_formula_changed_by_hand_offers_new_words_for_its_meaning(fake):
     at.text_area(key="nkpi_words").set_value("All revenue of loads").run()
     _press(at, "Draft it")
     at.text_area(key="nkpi_sql").set_value("AVG(weight)").run()
-    assert any("still describe the one before" in w.value for w in at.warning)
+    assert any("still describes the previous one" in w.value for w in at.warning)
     _press(at, "Use these words")
     assert at.text_area(key="nkpi_def").value == "The average of gallons."
     assert not any("still describe" in w.value for w in at.warning)
@@ -266,7 +289,7 @@ def test_after_adding_the_form_says_so_and_what_comes_next(fake, monkeypatch):
     opened: list[Any] = []
     monkeypatch.setattr(screens, "_open_item", lambda *a, **k: opened.append(a))
     works = Fake.draft_kpi
-    monkeypatch.setattr(Fake, "draft_kpi", lambda *a: 1 / 0)
+    monkeypatch.setattr(Fake, "draft_kpi", lambda *a, **k: 1 / 0)
     at = AppTest.from_function(_page).run()
     at.text_input(key="nkpi_name").set_value("Revenue per load").run()
     at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
@@ -351,3 +374,44 @@ def test_the_unit_is_not_asked_for_before_it_can_be_saved(fake) -> None:
     at.run()
     assert not at.exception and at.text_area(key="nkpi_sql")
     assert "Unit" not in [x.label for x in at.text_input]
+
+
+def test_a_draft_stays_when_the_page_is_left_after_an_earlier_try_failed(fake, monkeypatch) -> None:
+    """A failed draft, Start over, a draft that works, another page and back: the formula, its unit and its meaning
+    were empty, and the name and the words were there."""
+
+    def page() -> None:
+        import sys
+
+        import streamlit as st
+
+        from gaia.ui import build, redraw, screens
+
+        screens._hold_typed()
+        if not st.session_state.get("away"):
+            redraw.drawn(lambda: build._by_hand(sys.modules["fake_kpi_model"].m))
+
+    def draft(at: AppTest) -> None:
+        at.text_input(key="nkpi_name").set_value("Revenue per load").run()
+        at.text_area(key="nkpi_words").set_value("Total revenue by number of loads").run()
+        _press(at, "Draft it")
+
+    works = Fake.draft_kpi
+    monkeypatch.setattr(Fake, "draft_kpi", lambda *a: 1 / 0)
+    at = AppTest.from_function(page).run()
+    draft(at)
+    assert len(at.error) == 1
+    _press(at, "Start over")
+    assert not at.error  # it was about the KPI that was dropped
+    monkeypatch.setattr(Fake, "draft_kpi", works)
+    draft(at)
+    assert at.text_area(key="nkpi_sql").value == "SUM(revenue)"
+    for _ in range(2):
+        at.session_state["away"] = True
+        at.run()
+        at.run()
+        at.session_state["away"] = False
+        at.run()
+        assert at.text_area(key="nkpi_sql").value == "SUM(revenue)"
+        assert at.text_input(key="nkpi_unit").value == "USD"
+        assert at.text_area(key="nkpi_def").value == "All of it."

@@ -387,9 +387,9 @@ def test_only_someone_who_may_decide_on_the_column_can_answer(store, rv) -> None
     out = qs.answer(rv, ENG, [a["meaning_id"]], q.HIDDEN, q.NOT_PERSONAL)  # the owner's question
     assert not out.done and out.kept == {"a": "it isn't yours to decide"}
     assert _now(store, a)["version"] == 1
-    with pytest.raises(ValueError, match="doesn't ask that"):
+    with pytest.raises(ValueError, match="no longer has that question"):
         rv.answer(a["meaning_id"], OWNER, cause=q.BLANK, choice=q.NO_VALUE)
-    with pytest.raises(ValueError, match="doesn't ask that"):
+    with pytest.raises(ValueError, match="no longer has that question"):
         rv.answer(a["meaning_id"], OWNER, cause=q.HIDDEN, choice="approve")
 
 
@@ -422,7 +422,7 @@ def test_an_answer_can_be_taken_back_by_anyone_who_may_decide(store, rv) -> None
     assert (back["status"], back["pii"], back["assigned_role"]) == ("needs_owner", "none", "owner")
     assert [p.cause for p in q.parts(back)] == ["hidden"] and set(q.answered(back)) == {"blank"}
     assert _audit(store, a)[-1] == "ask_again:hidden"
-    with pytest.raises(ValueError, match="no answer to take back"):
+    with pytest.raises(ValueError, match="no answer to withdraw"):
         rv.ask_again(a["meaning_id"], OWNER, cause=q.HIDDEN)
     assert qs.progress([back]) == (0, 1)
 
@@ -442,7 +442,7 @@ def test_not_knowing_decides_nothing_and_the_question_can_be_handed_on(store, rv
     out = qs.pass_on(rv, OWNER, ids, "second@x")  # an owner, to another owner (D-227)
     assert len(out.done) == 2 and _now(store, b)["assigned_to"] == "second@x"
     assert _audit(store, a)[-3:] == ["note", "denied:reassign", "reassign"]
-    with pytest.raises(ValueError, match="Pick who"):
+    with pytest.raises(ValueError, match="Choose who"):
         qs.pass_on(rv, OWNER, ids, " ")
 
 

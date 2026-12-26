@@ -15,7 +15,7 @@ Until Gaia has read its first tables, an admin's **Home** shows one list, **Get 
 **Can wait** don't hold anything up. Once the tables are read, the list makes way for what is described here.
 
 Start on **Home**. **Waiting for you** lists what to do next, most urgent first, with one button for each. **Answer** means Gaia has a question it can't settle from the data. **Review** means a draft is ready for you to approve, fix or reject. When it says
-"You're all caught up", there's nothing to do. **Your way through** shows the whole path, from bringing data in to
+"Nothing needs attention", there's nothing to do. **Setup progress** shows the whole path, from bringing data in to
 numbers people agree on, and which step you're on; press a step to open it. **Numbers and
 activity** has health scores, recent jobs and the AI budget for when you want them. Business owners see their own
 tables there instead, with each table's quality.
@@ -25,7 +25,8 @@ Type a few letters and pick a result to open it. **Ask Gaia** beside it opens he
 
 **Getting help.** Press **Ask Gaia** at the top of any page (on a phone, the chat bubble). It explains the page and the step you have open, and answers
 questions you type, such as "how do I undo an approval?". Answers come from this guide and Gaia's own help. The chat
-can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. When an answer
+can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. Don't type
+names or personal details: Gaia hides dates and long codes before the AI reads your question, but not a name. When an answer
 is written by AI, it says so. If the AI budget is nearly used up, or an admin has turned the AI off for help, you get
 the closest written answer instead. **Help** in the menu has the same chat, common questions, the words Gaia uses and
 this guide.
@@ -58,7 +59,7 @@ Only then does Home show the job, with what went wrong and what to do in plain w
 full error is one click away on Jobs. Gaia never retries a job that builds, releases or changes access. An admin
 can turn either behaviour off in Settings → Schedules.
 
-**A second model checks what Gaia is sure about.** The drafts Gaia calls sure are the ones people approve
+**A second model checks high-confidence drafts.** The high-confidence drafts are the ones people approve
 together, so a second model reads each of them against the same evidence, one call per table. When it agrees, the
 banner over the list says so. When it disagrees or can't tell, the draft is left out of *Approve all*, carries a
 "Second model disagrees" or "Second model wasn't sure" flag, and says why when you open it. To make the check more independent, an admin can pick a different
@@ -95,7 +96,7 @@ Nothing is picked for you where a wrong answer would matter: no guess is marked
 right, and no column is marked **Not personal**, until you pick it. A guess for a column whose values Gaia hides
 can't be marked right before someone has said **Personal** or **Not personal**, because approving it would show
 the values. Every answer is saved as you give it and written to the audit log for each column. The line at the
-top says how far along everyone is ("Answered for 12 of 40 columns"), and the page opens on the next open
+top says how far along everyone is ("12 of 40 answered"), and the page opens on the next open
 question. Questions about columns that a key, a link or a mapping uses come first, and say so. **Answers given**
 lists the answers on drafts that still wait, each with **Ask again**. An approved meaning is changed on Meanings
 as before. Gaia no longer asks about `NA` in a column where every other value is a number.
@@ -360,8 +361,9 @@ confidence, or **Assigned to me**.
 ### Rows a decision leaves out
 
 Some decisions leave rows out of a table: a filter, a join that keeps only matches, code that keeps one row per key, a
-pipeline check that sets failing rows aside, or a correction that drops copies. Before you approve one, Gaia opens
-**Look at these rows first** with the exact rows, why each group goes and how many there are in all. Personal data is
+pipeline check that sets failing rows aside, a business rule that says which rows count, or a correction that drops
+copies. For a business rule this comes when its formula is approved, after its words. Before you approve one, Gaia opens
+**Review these rows first** with the exact rows, why each group goes and how many there are in all. Personal data is
 masked. Nothing happens until you press **Leave these rows out and approve**. When nothing would be left out today,
 there is no window. These decisions are never part of **Approve all**.
 
@@ -732,7 +734,7 @@ it's in the audit log.
 2. **Choose versions**: the owner certifies one version, or several to keep them as separate KPIs
    (Gross revenue, Net revenue). Opening a found KPI from **To review** or the search brings you to this step too. If the
    owner agreed by email or in a meeting, turn on **agreed outside Gaia** and say where the evidence is. If what Gaia found isn't
-   a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Turned down** lists them, with Reopen.
+   a KPI (a one-off analysis, say), press **Not a KPI** and say why; **Rejected** lists them, with Reopen.
    When a KPI has more than one version, **Compare the versions** helps the people who own it agree. It says each
    version in words and who uses it: people, dashboards, reports. **Work out the results** runs every version on
    the whole table, which uses your SQL warehouse, and shows how far each is from the most used one, over all rows
@@ -868,11 +870,11 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 | Section | What it controls |
 |---|---|
 | **Tables** | Which tables Gaia looks at. Before you save, it lists by name which tables come in and which drop out. Tables Gaia built are included until you leave them out. The dev, production, quarantine and check tables its pipelines write are left out unless you name one in full. A new catalog or schema shows the grants to run, and waits for them until Gaia can read it. |
-| **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping: turn both on together and Pipelines starts by itself when Mapping is ready. Mapping, KPIs, Pipelines and Governance need their schema set first. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
+| **Modules** | Turn Mapping, Data quality, Pipelines, KPIs and Governance on or off, with each module's own settings under it. Pipelines needs Mapping: turn both on together and Pipelines starts by itself when Mapping is ready. Mapping, KPIs, Pipelines and Governance need a schema to write to, and Gaia suggests one. Turning one off asks you to type its name and pauses its jobs; deleting its tables too asks for `purge <module>`. |
 | **Schedules** | When each Gaia job runs, its time zone, its next run in your own time, and turning one off. It also lists what starts without a schedule. Changes survive Gaia updates. Saving starts a small job that applies it. |
 | **Alerts** | The Teams or Slack webhooks for the daily summary and for problems, with **Send a test**, and who gets an email when a Gaia job fails. Gaia puts a webhook address straight into Databricks secrets (scope `gaia`) and never shows it again. |
 | **Users and roles** | Every person and group with their roles, to add, change or remove. Who is an admin, engineer, business owner, security approver, auditor or viewer, and for which tables. |
-| **Business owners** | Areas: their tables, the accountable owner, and the helpers who decide for them. When an area gets new helpers, its waiting decisions move to them. |
+| **Business owners** | Areas: their tables, the accountable owner, and the helpers who decide for them. A schema's name is enough for the tables, such as crm: Gaia fills in the rest, or says what there is to choose from. When an area gets new helpers, its waiting decisions move to them. |
 | **Models and budget** | The model endpoints, with **Test the connection** (it tests the app's access; jobs use the grants), and the AI budget per run and per month. |
 | **Privacy** | Whether sample values go to the model, how many, which tags mean personal data, and the group that may read Gaia's copies of personal data. **Mask personal data** is always on; to see real values for a while, turn it off with a reason and a length (up to the limit set here). A banner shows on every page until it turns back on. |
 | **Review and publishing** | How sure Gaia must be for one-click approval, when to ask owners, how catalog comments look, table descriptions, keys, and governed mode. |
@@ -884,7 +886,7 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 | **Demo** | Only there when Gaia is set to the demo's tables. Clears everything in Gaia and everything Gaia made in Databricks, and loads fresh demo data, after an admin types `reset demo`. It can't be undone, and it refuses on anything but the demo. |
 
 Gaia's own catalog and schema are set at deploy time, because the app needs them to start. **Changed from the
-defaults** in a section lists each value that differs, with its default. **Put back the defaults** puts back the ones you
+defaults** in a section lists each value that differs, with its default. **Restore defaults** restores the ones you
 tick. What starts out empty, like who sees real values, isn't ticked, because putting it back clears it. Every change is in the audit log.
 
 ## For auditors
@@ -944,7 +946,7 @@ Audit page, **Download everything** and the evidence pack. Each is recorded in t
   Home → Numbers and activity for a failed publish job.
 - **A button says the job couldn't start.** The module's job isn't deployed or the app isn't allowed to run
   it. Whoever installed Gaia runs `make upgrade` once.
-- **"Gaia can't reach its data right now".** Databricks isn't answering: the SQL warehouse can't start, or the
+- **"Gaia's data is unavailable".** Databricks isn't answering: the SQL warehouse can't start, or the
   account reached its usage limit. Nothing you saved is lost. Press **Try again** later, or ask whoever manages
   Databricks. An account at its limit also refuses new jobs, and Gaia says so when you start one.
 - **I don't see a screen.** It belongs to a module that isn't installed, or your role can't use it.

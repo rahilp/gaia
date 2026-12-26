@@ -174,7 +174,7 @@ def test_a_source_name_stays_as_it_is_and_lands_under_a_plain_one(g, source, lan
 
 def test_a_name_with_no_plain_letters_needs_one(g) -> None:
     row = {"database": "O", "schema": "S", "table": "顧客"}
-    assert "type the name it should have" in problems(g, ask(tables=[row]))
+    assert "enter its name in Databricks" in problems(g, ask(tables=[row]))
     assert connect.plan(g, ask(tables=[{**row, "lands_as": "customers"}])).landing == [f"{LANDS}.customers"]
 
 
@@ -191,7 +191,7 @@ def test_every_problem_is_told_at_once(g) -> None:
             ],
         ),
     )
-    for part in ("Name the connection", "say which database", "both land as t", "only grows", "deleted-row"):
+    for part in ("Enter the connection", "say which database", "both land as t", "only grows", "deleted-row"):
         assert part in said, said
 
 
@@ -284,7 +284,7 @@ def test_the_draft_uses_only_fields_databricks_knows(g, cid) -> None:
         _same(body, JobSettings.from_dict(body).as_dict())
     assert p.files["README.md"] and p.steps
     if cid != "mounted":
-        assert any("Gaia never sees it" in s["what"] for s in p.steps)
+        assert any("The login stays in Databricks" in s["what"] for s in p.steps)
     if log:
         gateway, load = r["pipelines"].values()
         assert gateway["gateway_definition"]["connection_name"] == "claims_db"
@@ -301,7 +301,7 @@ def test_a_system_without_a_connector_goes_to_the_team_and_says_so(g, said) -> N
         list(files) == ["HANDOFF.md"] and said in files["HANDOFF.md"] and "CUST\\|MAST" in files["HANDOFF.md"]
     )
     ReviewService(g.store).approve("source_system", row["system_id"], BEN)
-    with pytest.raises(ReleaseError, match="nothing for Gaia to create"):
+    with pytest.raises(ReleaseError, match="nothing to create here"):
         requests.request(g, row["system_id"], "connect", ANA)
 
 
@@ -578,9 +578,9 @@ def test_the_form_says_what_it_knows_and_keeps_what_was_typed(g) -> None:
     at.button("sys_new").click().run()
     assert not at.exception, at.exception
     at.text_input("sf_system").input("Mainframe").run()
-    assert any("no ready-made connector" in i.value for i in at.info)
+    assert any("No Databricks connector is known" in i.value for i in at.info)
     at.text_input("sf_system").input("Salesforce").run()
-    assert any("ready-made connector for Salesforce" in i.value for i in at.info)
+    assert any("Databricks has a connector for Salesforce" in i.value for i in at.info)
     at.text_input("sf_name").input("CRM").run()
     at.button("sf_go").click().run()
     assert any("List at least one table" in x.value for x in at.error), [x.value for x in at.error]
@@ -620,7 +620,7 @@ def test_a_connection_that_isnt_there_is_said_before_a_job_waits(g, monkeypatch)
     g.pipeline_ops.connections = {}
     at = _at(g, ANA, "panel")
     at.button(f"sysgo_{sid}").click().run()
-    assert not asked and any("finds no connection" in w.value for w in at.warning)
+    assert not asked and any("was not found in Databricks" in w.value for w in at.warning)
     at.button(f"sysany_{sid}").click().run()
     assert asked == ["connect"]
     g.pipeline_ops.connections = {"claims_db": "ORACLE"}
@@ -655,3 +655,27 @@ def test_typing_on_fast_does_not_lose_the_suggestion(g) -> None:
     at.text_input("sf_lands").input("mine.raw_parcels").run()
     at.text_input("sf_name").input("Another").run()
     assert at.text_input("sf_lands").value == "mine.raw_parcels"
+
+
+def test_choosing_tables_says_which_systems_are_being_connected(g) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+
+        from gaia.ui import journey
+
+        journey.not_here(st.session_state["m"])
+
+    def said() -> str:
+        at = AppTest.from_function(page, default_timeout=60)
+        at.session_state["m"] = AppModel(g, ANA)
+        at.run()
+        assert not at.exception, at.exception
+        return " ".join(str(x.value) for x in at.markdown)
+
+    assert "Being connected" not in said()
+    sid = connect.draft(g, ask(), ANA)["system_id"]
+    assert "(waiting)" in said()
+    ReviewService(g.store).approve("source_system", sid, BEN)
+    assert "Being connected" in said() and "(ready to create)" in said()

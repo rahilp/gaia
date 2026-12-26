@@ -70,7 +70,7 @@ def _interpret(m: AppModel, cat: Catalog, text: str) -> Goal:
     if not use_model:
         goal.clarification = goal.clarification or None
         st.session_state["_intent_note"] = (
-            "You've planned a lot this hour, so Gaia read this one by keywords."
+            "Hourly limit for AI planning reached, so this goal was read by keywords."
         )
     else:
         cache[key] = goal  # keyword-only readings aren't cached, so the AI reads it next time
@@ -96,7 +96,9 @@ def _set_text(text: str) -> None:
     )  # the editor takes the new text
 
 
-def _examples(cat: Catalog, builds: bool, open_: dict[str, int] | None = None) -> list[str]:
+def _examples(
+    cat: Catalog, builds: bool, open_: dict[str, int] | None = None, quality: bool = True
+) -> list[str]:
     """Goals to start from. ``builds``: this person may start Gaia's jobs; others see only what they can do.
     ``open_``: this person's tables and how many columns of each have no approved meaning. The examples are about
     those, with the most work first."""
@@ -110,7 +112,7 @@ def _examples(cat: Catalog, builds: bool, open_: dict[str, int] | None = None) -
     out: list[str] = []
     if schemas:
         out.append(f"Document what the tables in @{schemas[0].label} mean")
-    if tables:
+    if tables and quality:
         out.append(f"Check data quality on @{tables[0].label}")
     if not builds:
         return out
@@ -151,7 +153,7 @@ def intent_panel(m: AppModel) -> None:
                     label_visibility="collapsed",
                 )
                 go = c2.form_submit_button("Plan it", type="primary", width="stretch")
-        ex = _examples(cat, m.can_run_jobs(), m.undescribed())
+        ex = _examples(cat, m.can_run_jobs(), m.undescribed(), "quality" in m.installed())
         if ex:
             ex_row = st.container(horizontal=True, gap="small")
             for i, e in enumerate(ex):
@@ -166,7 +168,7 @@ def intent_panel(m: AppModel) -> None:
                     key=f"intent_ex_{i}",
                     on_click=_set_text,
                     args=(e,),
-                    help="Type @ to name a table, schema, KPI or project, and / to pick the kind of goal.",
+                    help="Type @ to name a table, schema, KPI or project, and / to choose the kind of goal.",
                 )
         if go and text.strip():
             with st.spinner("Reading your request…"):
@@ -194,19 +196,17 @@ def _close(*, forget: bool) -> None:
 def _no_tables(m: AppModel) -> None:
     """Say exactly what's missing before a goal can be planned, with the one button that fixes it."""
     if not m.g.cfg.scope.include:
-        st.caption("Nothing to plan yet. An admin chooses which schemas Gaia covers in Settings → Tables.")
+        st.caption("Nothing to plan yet. An admin chooses the schemas in Settings → Tables.")
         return
     from gaia.ui import job_status
     from gaia.ui import screens as ui
 
     if job_status.state(m, "gaia-core-discover").busy:
-        st.caption(
-            "Gaia is finding your tables now. This takes a few minutes, and the page updates by itself."
-        )
+        st.caption("Finding your tables. This takes a few minutes.")
         job_status.watch(m, {"gaia-core-discover": None})
         return
     st.caption(
-        "Gaia hasn't found your tables yet. Find and describe tables runs every night; "
+        "No tables found yet. Find and describe tables runs every night; "
         + (
             "start it now to plan a goal today."
             if m.can_run_jobs()
@@ -267,10 +267,12 @@ def goal_page(m: AppModel) -> bool:
         with st.spinner("Working out the steps…"):
             plan = build_plan(m.g, cat, goal)
     sub = (
-        "Gaia needs to know what kind of goal this is."
+        "Choose what kind of goal this is."
         if plan is None
-        else "This is a question about your data. Gaia shows what it has for it, and says what it can't do."
+        else "This is a question about your data."
         if plan.is_question
+        else "Every step is done. If the KPI you need isn't listed, add it on the KPIs page."
+        if plan.complete and plan.goal.goal_type == GoalType.KPI
         else "Every step is done."
         if plan.complete
         else f"{_progress(plan)} Nothing runs until you press the button on each step."
@@ -283,10 +285,10 @@ def goal_page(m: AppModel) -> bool:
         _reading(cat, goal)
     with left:
         if plan is None:
-            st.info(goal.clarification or "Pick the kind of goal on the right.")
+            st.info(goal.clarification or "Choose the kind of goal on the right.")
         else:
             if goal.guess:
-                st.info(_md_escape(goal.guess) + " If that is wrong, change it on the right.")
+                st.info(_md_escape(goal.guess) + " Correct it on the right if needed.")
             if plan.is_question:
                 _what_gaia_has(m, plan)
             _plan_card(m, plan)
@@ -303,9 +305,7 @@ def _what_gaia_has(m: AppModel, plan: Plan) -> None:
     genie = ui._genie_url(m)
     with st.container(key="panel_rows_answer"):
         with st.container(key="panelhead_answer"):
-            st.markdown(
-                '<div class="panel-title">What Gaia has for your question</div>', unsafe_allow_html=True
-            )
+            st.markdown('<div class="panel-title">Related to your question</div>', unsafe_allow_html=True)
         day = build.kpi_day(m, kpis, "goal") if kpis else {}
         for i, k in enumerate(kpis):
             says = str((day.get(str(k["kpi_id"])) or {}).get("says") or "").rstrip(".")
@@ -330,12 +330,9 @@ def _what_gaia_has(m: AppModel, plan: Plan) -> None:
             vertical_alignment="center",
         ):
             none = "" if kpis else "No official KPI measures this yet. "
-            can = (
-                "Gaia agrees what your data means and how numbers are counted. It can't work out the reason behind "
-                "a number, or compare it by place, time or customer here. "
-            )
+            can = "Gaia can't explain why a number changed, or compare it by place, time or customer here. "
             ask = (
-                "Ask in Genie can: it answers questions like yours from the data people approved."
+                "Ask in Genie can: it answers questions from approved data."
                 if genie
                 else "Ask in Genie can, but it isn't turned on. "
                 + (
@@ -387,7 +384,7 @@ def _reading(cat: Catalog, goal: Goal) -> None:
             index=idx,
             format_func=lambda t: GOALS[t].label,
             key=f"intent_type_{gid}_{goal.goal_type.value}",
-            placeholder="Pick one",
+            placeholder="Choose one",
         )
         if pick is not None and pick != goal.goal_type:
             goal.goal_type = pick
@@ -420,13 +417,13 @@ def _reading(cat: Catalog, goal: Goal) -> None:
                 del goal.ambiguous[name]
                 st.rerun()
         if goal.unknown or gone:
-            st.caption("Gaia doesn't know: " + ", ".join(E(x) for x in [*goal.unknown, *gone]))
+            st.caption("Not recognized: " + ", ".join(E(x) for x in [*goal.unknown, *gone]))
         if goal.dropped:
             n = len(goal.dropped)
-            st.caption(f"Gaia ignored {n} thing{'s' if n != 1 else ''} it could not find.")
+            st.caption(f"{n} item{'s' if n != 1 else ''} not found and ignored.")
         if goal.out_of_scope:
             st.caption(
-                "Gaia doesn't read these yet: "
+                "Not read by Gaia yet: "
                 + ", ".join(E(o.label) for o in goal.out_of_scope)
                 + ". The plan starts by adding them."
             )
@@ -444,12 +441,14 @@ def _reading(cat: Catalog, goal: Goal) -> None:
 
 def _read_by(goal: Goal) -> str:
     if goal.goal_id:
-        return f"A team goal, saved by {goal.owner}. A change here updates your plan. Save it for everyone."
+        return (
+            f"A team goal, saved by {goal.owner}. A change here updates only your plan. Save it for everyone."
+        )
     how = {"model": "Read by AI.", "keyword": "Read by keywords."}.get(
         goal.source, "You chose the kind of goal."
     )
-    sure = " Gaia isn't sure about this one." if goal.source == "model" and goal.confidence < 0.7 else ""
-    return f"{how}{sure} If it got this wrong, change it here and the plan updates."
+    sure = " Low confidence." if goal.source == "model" and goal.confidence < 0.7 else ""
+    return f"{how}{sure} Change it here if it is wrong, and the plan updates."
 
 
 def _obj_label(o: ObjRef) -> str:
@@ -468,7 +467,7 @@ def _obj_label(o: ObjRef) -> str:
 def _actions(m: AppModel, goal: Goal, row: Any) -> None:
     store = m.g.store
     if not goals_svc.available(store):
-        st.caption("Saving goals needs Core setup to run once more. Ask an admin.")
+        st.caption("To save goals, an admin has to run Core setup again.")
         return
     actor = m.actor.name
     admin = m.is_admin()
@@ -485,7 +484,7 @@ def _actions(m: AppModel, goal: Goal, row: Any) -> None:
             st.error(plain_error(e))
             return
         goal.owner = goal.owner or actor
-        st.toast("Saved. Everyone can see this goal.")
+        st.toast("Goal saved for everyone.")
         st.rerun()
     focused = st.session_state.get("focus_goal_id")
     if (
@@ -494,7 +493,8 @@ def _actions(m: AppModel, goal: Goal, row: Any) -> None:
         and row.button("Focus on this", key=f"intent_focus_{gid}", icon=":material/center_focus_strong:")
     ):
         set_focus(m, goal.goal_id)
-        _say(f"You are focused on “{goal.title or goal.text}”. Lists show only its tables until you show all work again.",
+        _say(f"Focused on “{goal.title or goal.text}”. Lists show only its tables until you show all "
+        "work again.",
              focus=goal.goal_id)  # fmt: skip
         st.rerun()
     if (
@@ -507,7 +507,7 @@ def _actions(m: AppModel, goal: Goal, row: Any) -> None:
             set_focus(m, None)
         _close(forget=True)
         _say(
-            f"Archived “{goal.title or goal.text}”. Nobody sees it in the list any more.",
+            f"Archived “{goal.title or goal.text}”.",
             archived=goal.goal_id,
         )
         st.rerun()
@@ -540,7 +540,7 @@ def said_strip(m: AppModel) -> None:
             st.rerun()
         if said.get("archived") and st.button("Undo", key="goal_unarchive", type="tertiary"):
             goals_svc.restore(m.g.store, said["archived"], m.actor.name, admin=m.is_admin())
-            _say("The goal is back in the list.")
+            _say("Goal restored to the list.")
             st.rerun()
 
 
@@ -579,7 +579,7 @@ def _scope_line(plan: Plan) -> str:
         return (
             ""
             if plan.goal.goal_type == GoalType.CONNECT
-            else "Looks at every table Gaia reads"
+            else "All tables Gaia reads"
             if plan.goal.goal_type in ANY_TABLES
             else "No tables chosen yet"
         )

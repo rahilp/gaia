@@ -6,6 +6,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
 from gaia.domain.pipelines import ColumnDef, Dataset, Expectation, PipelineSpec
 from gaia.services.mapping import sqlchange
 
@@ -101,6 +105,59 @@ def _said(e: Expectation) -> str:
     return f'"{(e.description or e.name.replace("_", " ").capitalize()).rstrip(". ")}"'
 
 
+_ALONE = (exp.Column, exp.Literal, exp.Coalesce, exp.Is, exp.Paren)  # mean the same without brackets
+
+
+def condition(sql: str) -> str:
+    """What a check tests, however it is written: ``NOT COALESCE((x IS NULL), FALSE)`` is ``x IS NOT NULL``. A check
+    that Gaia writes again can get another name and another spelling, and it is still the same check."""
+
+    def plain(node: exp.Expr) -> exp.Expr:
+        if isinstance(node, exp.Paren) and (
+            node.parent is None or isinstance(node.parent, exp.Coalesce) or isinstance(node.this, _ALONE)
+        ):
+            return node.this
+        if isinstance(node, exp.Not) and isinstance(node.this, exp.Not):
+            return node.this.this
+        if (  # a test for blanks is never blank itself
+            isinstance(node, exp.Coalesce)
+            and [x for x in node.expressions if isinstance(x, exp.Boolean)] == node.expressions
+            and isinstance(node.this.unnest(), exp.Is)
+        ):
+            return node.this
+        if isinstance(node, exp.Identifier):
+            return exp.Identifier(this=str(node.this).lower(), quoted=False)
+        return node
+
+    try:
+        was, tree = "", sqlglot.parse_one(sql, dialect="databricks")
+        while (now := tree.sql(dialect="databricks", comments=False)) != was:
+            was, tree = now, tree.transform(plain)
+    except (SqlglotError, AttributeError):  # SQL the reader doesn't know
+        return sql
+    return was
+
+
+def _now(tests: dict[str, Expectation], e: Expectation) -> Expectation | None:
+    """The check among ``tests`` that does what ``e`` does: the one with its name, or, when that one is gone or tests
+    something else, one with the same condition."""
+    named = tests.get(e.name)
+    want = condition(e.expr)
+    if named is not None and condition(named.expr) == want:
+        return named
+    same = [n for n in tests.values() if condition(n.expr) == want]
+    return next((n for n in same if n.action in OUT), same[0] if same else named)
+
+
+def _alike(
+    before: dict[str, Expectation], after: dict[str, Expectation], e: Expectation
+) -> tuple[str, str, str]:
+    """An old check as the new version would name it, when it has the same one under a name that is new."""
+    n, want = _now(after, e), condition(e.expr)
+    renamed = n is not None and e.name not in after and n.name not in before and condition(n.expr) == want
+    return (n.name if n is not None and renamed else e.name, want, e.action)
+
+
 def let_in(old: PipelineSpec, new: PipelineSpec, name: str) -> list[Expectation]:
     """The checks that keep rows out of this table in the old version, and in the new one don't, or test another
     thing. Rows that are kept aside today can come back into the table."""
@@ -108,8 +165,19 @@ def let_in(old: PipelineSpec, new: PipelineSpec, name: str) -> list[Expectation]
     return [
         e
         for e in _tests(old, name).values()
-        if e.action in OUT and ((n := now.get(e.name)) is None or n.action not in OUT or n.expr != e.expr)
+        if e.action in OUT
+        and ((n := _now(now, e)) is None or n.action not in OUT or condition(n.expr) != condition(e.expr))
     ]
+
+
+def _once(d: Dataset) -> bool:
+    """The table is filled from a stream, which reads each row of its source once. A change to its code only reaches
+    the rows that come after it, until a full refresh (Databricks: "Without a full refresh, a streaming table only
+    sees each row once")."""
+    return d.kind in ("streaming_table", "auto_cdc")
+
+
+REBUILT = "until the table is rebuilt"
 
 
 def _checks(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
@@ -117,8 +185,14 @@ def _checks(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
     was, now = _tests(old, name), _tests(new, name)
     said = []
     for e in let_in(old, new, name):
-        n = now.get(e.name)
-        if n is None:
+        n = _now(now, e)
+        if _once(new.dataset(name)) and e.action != "fail":  # a load that stopped reads its rows again
+            what = f"the check {_said(e)} is gone" if n is None else f"the check {_said(n)} changed"
+            said.append(
+                f"{what}, so new rows that it keeps out today can load. Rows that are {OUT[e.action]} already stay "
+                f"that way {REBUILT}"
+            )
+        elif n is None:
             said.append(
                 f"the check {_said(e)} is gone. Rows that fail it are {OUT[e.action]} today, and will load"
             )
@@ -127,6 +201,7 @@ def _checks(old: PipelineSpec, new: PipelineSpec, name: str) -> list[str]:
         else:
             said.append(f"{_said(n)} tests something else than before, so rows it keeps out today can load")
     kept_out = {e.name for e in was.values() if e.action in OUT}
+    kept_out |= {n.name for e in was.values() if e.action in OUT and (n := _now(now, e))}
     said += [
         f"rows that fail {_said(n)} will be {OUT[n.action]}"
         for n in now.values()
@@ -168,7 +243,13 @@ def classify(
                 f"{name}: the column that says which row is newer changes from {o.sequence_by or 'none'} "
                 f"to {n.sequence_by or 'none'}"
             )
-        out.reasons += [f"{name}: {x}" for x in _formulas(old, new, name)]
+        formulas = _formulas(old, new, name)
+        out.reasons += [f"{name}: {x}" for x in formulas]
+        if formulas and _once(n):
+            out.reasons.append(
+                f"{name}: only rows that arrive from now on are filled this way. The rows that are there stay as they "
+                f"are {REBUILT}"
+            )
         oc = {c.name.lower(): c for c in old.outputs.get(name, [])}
         nc = {c.name.lower(): c for c in new.outputs.get(name, [])}
         if oc and nc:
@@ -187,8 +268,10 @@ def classify(
                     )
                 elif oc[c].comment != nc[c].comment:
                     out.reasons.append(f"{name}: the description of {oc[c].name} changed")
-        oe = {(e.name, e.expr, e.action) for e in _tests(old, name).values()}
-        ne = {(e.name, e.expr, e.action) for e in _tests(new, name).values()}
+        before, after = _tests(old, name), _tests(new, name)
+        # the same check under a new name or in another spelling is no change
+        oe = {_alike(before, after, e) for e in before.values()}
+        ne = {(e.name, condition(e.expr), e.action) for e in after.values()}
         if oe != ne:
             # by name: an edited check is one change, not one added and one removed
             put, gone = {x[0] for x in ne - oe}, {x[0] for x in oe - ne}

@@ -36,8 +36,8 @@ def test_exceptions_say_if_they_are_a_problem_here() -> None:
     def m(two: bool) -> Any:
         return SimpleNamespace(g=SimpleNamespace(cfg=SimpleNamespace(review=SimpleNamespace(two_people=two))))
 
-    assert "allowed here" in audit_page._why_listed(m(False))
-    assert "asks for two people" in audit_page._why_listed(m(True))
+    assert "allowed because two-person approval is off" in audit_page._why_listed(m(False))
+    assert "Two-person approval is on" in audit_page._why_listed(m(True))
 
 
 # --- errors in the app log -----------------------------------------------------------------------------------
@@ -87,8 +87,10 @@ def test_how_long_is_said_in_words() -> None:
 
     assert "usually takes about 5 minutes, so it should be done around" in said(RUNNING, 300)
     assert "taking longer" in said(RUNNING, 300, ago=9)
+    stuck = said(RUNNING, 300, ago=37)
+    assert "going for about 37 minutes" in stuck and "cancel it" in stuck and "more to do" not in stuck
     assert said(QUEUED, 300) == "Once it starts, it usually takes about 5 minutes."
-    assert "can't say how long" in said(RUNNING, None)
+    assert said(RUNNING, None) == ""
     assert [job_status.lasts(x) for x in (20, 60, 7200)] == [
         "less than a minute",
         "about 1 minute",

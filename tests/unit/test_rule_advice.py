@@ -101,7 +101,7 @@ def test_hidden_values_are_called_hidden_and_the_same_line_comes_once() -> None:
     assert says.startswith("5 of the 6 rows") and "ID is hidden because it looks like personal data." in says
     shape = {"samples": [{"V": "999-99"}], "rows_failed": 1, "hidden": {"V": "unchecked"}}
     assert lines(shape, {**rule, "rule_type": "pattern"}) == [{"V": "Hidden, written like 999-99"}]
-    assert why_hidden({"V": "unchecked"}) == "Gaia can't tell whether V is personal, so it is hidden."
+    assert why_hidden({"V": "unchecked"}) == "It isn't known whether V is personal, so it is hidden."
     twice = {"samples": [{"V": None, "n": 4}], "rows_failed": 3}
     assert lines(twice, {"rule_type": "unique", "column_name": "V"}) == [
         {"V": "(blank)", "Rows with this value": "4"}
@@ -127,3 +127,12 @@ def test_evidence_has_no_statistics_in_it() -> None:
         )
     )
     assert said and "p0.1" not in said and "p99" not in said and "margin" not in said
+
+
+def test_one_yardstick_for_a_draft_and_for_an_approved_rule() -> None:
+    from gaia.services.quality.advice import too_many
+
+    for bad in (1, 50, 199, 200, 201, 900):
+        got = recommend(_row(bad, 1000))
+        assert got is not None and (got.verdict == "reject") == too_many(bad, 1000)
+    assert not too_many(0, 0)

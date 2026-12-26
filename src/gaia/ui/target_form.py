@@ -51,9 +51,9 @@ def unfinished(rows: list[dict[str, Any]]) -> list[str]:
         name = str(r.get("name") or "").strip()
         filled = name or str(r.get("description") or "").strip() or r.get("required") or r.get("business_key")
         if filled and not name:
-            out.append(f"Row {n} has no name, so it isn't part of the table yet.")
+            out.append(f"Row {n} has no name, so it isn't included in the table yet.")
         elif name and not str(r.get("type") or "").strip():
-            out.append(f"{name} has no type. Pick one.")
+            out.append(f"{name} has no type. Choose one.")
     return out
 
 
@@ -127,16 +127,15 @@ def check_target(text: str) -> TargetCheck:
         if "unique" in msg:
             names = [str(c.get("name", "")).lower() for c in rows or [] if isinstance(c, dict)]
             dup = sorted({n for n in names if names.count(n) > 1})
-            msg = f"Two columns have the same name ({', '.join(dup)}). Each column needs its own name."
+            msg = f"Two columns have the same name ({', '.join(dup)}). Give each column its own name."
         return TargetCheck(None, [Issue("columns", msg)])
     check = TargetCheck(model)
     if not model.business_keys:
         check.warnings.append(
             Issue(
                 "columns",
-                "No column is ticked as identifying a row. Without one Gaia can't tell when two source rows are the "
-                "same record, so duplicates can't be removed. Tick Identifies a row for the column that does (for "
-                "example customer_id).",
+                "No column is marked as identifying a row, so duplicates can't be removed. Select "
+                "Identifies a row for the column that does (for example customer_id).",
             )
         )
     return check
@@ -153,17 +152,17 @@ def _explain(err: Any, rows: Any) -> Issue:
         if kind == "missing":
             return Issue("target", "Give the target table a name.")
         if kind.startswith("string"):
-            return Issue("target", "The target name should be text, for example customer.")
+            return Issue("target", "The target name must be text, for example customer.")
         return Issue(
             "target",
-            "The target name can only use letters, numbers and underscores, and can't start with a number "
-            "(for example customer_profile).",
+            "The target name can only use letters, numbers and underscores, and can't start with a "
+            "number (for example customer_profile).",
         )
     if top == "columns":
         if len(loc) == 1:
             if kind in ("missing", "too_short"):
                 return Issue("columns", "Add at least one column to the target table.")
-            return Issue("columns", "`columns` should be a list of columns, each with at least a name.")
+            return Issue("columns", "`columns` must be a list of columns, each with at least a name.")
         n = int(loc[1]) + 1 if isinstance(loc[1], int) else 0
         name = ""
         if (
@@ -186,18 +185,18 @@ def _explain(err: Any, rows: Any) -> Issue:
         if what == "type":
             return Issue(
                 f"column:{n}",
-                f"{label}: the type should be one of {', '.join(ALLOWED_TYPES)}. Decimal can take a size, like "
-                "decimal(18,2).",
+                f"{label}: the type must be one of {', '.join(ALLOWED_TYPES)}. Decimal can take a size, "
+                "like decimal(18,2).",
             )
         if what in ("required", "business_key"):
-            return Issue(f"column:{n}", f"{label}: {what.replace('_', ' ')} should be true or false.")
+            return Issue(f"column:{n}", f"{label}: {what.replace('_', ' ')} must be true or false.")
         if not what:
             return Issue(
                 f"column:{n}", f"{label} should be a set of fields, like `{{ name: email, type: string }}`."
             )
         return Issue(f"column:{n}", f"{label}: {what} isn't valid ({raw}).")
     if top == "description":
-        return Issue("target", "The description should be text.")
+        return Issue("target", "The description must be text.")
     return Issue("yaml", f"`{top}` isn't valid: {raw}.")
 
 

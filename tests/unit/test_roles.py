@@ -28,7 +28,7 @@ def _audit(store: Any, action: str) -> list[dict[str, Any]]:
 
 
 def test_grant_needs_reason(g) -> None:
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter why"):
         roles.grant(g.store, "x@x", "owner", "a.b.*", actor="admin@x", reason=" ")
     assert not _audit(g.store, "grant")
 
@@ -136,7 +136,7 @@ def test_app_role_form_needs_reason(g) -> None:
     from gaia.ui.model import AppModel
 
     admin = AppModel(g, Actor(name=g.admin_principal()))
-    with pytest.raises(ValueError, match="Say why"):
+    with pytest.raises(ValueError, match="Enter why"):
         admin.add_role("x@x", "owner", "*")
     admin.add_role("x@x", "owner", "*", "covering")
     assert admin.remove_role("x@x", "owner", "*", "back") == 1

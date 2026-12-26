@@ -73,7 +73,7 @@ def test_admin_sees_the_audit_log(app_env) -> None:
 
 def test_others_are_refused(app_env) -> None:
     at = _run("Audit", "data-engineers@crunchyfit.example")
-    assert any("Only auditors, admins and people with the security role" in i.value for i in at.info)
+    assert any("Only auditors, admins and security approvers" in i.value for i in at.info)
     assert app_env.store.select("gaia_audit_log", {"action": "denied:audit_view"})
     assert not app_env.store.select("gaia_access_log", {"purpose": "audit_view"})
 
@@ -142,7 +142,7 @@ def test_admin_runs_audit_jobs_and_accepts_findings_in_the_app(app_env, tmp_path
     at.button(key="btn_gaia-core-audit-verify").click().run()
     assert screens._gaia().runtime.triggered[-1] == ("gaia-core-audit-verify", None)
     at.button(key="ack_go").click().run()  # no reason yet: it says so, and accepts nothing
-    assert any("Say why first" in w.value for w in at.warning) and not at.toast
+    assert any("Enter a reason first" in w.value for w in at.warning) and not at.toast
     at.text_area(key="ack_reason").input("Deleted by a test; ticket 7").run()
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
@@ -183,7 +183,7 @@ def test_an_accepted_finding_leaves_the_list_and_the_last_one_starts_the_check(a
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
     assert at.selectbox(key="ack_pick").options == names[1:]  # the first is gone without another check
-    assert [t.value for t in at.toast] == ["Accepted. 1 left to look at."] and not started()
+    assert [t.value for t in at.toast] == ["Accepted. 1 left to review."] and not started()
     assert "found 2 problems" in says(at) and "1 is accepted since" in says(at)
 
     assert at.text_area(key="ack_reason").value == ""
@@ -191,8 +191,8 @@ def test_an_accepted_finding_leaves_the_list_and_the_last_one_starts_the_check(a
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
     assert len(started()) == 1  # nobody has to press Check the log now
-    assert "Gaia is checking the whole log now" in at.toast[0].value
-    assert "All are accepted now. Once the next check passes, Gaia seals what is due." in says(at)
+    assert "The whole log is being checked" in at.toast[0].value
+    assert "All are now accepted. New entries are sealed once the next check passes." in says(at)
     assert "The log matches its seals" not in says(at) and "The log is intact" not in says(at)
     assert not [b for b in at.button if b.key == "ack_go"]
     assert len(app_env.store.select("gaia_audit_log", {"action": "acknowledge"})) == 2
@@ -238,7 +238,7 @@ def test_auditor_sees_no_admin_actions_but_can_check_and_download(app_env) -> No
     at.button(key="arch_check").click().run()
     assert not at.exception, at.exception
     assert not at.error, [e.value for e in at.error]
-    assert any("every file matches" in s.value for s in at.success)
+    assert any("all files match" in s.value for s in at.success)
     row = app_env.store.select("gaia_audit_log", {"action": "archive_verify"})[-1]
     assert row["outcome"] == "ok" and row["actor"] == AUDITOR
     assert any(b.label == "Download everything" for b in at.get("download_button"))
@@ -268,3 +268,65 @@ def test_an_item_changed_behind_the_log_is_listed_with_the_last_check(app_env) -
     assert "Notices from the last check" in page and "Item changed" in page
     assert "column_meaning:" in page  # the id after it is shown scrubbed, like every finding's
     assert "no longer holds what the audit log recorded for status" in page
+
+
+def test_a_page_that_is_not_in_someones_gaia_says_why(app_env) -> None:
+    """It used to say that the page doesn't exist."""
+    from streamlit.testing.v1 import AppTest
+
+    def closed(name: str) -> None:
+        import streamlit as st
+
+        from gaia.domain import Actor
+        from gaia.ui import screens
+        from gaia.ui.model import AppModel
+
+        m = AppModel(screens._gaia(), Actor(name=st.session_state["who"]), session_id="s")
+        screens.closed_page(m, name)
+
+    def said(name: str, who: str) -> str:
+        at = AppTest.from_function(closed, args=(name,), default_timeout=180)
+        at.session_state["who"] = who
+        at.run()
+        assert not at.exception, at.exception
+        return at.info[0].value + at.button(key="closed_home").label
+
+    eng = "data-engineers@crunchyfit.example"
+    assert "Only an admin can" in said("Settings", eng) and "Go to Home" in said("Settings", eng)
+    assert "Go to Audit" in said("Settings", AUDITOR)
+    assert "is turned off. An admin can" in said("Governance", eng)
+    assert "You can turn it on" in said("Governance", app_env.admin_principal())
+
+
+def test_a_question_goes_only_to_someone_who_can_answer_it(app_env) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    def ask() -> None:
+        from gaia.domain import Actor
+        from gaia.ui import screens
+        from gaia.ui.model import AppModel
+
+        g = screens._gaia()
+        m = AppModel(g, Actor(name=g.admin_principal()), session_id="s")
+        screens.ask_form(m, "q", ["gaia_demo.crm.mbr_mstr"])
+
+    roles.grant(app_env.store, "vera@x.example", "viewer", "*", actor="installer@x", reason="reads")
+
+    def typed(who: str = "") -> Any:
+        at = AppTest.from_function(ask, default_timeout=180)
+        if who:
+            at.session_state["q_who"] = who
+        at.run()
+        assert not at.exception, at.exception
+        return at
+
+    offered = typed().selectbox(key="q_who").options
+    assert "vera@x.example" in offered
+    assert AUDITOR not in offered and app_env.admin_principal() not in offered
+
+    at = typed("vera")  # part of a name and Enter
+    assert any("goes to vera@x.example" in c.value for c in at.caption)
+    assert not at.button(key="q_send").disabled
+    at = typed(AUDITOR)
+    assert any("is an auditor" in w.value for w in at.warning) and at.button(key="q_send").disabled
+    assert any("stranger@x.example" in w.value for w in typed("stranger@x.example").warning)

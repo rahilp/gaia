@@ -156,7 +156,7 @@ def test_the_log_says_why_a_version_that_is_history_was_marked_published(g: Any)
         assert [(r["outcome"], r["reason"]) for r in log] == [(None, items.WRITTEN_BEFORE)]
         return
     assert [r["outcome"] for r in log] == ["attempt", "failed", "attempt", "done"]
-    assert "Someone else just changed this one" in json.loads(log[1]["after_json"])["error"]
+    assert "Someone else just changed this" in json.loads(log[1]["after_json"])["error"]
     assert log[0]["reason"] is None and log[2]["reason"] == items.WRITTEN_BEFORE
 
 
@@ -179,7 +179,7 @@ def test_the_audit_page_says_it_in_words() -> None:
     from gaia.ui import audit_page
 
     row = {"action": "written_before_change", "entity_type": "kpi", "reason": items.WRITTEN_BEFORE}
-    assert audit_page.said(row).startswith("Recorded what Gaia had already written for ")
+    assert audit_page.said(row).startswith("Recorded earlier publishing of ")
     assert "written_before" not in audit_page.said(row)
 
 
@@ -607,3 +607,156 @@ def test_no_publisher_marks_an_item_published_without_keeping_the_record() -> No
             ):
                 plain.append(f"{path.relative_to(src)}:{node.lineno}")
     assert plain == []
+
+
+# --- an approval that is undone, on every run after it ------------------------------------------------------
+def _written_twice(g: Any, item_type: str, row: dict[str, Any], fn: Any) -> dict[str, Any]:
+    """Two versions, each approved and written."""
+    fn(g, row, PublishStats())
+    cur = items.get_current(g.store, item_type, row[items.ITEM_TYPES[item_type].id_col])
+    assert cur is not None
+    new = {"status": "approved", "description": "A newer text", "published_hash": None, "published_at": None}
+    fn(g, _next(g.store, item_type, cur, "approve", **new), PublishStats())
+    out = items.get_current(g.store, item_type, row[items.ITEM_TYPES[item_type].id_col])
+    assert out is not None and out["status"] == "published"
+    return out
+
+
+def test_the_text_put_back_after_an_undo_stays_on_every_later_run(g: Any) -> None:
+    row = _approved(g)
+    publish.publish_column_meaning(g, row, PublishStats())
+    first = _comment(g)
+    cur = items.get_current(g.store, "column_meaning", row["meaning_id"])
+    new = {"status": "approved", "description": "A newer text", "published_hash": None, "published_at": None}
+    publish.publish_column_meaning(g, _next(g.store, "column_meaning", cur, "approve", **new), PublishStats())
+    assert "A newer text" in str(_comment(g))
+    _undo(g.store, "column_meaning", items.get_current(g.store, "column_meaning", row["meaning_id"]))
+    for _ in range(3):
+        publish.withdraw_retired(g)
+        assert _comment(g) == first
+
+
+def test_undoing_an_approval_that_was_never_written_leaves_the_text_before_it(g: Any) -> None:
+    row = _approved(g)
+    publish.publish_column_meaning(g, row, PublishStats())
+    first = _comment(g)
+    cur = items.get_current(g.store, "column_meaning", row["meaning_id"])
+    new = {"status": "approved", "description": "A newer text", "published_hash": None, "published_at": None}
+    _undo(g.store, "column_meaning", _next(g.store, "column_meaning", cur, "approve", **new))
+    publish.withdraw_retired(g)
+    assert _comment(g) == first
+
+
+def test_a_table_description_can_be_approved_again_after_an_undo(g: Any) -> None:
+    g.cfg.descriptions.overwrite_existing = False
+    asset = AssetRef.parse(MBR)
+    row = {
+        "description_id": MBR,
+        "asset_id": MBR,
+        "description": "One row for each member",
+        "status": "approved",
+        "confidence": 0.9,
+        "evidence_json": "[]",
+        "proposed_by": "ai:test",
+        "proposed_at": items.now(),
+        "assigned_role": "engineer",
+    }
+    items.add_version(
+        g.store, "table_description", None, row, actor="gaia-job", actor_type="service", action="propose"
+    )
+    before = g.publisher.get_table_comment(asset) or ""
+    now = _written_twice(g, "table_description", row, publish.publish_table_description)
+    undone = _undo(g.store, "table_description", now)
+    for _ in range(3):
+        publish.withdraw_retired(g)
+        assert g.publisher.get_table_comment(asset) == "One row for each member"
+    undone = items.get_current(g.store, "table_description", MBR) or undone
+    again = items.set_status(g.store, "table_description", undone, Status.APPROVED, actor=PAT)
+    out = publish.publish_table_description(g, again, PublishStats())
+    assert out["status"] == "published" and not out.get("publish_error")
+    assert g.publisher.get_table_comment(asset) == "A newer text"
+    _retire(g.store, "table_description", out)
+    publish.withdraw_retired(g)
+    assert (g.publisher.get_table_comment(asset) or "") == before
+
+
+# --- the tags Gaia set itself ------------------------------------------------------------------------------
+ZIP = (AssetRef.parse(MBR), "ZIP")
+
+
+def _tagged(g: Any, **more: Any) -> dict[str, Any]:
+    g.cfg.publish.write_tags = True
+    row = items.set_fields(
+        g.store,
+        "column_meaning",
+        _approved(g),
+        {"semantic_type": "postal_code", "pii": "possible", **more},
+        actor="t",
+        action="edit",
+    )
+    publish.publish_column_meaning(g, row, PublishStats())
+    return items.get_current(g.store, "column_meaning", row["meaning_id"]) or {}
+
+
+def test_retiring_a_meaning_takes_back_only_the_tags_gaia_set(g: Any) -> None:
+    g.publisher.set_column_tags(*ZIP, {"team": "crm", "gaia_semantic_type": "zip"})  # somebody else's
+    row = _tagged(g)
+    assert g.publisher.get_column_tags(*ZIP) == {
+        "team": "crm",
+        "gaia_semantic_type": "postal_code",
+        "gaia_pii": "possible",
+    }
+    _retire(g.store, "column_meaning", row)
+    for _ in range(3):  # every run after it leaves it like that
+        publish.withdraw_retired(g)
+        assert g.publisher.get_column_tags(*ZIP) == {"team": "crm", "gaia_semantic_type": "zip"}
+    assert _log(g.store, row["meaning_id"], "platform:take_back_column_tags") == ["attempt", "done"]
+
+
+def test_a_tag_somebody_changed_or_set_themselves_stays_when_the_meaning_is_retired(g: Any) -> None:
+    row = _tagged(g, semantic_type=None)
+    g.publisher.set_column_tags(*ZIP, {"gaia_pii": "none", "gaia_semantic_type": "zip"})
+    _retire(g.store, "column_meaning", row)
+    publish.withdraw_retired(g)
+    assert g.publisher.get_column_tags(*ZIP) == {"gaia_pii": "none", "gaia_semantic_type": "zip"}
+
+
+def test_tags_stay_when_the_meaning_is_decided_on_again_just_before_they_are_taken_back(g: Any) -> None:
+    row = _retire(g.store, "column_meaning", _tagged(g))
+    g.publisher.after["get_column_tags"] = once(
+        lambda: _next(g.store, "column_meaning", row, "reopen", status="proposed", review_note=None)
+    )
+    publish.withdraw_retired(g)
+    assert g.publisher.get_column_tags(*ZIP)["gaia_pii"] == "possible"
+
+
+def test_tags_that_could_not_be_taken_back_are_taken_back_by_the_next_run(g: Any) -> None:
+    row = _retire(g.store, "column_meaning", _tagged(g))
+    with mock.patch.object(LocalPublisher, "unset_column_tags", side_effect=RuntimeError("no APPLY TAG")):
+        stats = publish.withdraw_retired(g)
+    assert any("no APPLY TAG" in e for e in stats.errors)
+    publish.withdraw_retired(g)
+    assert g.publisher.get_column_tags(*ZIP) == {}
+    outcomes = _log(g.store, row["meaning_id"], "platform:take_back_column_tags")
+    assert sorted(outcomes) == ["attempt", "attempt", "done", "failed"]
+
+
+def test_an_undone_approval_gives_the_column_the_tags_of_the_version_before(g: Any) -> None:
+    row = _tagged(g)
+    new = {"status": "approved", "pii": "likely", "description": "New", "published_hash": None}
+    publish.publish_column_meaning(g, _next(g.store, "column_meaning", row, "approve", **new), PublishStats())
+    assert g.publisher.get_column_tags(*ZIP)["gaia_pii"] == "likely"
+    _undo(g.store, "column_meaning", items.get_current(g.store, "column_meaning", row["meaning_id"]) or {})
+    for _ in range(2):
+        publish.withdraw_retired(g)
+        assert g.publisher.get_column_tags(*ZIP) == {
+            "gaia_semantic_type": "postal_code",
+            "gaia_pii": "possible",
+        }
+
+
+def test_a_version_that_leaves_a_tag_empty_takes_gaias_old_one_off(g: Any) -> None:
+    row = _tagged(g)
+    new = {"status": "approved", "pii": None, "description": "New", "published_hash": None}
+    publish.publish_column_meaning(g, _next(g.store, "column_meaning", row, "approve", **new), PublishStats())
+    assert g.publisher.get_column_tags(*ZIP) == {"gaia_semantic_type": "postal_code"}

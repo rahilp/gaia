@@ -27,4 +27,4 @@ def test_the_rows_the_matches_leave_out_are_said():
     assert not at.exception, at.exception
     said = " ".join(m.value for m in at.markdown)
     assert "<b>500 rows</b> of 800 in web.buyers have no buyer_no, old_no" in said
-    assert said.count("leave them out") == 1  # the table with every ID says nothing
+    assert said.count("are left out.") == 1  # the table with every ID says nothing

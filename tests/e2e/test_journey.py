@@ -52,7 +52,7 @@ def test_the_list_goes_away_once_tables_are_read_even_if_nobody_is_named(fresh: 
     assert m.get_started() == []
     # what could wait is now on the to-do list, below the drafts
     titles = [x["title"] for x in m.needs_you(m.command())]
-    assert "Say who knows the data" in titles and "Pick what you want help with" in titles
+    assert "Assign business owners" in titles and "Choose modules" in titles
 
 
 def test_the_path_has_one_current_step_and_says_what_is_off(gaia_local: Any) -> None:
@@ -148,7 +148,7 @@ def test_home_on_a_new_install_shows_the_list_and_nothing_else(
         at.run()
         assert not at.exception, at.exception
         page = " ".join(str(x.value) for x in [*at.markdown, *at.caption])
-        assert "Approve the AI models" in page and "Your way through" not in page
+        assert "Approve the AI models" in page and "Setup progress" not in page
         assert "Waiting for you" not in page
     finally:
         screens._gaia.clear()
@@ -205,7 +205,7 @@ def test_a_stage_with_a_problem_is_the_current_one(gaia_local: Any, monkeypatch:
     monkeypatch.setattr(screens, "_menu", lambda _: set())
     journey.path(m, c)
     said = "".join(out)  # the title, then a row per step
-    assert "Every step you use is done" not in said and said.count('aria-current="step"') == 1
+    assert "All steps in use are done" not in said and said.count('aria-current="step"') == 1
 
 
 def test_a_connect_plan_finds_the_system_it_is_about(gaia_local: Any) -> None:
@@ -251,7 +251,7 @@ def test_plans_end_when_there_is_nothing_to_do(gaia_local: Any) -> None:
         "gaia_match_things", [{"thing_id": "t", "name": "parts", "tables_json": "[]", "outcome": "one_table"}]
     )
     steps = plan_of(g, GoalType.MATCH, "x")
-    assert steps["match_find"].done and "found nothing to match" in steps["match_find"].detail
+    assert steps["match_find"].done and "Nothing to match was found" in steps["match_find"].detail
     assert all(s.done or s.state == "optional" for k, s in steps.items() if k.startswith("match_"))
 
 
