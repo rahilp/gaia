@@ -144,12 +144,37 @@ def _pipeline_datasets(g: Gaia, asset_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def replaced_by_gaia(g: Gaia, row: Row, live: str | None) -> bool:
-    """The approved text is gone because Gaia built the table again, not because somebody changed it: the text that
-    is there came with the table, or there is none since."""
+def _rebuilt_at(g: Gaia, asset_id: str) -> str:
+    """When Gaia last made this table anew, "" when it never did. A load that merges or appends rows leaves the
+    comments and keys as they are, so what is gone after one was taken off by somebody."""
     from gaia.domain.evidence import canonical_time
     from gaia.services.platform_writes import earlier_writes
 
+    return max(
+        (
+            canonical_time(w["at"]) or ""
+            for w in earlier_writes(g.store, "write_target", "map_artifact", asset_id)
+            if w["outcome"] != "failed" and w["target"].get("mode") in ("table", "view")
+        ),
+        default="",
+    )
+
+
+def _written_at(g: Gaia, entity_type: str, op: str, entity_id: str, published_at: Any) -> str:
+    """When Gaia last wrote this text or key: when it was published, or put back after that."""
+    from gaia.domain.evidence import canonical_time
+    from gaia.services.platform_writes import PREFIX
+
+    log = g.store.select(
+        "gaia_audit_log",
+        {"entity_type": entity_type, "entity_id": entity_id, "action": PREFIX + op, "outcome": "done"},
+    )
+    return max([canonical_time(published_at) or "", *(canonical_time(r["event_at"]) or "" for r in log)])
+
+
+def replaced_by_gaia(g: Gaia, row: Row, live: str | None, rebuilt: str | None = None) -> bool:
+    """The approved text is gone because Gaia built the table again, not because somebody changed it: the text that
+    is there came with the table, or there is none since. ``rebuilt``: ``_rebuilt_at``, when it is known."""
     asset, column = AssetRef.parse(row["asset_id"]), str(row["column_name"])
     text = (live or "").strip()
     if text and any(
@@ -158,21 +183,32 @@ def replaced_by_gaia(g: Gaia, row: Row, live: str | None) -> bool:
         for c in d.get("columns") or []
     ):
         return True
-    since = canonical_time(row.get("published_at")) if row.get("published_at") else None
-    built = [
-        w
-        for w in earlier_writes(g.store, "write_target", "map_artifact", asset.asset_id)
-        if w["outcome"] != "failed" and (since is None or (canonical_time(w["at"]) or "") >= since)
-    ]
-    return bool(built) and (not text or _copied(g, asset, column, text))
+    rebuilt = _rebuilt_at(g, asset.asset_id) if rebuilt is None else rebuilt
+    if not rebuilt or rebuilt < _written_at(
+        g, "column_meaning", "set_column_comment", str(row["meaning_id"]), row.get("published_at")
+    ):
+        return False
+    return not text or _copied(g, asset, column, text)
+
+
+def _build_took(g: Gaia, row: Row, there: str, rebuilt: str) -> bool:
+    """The comment on a table is what a build of Gaia's left there, and not somebody's own."""
+    if there:
+        return built_with_comment(g, str(row["asset_id"]), there)
+    return bool(rebuilt) and rebuilt >= _written_at(
+        g, "table_description", "set_table_comment", str(row["description_id"]), row.get("published_at")
+    )
 
 
 def put_back_texts(g: Gaia, asset_id: str) -> int:
     """A table Gaia built again has the texts of the build: write the approved ones back, and declare its keys again.
+    What somebody changed or took off outside Gaia stays, for the check for outside changes to ask about.
     Returns how many column texts were put back."""
+    from gaia.domain.evidence import canonical_time
     from gaia.services import table_keys
 
     asset = AssetRef.parse(asset_id)
+    rebuilt = _rebuilt_at(g, asset_id)
     live = g.publisher.get_column_comments(asset)
     lost = [
         (r, comment_text(g.cfg.publish.comment_template, r))
@@ -184,12 +220,14 @@ def put_back_texts(g: Gaia, asset_id: str) -> int:
     lost = [(r, t) for r, t in lost if live.get(str(r["column_name"]).lower(), "").strip() != t]
     done = 0
     for r, text in lost:
+        column = str(r["column_name"])
+        if not replaced_by_gaia(g, r, live.get(column.lower()), rebuilt):
+            continue
         if not items.unchanged(
             g.store, "column_meaning", r
         ):  # retired or decided on since it was read (D-283)
             continue
         done += 1
-        column = str(r["column_name"])
         with platform_write(
             g.store,
             actor=PUBLISHER,
@@ -223,6 +261,7 @@ def put_back_texts(g: Gaia, asset_id: str) -> int:
             and d["status"] == Status.PUBLISHED.value
             and text
             and there != text
+            and _build_took(g, d, there, rebuilt)
             and items.unchanged(g.store, "table_description", d)
         ):
             with platform_write(
@@ -241,6 +280,8 @@ def put_back_texts(g: Gaia, asset_id: str) -> int:
             table_keys.TABLE, {"asset_id": asset_id, "is_current": True, "status": Status.PUBLISHED.value}
         )
         for k in sorted(keys, key=lambda k: k["kind"] != table_keys.PRIMARY):
+            if rebuilt < (canonical_time(k.get("published_at")) or "") or not rebuilt:
+                continue  # it was there after the last build: somebody took it off
             if table_keys.live_columns(g, k) is None:
                 k = items.set_status(
                     g.store,

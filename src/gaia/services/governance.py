@@ -42,6 +42,7 @@ APPLY_JOB = "gaia-gov-apply"
 SCAN_JOB = "gaia-gov-scan"
 PROPOSERS = frozenset({Role.SECURITY, Role.ADMIN, Role.ENGINEER, Role.OWNER})
 _PENDING = (Status.PROPOSED.value, Status.NEEDS_OWNER.value)
+_WAITS = (Status.PAUSED.value, Status.PAUSED_OWNER.value)  # until Gaia reads the table again
 
 
 class CantPropose(ValueError):
@@ -833,7 +834,10 @@ def _scan_table(
                 or old.params.get("clear_groups") != c.params.get("clear_groups")  # chosen since
                 or items.loads(row.get("evidence_json"), []) != evidence
             )
-            if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value) and not moved:
+            if (
+                row["status"] in (*_PENDING, *_WAITS, Status.APPROVED.value, Status.DRIFTED.value)
+                and not moved
+            ):
                 return
             if row["status"] == Status.PUBLISHED.value and control_of(row).fingerprint() == c.fingerprint():
                 return

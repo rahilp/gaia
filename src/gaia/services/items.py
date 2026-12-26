@@ -334,6 +334,8 @@ def follow_scope(store: StateStore, inside: Collection[str]) -> None:
         move: dict[str, list[str]] = {}
         for r in store.select(t.table, {"is_current": True, "status": [*PAUSE, *again]}):
             old = str(r["status"])
+            if name == "gov_control" and (loads(r.get("params_json"), {}) or {}).get("pipeline"):
+                continue  # Governance looks after what the pipelines build, also outside the scope
             if (old in PAUSE) != (str(r["asset_id"]) in inside):
                 move.setdefault(old, []).append(str(r[t.id_col]))
         for old, ids in move.items():

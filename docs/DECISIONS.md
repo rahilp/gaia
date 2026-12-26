@@ -443,3 +443,6 @@ KPIs say what exact copies of rows do to their number, and cards show today's nu
 
 ### D-291 A key must identify one row (2026-12-26)
 Gaia counts whether a target's key identifies one row, names the missing column and offers it, instead of a grouping that merges nothing. A column that leaves the target takes its waiting mapping along; a changed key takes its grouping along, approved or not. "What changed" compares with what runs in production, else the last approved code (for mapping code, the last built), never an unapproved draft, and says changes in words without values. Rows a check keeps aside can be looked at, masked, with their table and check.
+
+### D-293 Gaia puts back only what its own build took off (2026-12-26)
+After a rebuild, approved comments and keys are written back only where the table was really made anew since they were last written, and only when the comment is gone or is the one the build brought. A merge or append keeps comments, so a difference there is a person's, and the check for outside changes asks about it. Masks for tables that pipelines build go on waiting when the table is outside Gaia's scope. Status columns that say something about a person, like HIV_STATUS, are never read for filter suggestions. Rows of a joined table are counted only by columns the join says are equal.

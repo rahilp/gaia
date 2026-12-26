@@ -2571,6 +2571,18 @@ class AppModel:
 
         may = not self.read_only() and self.can_view_values(detail.get("asset"))
         hidden = set(detail.get("locked_fields") or []) | ({"params_json"} if not may else set())
+        if (
+            item_type == "dq_rule" and may and "params_json" not in hidden
+        ):  # an older version's column counts too
+            sens = Sensitivity(self.g)
+            listed = {
+                str(h["column_name"])
+                for h in hist
+                if h.get("column_name") and "values" in (_loads(h.get("params_json"), {}) or {})
+            }
+            verdicts = [self._display_verdict(sens, str(detail.get("asset")), c) for c in listed]
+            if any(v.sensitive or v.secret for v in verdicts):
+                hidden.add("params_json")
         out: dict[int, list[Row]] = {}
         old = sorted(hist, key=lambda r: int(r.get("version") or 0))
         for was, now in itertools.pairwise(old):

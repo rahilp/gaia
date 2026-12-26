@@ -85,6 +85,26 @@ def test_drafts_wait_only_while_gaia_reads_their_table(gaia_local) -> None:
     assert items.get_current(g.store, "column_meaning", f"{gone}:B")["status"] == "needs_owner"
 
 
+def test_a_mask_for_what_a_pipeline_builds_goes_on_waiting(gaia_local) -> None:
+    from gaia.services import items
+
+    g = gaia_local
+    install(g, "core")
+    install(g, "governance")
+    for cid, params in (("of_a_pipeline", {"pipeline": {"id": "p", "table": "t"}}), ("other", {})):
+        items.add_version(
+            g.store,
+            "gov_control",
+            None,
+            {"control_id": cid, "asset_id": "c.prod.t", "kind": "mask", "status": "proposed",
+             "params_json": items.dumps(params)},
+            actor="gaia:test", actor_type="service", action="propose",
+        )  # fmt: skip
+    items.follow_scope(g.store, set())
+    now = {c: items.get_current(g.store, "gov_control", c)["status"] for c in ("of_a_pipeline", "other")}
+    assert now == {"of_a_pipeline": "proposed", "other": "paused"}
+
+
 def test_no_readable_table_is_a_failure(gaia_local) -> None:
     install(gaia_local, "core")
 

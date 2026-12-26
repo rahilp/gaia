@@ -58,6 +58,9 @@ def observations(g: Gaia, project: Project, purpose: str = "") -> list[dict[str,
                 continue
             status = STATUS_NAME.search(col) and ASKS_NO_DELETED.search(purpose)
             if FLAG_NAME.search(col) or status:
+                v = sens.verdict(aid, col)
+                if v.sensitive or v.secret:  # HIV_STATUS says something about a person, and not about the row
+                    continue
                 vals = g.engine.sql(
                     f"SELECT CAST({_q(col)} AS STRING) AS v, COUNT(*) AS n FROM {t} GROUP BY {_q(col)} "
                     "ORDER BY n DESC LIMIT 6"
@@ -70,7 +73,7 @@ def observations(g: Gaia, project: Project, purpose: str = "") -> list[dict[str,
                             "business_name": names.get(col.lower()),
                             "kind": "status" if status else "flag",
                             "rows_total": total,
-                            "values": [{"value": v["v"], "rows": int(v["n"])} for v in vals],
+                            "values": [{"value": x["v"], "rows": int(x["n"])} for x in vals],
                         }
                     )
                 continue

@@ -171,18 +171,41 @@ def _count_join(condition: str, table: str, alias: str, only: str) -> str:
     except sqlsafe.UnsafeSQL as e:
         raise ExprError(f"join condition: {e}") from e
     count = count_alias(alias)
-    keys: dict[str, None] = {}
-    for col in tree.find_all(exp.Column):
-        if col.table.lower() == alias.lower():
-            keys[col.name] = None
-            col.set("table", exp.to_identifier(count))
+
+    def mine(e: exp.Expr) -> bool | None:
+        """Whether an expression reads only the joined table: False for only others, None for both or neither."""
+        read = {c.table.lower() == alias.lower() for c in e.find_all(exp.Column)}
+        return read.pop() if len(read) == 1 else None
+
+    keys: dict[str, str] = {}  # what the rows are counted by, and its name
+    on: list[str] = []
+    where = [only] if only else []
+    whole = tree.unnest()
+    for part in whole.flatten() if isinstance(whole, exp.And) else [whole]:
+        part = part.unnest()
+        if mine(part):
+            where.append(f"({sqlsafe.render(part)})")
+            continue
+        sides = (part.this, part.expression) if isinstance(part, exp.EQ | exp.NullSafeEQ) else ()
+        own = [x for x in sides if mine(x)]
+        other = [x for x in sides if mine(x) is False]
+        if len(own) != 1 or len(other) != 1:
+            # with a range or an OR a row finds rows of several keys, and would come out once for each of them
+            raise ExprError(
+                f"the rows of {alias} can only be counted when the join says which columns are equal"
+            )
+        by = own[0].unnest()
+        name = _q(by.name) if isinstance(by, exp.Column) else f"_gaia_key{len(keys) + 1}"
+        same = "<=>" if isinstance(part, exp.NullSafeEQ) else "="
+        keys[sqlsafe.render(by)] = name
+        on.append(f"{sqlsafe.render(other[0])} {same} {count}.{name}")
     if not keys:
         raise ExprError(f"the join to {alias} has no key to count its rows by")
-    by = ", ".join(_q(k) for k in keys)
     return (
-        f"LEFT JOIN (SELECT {by}, COUNT(*) AS {FOUND} FROM {table} AS {alias}"
-        + (f" WHERE {only}" if only else "")
-        + f" GROUP BY {by}) {count} ON {sqlsafe.render(tree)}"
+        f"LEFT JOIN (SELECT {', '.join(k if k.endswith(n) else f'{k} AS {n}' for k, n in keys.items())}, "
+        f"COUNT(*) AS {FOUND} FROM {table} AS {alias}"
+        + (f" WHERE {' AND '.join(where)}" if where else "")
+        + f" GROUP BY {', '.join(keys)}) {count} ON {' AND '.join(on)}"
     )
 
 

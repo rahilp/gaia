@@ -282,6 +282,44 @@ def test_a_table_gaia_builds_again_gets_its_approved_texts_back(g, admin) -> Non
     assert [e for e in admin.outside_changes() if e["entity_id"] == row["meaning_id"]]
 
 
+def test_only_what_a_build_took_off_is_put_back(g, admin) -> None:
+    """A load that merges rows keeps the comments: one that is gone, or says something else, is somebody's doing."""
+    from gaia.services.platform_writes import platform_write
+    from gaia.services.publish import put_back_texts
+
+    two = [
+        r for r in admin.waiting(["column_meaning"]) if r["status"] == "proposed" and r["asset_id"] != MSTR
+    ]
+    a, b = next((x, y) for x in two for y in two if x["asset_id"] == y["asset_id"] and x is not y)
+    for r in (a, b):
+        admin.approve("column_meaning", r["meaning_id"])
+    aid, asset = str(a["asset_id"]), AssetRef.parse(a["asset_id"])
+    text = {
+        str(r["column_name"]): comment_text(
+            g.cfg.publish.comment_template, items.get_current(g.store, "column_meaning", r["meaning_id"])
+        )
+        for r in (a, b)
+    }
+    gone, theirs = str(a["column_name"]), str(b["column_name"])
+
+    def build(mode: str) -> None:
+        with platform_write(
+            g.store, actor="gaia:test", entity_type="map_artifact", entity_id="x", op="write_target",
+            target={"object": aid, "kind": "table", "mode": mode},
+        ):  # fmt: skip
+            g.publisher.set_column_comment(asset, gone, "")
+            g.publisher.set_column_comment(asset, theirs, "Finance wrote this.")
+
+    build("merge")
+    assert put_back_texts(g, aid) == 0 and not g.publisher.get_column_comment(asset, gone)
+    build("table")
+    assert put_back_texts(g, aid) == 1
+    assert g.publisher.get_column_comment(asset, gone) == text[gone]
+    assert g.publisher.get_column_comment(asset, theirs) == "Finance wrote this."
+    g.publisher.set_column_comment(asset, gone, "")  # after Gaia put it back: a person did this
+    assert put_back_texts(g, aid) == 0
+
+
 # --- access, step 4 and words --------------------------------------------------------------------------
 def test_a_schema_that_was_left_out_later_asks_for_no_access(g, admin) -> None:
     settings_svc.set_waiting(g.store, ["newcat.sales", "othercat.hr"], "me")
