@@ -208,7 +208,7 @@ ITEM_TYPES: dict[str, ItemType] = {
             "source_asset",
             "name",
             "COALESCE(business_definition, '')",
-            ("name", "business_definition", "expression_sql", "dimensions_json"),
+            ("name", "business_definition", "expression_sql", "unit", "dimensions_json"),
         ),
         ItemType(
             "business_rule",

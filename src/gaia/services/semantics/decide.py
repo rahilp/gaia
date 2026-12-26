@@ -23,6 +23,7 @@ from gaia.services import items
 from gaia.services.container import Gaia
 from gaia.services.review import ReviewService, kpi_owner, same_formula
 from gaia.services.semantics.discover import slug
+from gaia.services.semantics import units
 from gaia.services.semantics.sql import (
     check_expr,
     check_measure,
@@ -41,6 +42,16 @@ class KPIChoice:
     expression_sql: str | None = None
     definition: str | None = None
     dimensions: list[Any] | None = None
+    unit: str | None = None  # None: as the formula and its columns say
+
+
+def _unit(g: Gaia, asset: str, sql: str, said: str | None) -> Row:
+    """What the number is counted in: as a person or the model said it, else as its formula and columns do."""
+    return items.existing(
+        g.store,
+        "gaia_kpis",
+        {"unit": units.clean(said) if said is not None else units.guess_for(g, asset, sql) or None},
+    )
 
 
 def kpi_id(source_asset: str, name: str) -> str:
@@ -163,6 +174,7 @@ def _own_formula(
     definition: str,
     note: str | None,
     why: str,
+    unit: str | None = None,
 ) -> Row:
     """Save a formula its author can't certify (D-198): as a change to the certified KPI of that name, which
     stays in use meanwhile, or as a KPI written by hand."""
@@ -178,11 +190,22 @@ def _own_formula(
                 "expression_sql": sql,
                 "dimensions_json": items.dumps(dims),
                 "business_definition": definition,
+                **_unit(g, asset, sql, unit),
             },
             note=note,
         )
     return _by_hand(
-        g, actor, current, kid=kid, name=name, asset=asset, sql=sql, dims=dims, definition=definition, why=why
+        g,
+        actor,
+        current,
+        kid=kid,
+        name=name,
+        asset=asset,
+        sql=sql,
+        dims=dims,
+        definition=definition,
+        why=why,
+        unit=unit,
     )
 
 
@@ -199,6 +222,7 @@ def _by_hand(
     definition: str,
     why: str | None = None,
     by_gaia: bool = False,
+    unit: str | None = None,
 ) -> Row:
     """A KPI row written by hand: it waits in the review queue for someone other than its author (D-135)."""
     wrote = (
@@ -230,6 +254,7 @@ def _by_hand(
         "published_at": None,
         "published_hash": None,
         "publish_error": None,
+        **_unit(g, asset, sql, unit),
     }
     return items.add_version(
         g.store, "kpi", current, row, actor=actor.name, actor_type=ActorType.USER, action="define"
@@ -336,6 +361,7 @@ def certify(
                     definition=definition,
                     note=note,
                     why=f"written while deciding the candidate {cand['kpi_name']}",
+                    unit=c.unit,
                 )
             )
             continue
@@ -371,6 +397,7 @@ def certify(
             "published_hash": None,
             "publish_error": None,
             **items.existing(g.store, "gaia_kpis", {"certified_by": actor.name}),
+            **_unit(g, asset, sql, c.unit),
         }
         new = items.add_version(
             g.store,
@@ -447,6 +474,7 @@ def fix_kpi(
     dimensions: list[Any],
     definition: str,
     note: str = "",
+    unit: str | None = None,
 ) -> Row:
     """Correct a certified KPI (often one that couldn't publish) as a new version; it publishes again.
 
@@ -467,11 +495,17 @@ def fix_kpi(
     sql = (check_measure if same else checked_formula)(g, asset, expression_sql)
     dims = clean_dimensions(g, asset, dimensions)
     meaning = definition.strip() or current["business_definition"]
+    counted = _unit(g, asset, sql, unit) if unit is not None else {}
     if not same_formula(sql, current["expression_sql"]) and not _gaias_fix(current, sql):
         return rv.propose_formula(
             current,
             actor,
-            {"expression_sql": sql, "dimensions_json": items.dumps(dims), "business_definition": meaning},
+            {
+                "expression_sql": sql,
+                "dimensions_json": items.dumps(dims),
+                "business_definition": meaning,
+                **counted,
+            },
             note=note or None,
         )
     approval = rv._approval(actor, current, "kpi", "fix")
@@ -488,6 +522,7 @@ def fix_kpi(
         "published_hash": None,
         "publish_error": None,
         **items.existing(g.store, "gaia_kpis", {"publish_fix_json": None}),
+        **counted,
     }
     new = items.add_version(
         g.store,
@@ -603,6 +638,7 @@ def define_kpi(
     definition: str,
     dimensions: list[Any] | None = None,
     by_gaia: bool = False,
+    unit: str | None = None,
 ) -> Row:
     """A KPI written by hand, not found by Gaia. It waits for the table's business owner; its author can't
     certify it (D-135)."""
@@ -636,4 +672,5 @@ def define_kpi(
         dims=dims,
         definition=definition,
         by_gaia=by_gaia,
+        unit=unit,
     )
