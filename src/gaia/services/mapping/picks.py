@@ -324,11 +324,37 @@ def settle(
 ) -> int:
     """Change the open drafts that would take one of several values. Returns how many."""
     n = 0
-    try:
-        n = _settle(g, project, driving, joins, attempts, decided, by_alias)
-    except ExprError as e:
-        log.info("no look at repeated values for %s: %s", project.name, scrub_error(e, 200))
+    for look in (_settle, _other_kind):
+        try:
+            args = (by_alias,) if look is _settle else ()
+            n += look(g, project, driving, joins, attempts, decided, *args)
+        except ExprError as e:
+            log.info("no look at repeated values for %s: %s", project.name, scrub_error(e, 200))
+        except Exception as e:  # the drafts stay, and none of them is a sure one
+            _unread(attempts, [t.name for t in project.model.columns if not t.business_key], decided, e)
     return n + _not_added_up(g, project, joins, attempts, decided)
+
+
+def _unread(attempts: dict[str, Attempt], names: Sequence[str], decided: set[str], e: Exception) -> None:
+    """Gaia couldn't look whether these columns take one of several values: each says so and asks, and the other
+    columns go on."""
+    why = scrub_error(str(e).splitlines()[0] if str(e) else type(e).__name__, 200)
+    log.warning("no look at repeated values of %s: %s", ", ".join(names), why)
+    for name in names:
+        a = attempts.get(name.lower())
+        if (
+            a is None
+            or name.lower() in decided
+            or not a.val.get("compiled")
+            or not a.decision.source_refs
+            or a.val.get("one_of_many")
+        ):
+            continue
+        a.val["one_of_many"] = (
+            f"Gaia couldn't check whether {name} has several values for one row of the new table, because reading the "
+            f"data failed ({why}). Is this the right source for it?"
+        )
+        a.decision = a.decision.model_copy(update={"confidence": min(a.decision.confidence, 0.4)})
 
 
 def key_of(
@@ -365,8 +391,9 @@ def _settle(
     key_sql, on = key_of(project, driving, joins, attempts)
     keys = _key_sql(key_sql, by_alias)
     if not keys or not on or project.model.one_row_per or not coarser(*key_repeats(g, driving, on)):
-        return _other_kind(g, project, joins, attempts, decided)
+        return 0
     alias_asset = asset_by_alias(project)
+    keyed = {alias_asset[x] for k in key_sql.values() for x in qualify_expr(k, by_alias)[1]}
     found: dict[str, list[Pick]] = {}
     for t in project.model.columns:
         name, a = t.name.lower(), attempts.get(t.name.lower())
@@ -386,7 +413,7 @@ def _settle(
         asset = tables.pop()
         found.setdefault(asset, []).append(Pick(name, t, asset, value, list(d.source_refs)))
     if not found or keygap.find(g, driving, on):  # rows of different things: the key is the question
-        return _other_kind(g, project, joins, attempts, decided)
+        return 0
     n = 0
     settled = _approved(g, project, decided, by_alias, alias_asset)
     # without a key of the main table, rows that tie on all of these give the same values in every column
@@ -407,15 +434,22 @@ def _settle(
     of_main = [x.way for x in settled if {r.lower() for r in x.reads} == {driving.lower()}]
     lead = _only([_as_here(w, [], every, order, g, driving) for w in of_main])
     for asset, picks in sorted(found.items(), key=lambda x: x[0].lower() != driving.lower()):
-        path = join_path(joins, driving, {asset} - {driving})
+        # the key can come from a joined table, and the rows are grouped by it: that table is read here too
+        path = join_path(joins, driving, ({asset} | keyed) - {driving})
         if any(j.get("fan_out") for j in path):
             continue  # that join is stopped already, and its fix decides this
         there = [x for x in settled if {r.lower() for r in x.reads} == {asset.lower()}]
-        some, way = _of_table(g, project, driving, path, asset, picks, attempts, keys, every, lead, there)
+        try:
+            some, way = _of_table(g, project, driving, path, asset, picks, attempts, keys, every, lead, there)
+        except ExprError:
+            raise
+        except Exception as e:
+            _unread(attempts, [p.target.name for p in picks], decided, e)
+            continue
         n += some
         if asset.lower() == driving.lower():
             lead = way or lead
-    return n + _other_kind(g, project, joins, attempts, decided)
+    return n
 
 
 def _of_table(
@@ -658,6 +692,7 @@ def _put(
 def _other_kind(
     g: Gaia,
     project: Project,
+    driving: str,
     joins: list[dict[str, Any]],
     attempts: dict[str, Attempt],
     decided: set[str],

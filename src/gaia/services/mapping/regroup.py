@@ -111,7 +111,10 @@ def fix_for(
 
     def sql_of(m: Mapping[str, Any]) -> str:
         """The mapping's SQL as the code has it, or "" for one that fills nothing or that the code refuses itself."""
-        if m.get("transform_type") == "unmapped" or not m.get("transform_expr"):
+        typed = (
+            (edited or {}).get(str(m["mapping_id"]), {}).get("transform_expr")
+        )  # it had no source until now
+        if (m.get("transform_type") == "unmapped" and not typed) or not m.get("transform_expr"):
             return ""
         try:
             x = expand_rules(g, project, str(m["transform_expr"]), "mapping", str(m["mapping_id"]))

@@ -65,7 +65,7 @@ from gaia.services.access_log import AccessLogUnavailable, Shown
 from gaia.services.container import Gaia
 from gaia.services.items import ITEM_TYPES
 from gaia.services.job_state import JobState, unfinished
-from gaia.services.mapping import regroup
+from gaia.services.mapping import regroup, texts
 from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.filters import leaves_rows
 from gaia.services.masking import (
@@ -577,7 +577,7 @@ RUNNABLE_JOBS = [
         PUBLISH_JOB,
         "core",
         "Publish approved items",
-        "Writes approved meanings, rules and KPIs to the catalog now.",
+        "Writes approved meanings, rules and KPIs to the catalog now, and builds the new tables whose code is approved.",
     ),
     RunnableJob(
         "gaia-core-drift",
@@ -1322,6 +1322,7 @@ READ_ACTIONS = frozenset(
         "last_stats",
         "release_ask",
         "pipeline_of",
+        "runs_in_production",
         "outside_pipelines",
         "in_catalog",
         "to_catalog",
@@ -1330,8 +1331,11 @@ READ_ACTIONS = frozenset(
         "mapping_projects",
         "key_card",
         "mapping_columns",
+        "mapping_column_names",
         "source_choices",
         "key_gap",
+        "key_shares",
+        "texts_to_check",
         "mapping_waiting",
         "name_from_sources",
         "existing_tables",
@@ -1339,6 +1343,7 @@ READ_ACTIONS = frozenset(
         "built_by_gaia",
         "find_table",
         "about_existing",
+        "fills_table",
         "name_taken",
         "blank_required",
         "mapping_source_options",
@@ -1650,16 +1655,24 @@ class AppModel:
                 "sample_null_rate": tried.get("null_rate"),
                 "sample_type_ok": tried.get("type_ok"),
             }
+        if kept := texts.keep(regroup.project_of(self.g, row), row, out):
+            out["validation_json"] = items.dumps({**(_loads(out.get("validation_json"), {}) or {}), **kept})
         return out
 
     def _fits_the_grouping(self, item_type: str, item_id: str, edits: Row | None) -> regroup.Regroup | None:
         """Raise ``NotGrouped`` when this mapping, once approved, would have no place in a table whose rows are
-        grouped. Returns the grouping to save with it when the person has just agreed to that."""
-        if item_type != "mapping":
+        grouped, or when an approved mapping has none in this grouping. Returns the grouping to save with it when the
+        person has just agreed to that."""
+        if item_type not in ("mapping", "map_aggregation") or (item_type == "map_aggregation" and edits):
             return None
         row = self.review.get(item_type, item_id)
         if not self.review.may(self.actor, row, item_type, "approve"):
             return None
+        if item_type == "map_aggregation":
+            whole = regroup.fix_for(self.g, regroup.project_of(self.g, row))
+            if whole is not None and not regroup.is_agreed():
+                raise regroup.NotGrouped(whole)
+            return whole
         project = regroup.project_of(self.g, row)
         if self._regrouped_after(project, row, edits):
             return None
@@ -4169,6 +4182,8 @@ class AppModel:
             edits = self._sql_for_the_words(item_id, edits)
         self._look_first([(item_type, item_id, edits)])
         fix = self._fits_the_grouping(item_type, item_id, edits)
+        if fix is not None and item_type == "map_aggregation":  # it is the grouping itself that changes
+            edits, fix = fix.edits(), None
         before = items.get_current(self.g.store, item_type, item_id) if item_type == "mapping" else None
         widen = item_type == "map_branch" and self._adds_to_key(item_id)
         out = self.review.approve(
@@ -4287,12 +4302,36 @@ class AppModel:
             again, self._sql_again = self._sql_again, ""
             if again == item_id:
                 return "Gaia wrote the SQL again for the new words. Check it before you approve it."
+        if item_type == "mapping" and edits and "transform_expr" in edits:
+            text = texts.moved(self.g, regroup.project_of(self.g, saved)).get(
+                str(saved["target_column"]).lower()
+            )
+            if text is not None:
+                return self._text_follows(text)
         # where a job publishes it later, there is nothing newer than what was saved
         later = getattr(self.review.on_approved, "aside", False)
         now = saved if later else items.get_current(self.g.store, item_type, item_id) or {}
         if now.get("status") == "approved" and now.get("publish_error"):
             return f"Approved, but it isn't in Databricks yet: {plain_error(str(now['publish_error']))}"
         return ""
+
+    @staticmethod
+    def _text_follows(x: texts.Moved) -> str:
+        return (
+            f"The text of {x.column}, “{x.was}”, was written for its old source. "
+            + (
+                f"The table gets the text of the new one: “{x.now}”. "
+                if x.now
+                else "It isn't written on the table, and Gaia asks for a new one under Meanings after the build. "
+            )
+            + "To write your own, change it in step 1 of this project."
+        )
+
+    def texts_to_check(self, project_id: str) -> list[str]:
+        """The descriptions of a project's columns that were written for a source the column no longer reads."""
+        from gaia.services.mapping.project import load_project
+
+        return [self._text_follows(x) for x in texts.moved(self.g, load_project(self.g, project_id)).values()]
 
     def try_change(self, rule_id: str, edits: Row) -> dict[str, Any]:
         """What a rule would find with a person's change, before they approve it. Nothing is stored (D-263)."""
@@ -5255,6 +5294,15 @@ class AppModel:
             (p for p in self.pipelines() if project_id in (items.loads(p.get("project_ids_json"), []) or [])),
             None,
         )
+
+    def runs_in_production(self, pipeline_id: str, project_id: str) -> bool:
+        """Whether the version that runs in production loads this project's table. A newer version that waits can have
+        added it, and code Gaia has no record of says nothing about it."""
+        from gaia.services.pipelines.draft import running_art, spec_of
+
+        art = running_art(self.g, pipeline_id, "prod")
+        spec = spec_of(self.g, pipeline_id, art) if art else None
+        return spec is not None and project_id in spec.project_ids
 
     def leaves_production(self) -> dict[str, list[tuple[str, str, str]]]:
         """Pipeline id -> the tables that run in production and that its newest version, not released yet, doesn't
@@ -6529,6 +6577,20 @@ class AppModel:
         kept: dict[str, str] = self._kept_a_while(("map_columns", *sorted(project.sources)), read)
         return kept
 
+    def mapping_column_names(self, mapping: Row) -> dict[str, str]:
+        """What the columns of ``mapping_columns`` are called in words, for those with an approved meaning."""
+        from gaia.domain.nested import written
+        from gaia.services.mapping.project import source_meanings
+
+        out = {}
+        for asset, alias in regroup.project_of(self.g, mapping).aliases().items():
+            for c, meaning in source_meanings(self.g, asset).items():
+                if meaning.get("status") in DONE and (
+                    said := str(meaning.get("business_name") or "").strip()
+                ):
+                    out[f"{alias}.{written((str(meaning.get('column_name') or c),))}".lower()] = said
+        return out
+
     def source_choices(self, mapping: Row) -> dict[str, Any]:
         """The columns a mapping's question asks to choose from: ``recommends``, the one the draft reads, and
         ``others`` with the SQL that reads them instead. Empty when it doesn't name another one."""
@@ -7319,6 +7381,11 @@ class AppModel:
             None,
         )
 
+    def fills_table(self, table: str, project_id: str = "") -> Row | None:
+        """The other open project that fills this table already, to go to."""
+        by = self._filled_by(table)
+        return by if by is not None and str(by["project_id"]) != project_id else None
+
     def about_existing(self, table: str) -> list[str]:
         """What to know before loading into this table: another project may fill it already."""
         by = self._filled_by(table)
@@ -7368,6 +7435,48 @@ class AppModel:
         from gaia.services.mapping.project import load_project
 
         return keygap.waiting_gap(self.g, load_project(self.g, project_id))
+
+    def key_shares(self, project_id: str, keys: tuple[str, ...]) -> str:
+        """What is wrong with these columns as the key of a saved project, from its source: several rows share a value.
+        "" when each row has its own, or when Gaia hasn't mapped all of them yet."""
+        from gaia.services.mapping import grain, keygap
+        from gaia.services.mapping.project import load_project
+
+        if not project_id or not keys or not self.g.store.table_exists("gaia_map_branches"):
+            return ""
+        project = load_project(self.g, project_id)
+        row = items.get_current(self.g.store, "map_branch", grain.branch_id(project))
+        if row is None or {k.lower() for k in keys} == {c.name.lower() for c in project.model.business_keys}:
+            return ""  # the saved key was looked at when the mappings were proposed
+        asset = str(row["driving_asset"])
+        held = {k.lower(): v for k, v in keygap._filled_from(self.g, project, asset).items()}
+        cols = [held[k.lower()] for k in keys if k.lower() in held]
+        if len(cols) != len(keys):
+            return ""
+
+        def look() -> str:
+            if (gap := keygap.find(self.g, asset, cols)) is not None:
+                own = {v.lower(): k for k, v in held.items()}
+                more = " and ".join(own.get(c.lower(), c) for c in gap.missing)
+                return (
+                    f"{' and '.join(keys)} doesn't tell the rows apart: {gap.rows:,} rows of "
+                    f"{AssetRef.parse(asset).table} share {gap.distinct:,} values. Gaia recommends that {more} identifies "
+                    "a row too."
+                )
+            rows, distinct = grain.key_repeats(self.g, asset, cols)
+            if not grain.coarser(rows, distinct):
+                return ""
+            return (
+                f"{rows:,} rows of {AssetRef.parse(asset).table} share {distinct:,} values of {' and '.join(keys)}. "
+                "The new table gets one row for each value, so every other column has to be added up or picked."
+            )
+
+        try:
+            said: str = self._kept_a_while(("key_shares", asset, *cols), look)
+        except Exception as e:  # saving proposes the mappings again, which counts it too
+            log.warning("couldn't count the key of %s: %s", project_id, scrub_error(e))
+            return ""
+        return said
 
     def key_card(self, project_id: str) -> str:
         """The waiting card that asks what ``key_gap`` found and that this person may answer: its id, or ""."""
@@ -7457,6 +7566,11 @@ class AppModel:
                 out["detail"] = str(first.get("error") or out.get("detail") or "")[-1500:]
             elif not platform:
                 out["state"] = {"running": "running", "succeeded": "done"}.get(str(first["status"]), "queued")
+            # a run goes on with the other parts and projects when one part fails, and ends well
+            name = f"{self.project(project_id)['name']}: "
+            got = _loads(first.get("stats_json"), {})
+            said = (got.get("errors") or []) if isinstance(got, dict) else []
+            out["problems"] = [str(x).removeprefix(name) for x in said if str(x).startswith(name)]
         return out
 
     def project_proposals(self, project_id: str) -> list[Row]:
@@ -8693,6 +8807,14 @@ class AppModel:
                 ),
             ]
         if module == "mapping":
+
+            def proposed_none() -> str:
+                """Under the step whose run ended without one mapping for this table."""
+                said = not_yet("gaia-map-propose")
+                if project and said == "Not run yet" and self.propose_status(project).get("problems"):
+                    return "Couldn't finish"
+                return said
+
             projects = len(self.mapping_projects())
             mp, jn, art = (
                 self._mapping_counts(project)
@@ -8740,7 +8862,7 @@ class AppModel:
                     mp["total"] > 0 and not proposing,
                     f"{_n(mp['total'], 'mapping')}, {_n(jn['total'], 'join')}"
                     if mp["total"] and not proposing
-                    else not_yet("gaia-map-propose"),
+                    else proposed_none(),
                 ),
                 Step(
                     "review",

@@ -6,6 +6,7 @@ import datetime as dt
 import html
 import json
 import re
+import threading
 import zlib
 from collections import Counter
 from collections.abc import Callable
@@ -805,6 +806,7 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
     """One project's joins, drawn with what they do to the rows, and its target table (D-176)."""
     from gaia.ui import build
 
+    _settle_pressed(m, pid, key)
     w = m.mapping_workbench(pid)
     if job_status.state(m, "gaia-map-propose", {"project": pid}).busy:
         # one system's columns are drafted before the next one's, and their keys last: approved now, half a table
@@ -817,6 +819,14 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         )
         if not any(x["status"] in ("approved", "published") for x in w["mappings"]):
             return
+    elif not w["mappings"] and (problems := m.propose_status(pid).get("problems")):
+        bar = build.strip(
+            f"{key}_unmapped",
+            f"<b>Gaia couldn't match any column yet.</b> {e(ui._err(str(problems[0])))}",
+        )
+        if bar.button("Go to Propose mappings", key=f"{key}_unmapped_go", type="tertiary"):
+            st.session_state["wizard_mapping"] = 1
+            st.rerun()
     if job_status.state(m, "gaia-map-codegen", {"project": pid}).busy:
         job_status.watch(m, {"gaia-map-codegen": {"project": pid}})  # its code is the next thing to look at
     sources = set(_loads(m.project(pid).get("sources_json")))
@@ -834,7 +844,6 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         card = m.key_card(pid)  # ``fix_key`` asks it, right below
         mine = [r for r in mine if (r["item_type"], r["item_id"]) != ("map_branch", card)]
     joins = [r for r in mine if r["item_type"] == "map_join"]
-    _decide_pressed(m, w, joins, key)
     build.fix_key(m, pid, key)
     _open_conditions(m, pid, key)
     _without_join(m, pid, key)
@@ -850,6 +859,8 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         st.markdown('<div class="gaia-section">Other choices for this table</div>', unsafe_allow_html=True)
         ids = {(r["item_type"], r["item_id"]) for r in mine}
         ui._review_list(m, rest, f"{key}_other", keep=lambda r: (r["item_type"], r["item_id"]) in ids)
+    else:  # the last one was just decided, and its list, which would say so, is gone
+        ui._undo_strip(m, f"{key}_other")
     if out := [r for r in w["choices"] if r["item_type"] == "map_filter"]:
         _leaves_out(out, key)
     if picked := [r for r in w["choices"] if r["item_type"] != "map_filter"]:
@@ -877,6 +888,20 @@ def _press(key: str, t: str, iid: str, version: int, said: str) -> None:
     line = st.session_state.setdefault(f"{key}_pressed", [])
     if all(x[1] != iid for x in line):
         line.append((t, iid, version, said))
+
+
+def _settle_pressed(m: AppModel, pid: str, key: str) -> None:
+    """Do what was pressed, one drawing of the page at a time. A second press draws the page again while the first
+    approval is still being saved: both then approved the same mapping, and one was told that someone else had."""
+    ss = st.session_state
+    turn = ss.setdefault(f"{key}_turn", threading.Lock())
+    if not ss.get(f"{key}_pressed") and not ss.get(f"{key}_decided"):
+        return
+    with turn:
+        with snapshot.fresh():  # what this drawing read before it was its turn is old
+            w = m.mapping_workbench(pid)
+        joins = [{**j, "item_type": "map_join", "item_id": j["join_id"]} for j in w["joins"]]
+        _decide_pressed(m, w, joins, key)
 
 
 def _decide_pressed(m: AppModel, w: dict[str, Any], joins: list[dict[str, Any]], key: str) -> None:
@@ -1033,6 +1058,9 @@ def _approved_choice(r: dict[str, Any], key: str) -> None:
             ui._open_item(t, iid)
 
 
+COPIES_SAID = ". The repeated rows are exact copies, so it makes no difference which one is kept."
+
+
 def _join_detail(r: dict[str, Any]) -> dict[str, Any]:
     fix = json.loads(r.get("fix_json") or "{}")
     imp = json.loads(r.get("row_impact_json") or "{}")
@@ -1046,6 +1074,7 @@ def _join_detail(r: dict[str, Any]) -> dict[str, Any]:
         "fan_out": bool(r.get("fan_out")),
         "fixed": bool(fix.get("summary")) and not r.get("fan_out") and before > left,
         "summary": str(fix.get("summary") or ""),
+        "copies": bool(fix.get("copies")),
         "unfixed": fix.get("unfixed"),
         "options": fix.get("options") or [],
         "keys": _loads(r.get("keys_json")),
@@ -1147,7 +1176,13 @@ def _join_cards(r: dict[str, Any], d: dict[str, Any]) -> str:
                 d["before"],
                 f"{d['before'] - d['left']:,} more than {left} has",
             )
-            + card("With Gaia's fix", "One row stays one row", "hi", d["after"], e(d["summary"]))
+            + card(
+                "With Gaia's fix",
+                "One row stays one row",
+                "hi",
+                d["after"],
+                e(d["summary"]) + (COPIES_SAID if d["copies"] else ""),
+            )
             + "</div>"
         )
     same = d["after"] == d["left"]

@@ -683,7 +683,7 @@ def _step_rules(m: AppModel, s: dict[str, Any], ro: bool) -> None:
     _about(m, s, sid)
     if not ro and s["may"] and row["status"] in DONE:
         with st.container(key=f"fold_mstop_{sid}"), st.expander("Stop using these rules"):
-            ui._retire(m, "match_set", sid)
+            ui._retire(m, "match_set", sid, row)
 
 
 def _ask_about_rules(

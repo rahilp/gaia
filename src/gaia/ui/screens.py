@@ -1880,7 +1880,7 @@ def _item_fields(
     from gaia.services.mapping.reads import one_source, with_source
 
     sql = str(row.get("transform_expr") or "")
-    types = m.mapping_columns(row)
+    types, words = m.mapping_columns(row), m.mapping_column_names(row)
     was = str(one_source(sql) or "").lower()
     now = next((c for c in types if c.lower() == was), None)
     picked = st.selectbox(
@@ -1888,7 +1888,9 @@ def _item_fields(
         list(types),
         index=list(types).index(now) if now else None,
         key=f"{key}_source",
-        format_func=lambda c: f"{c} ({types[c]})",
+        format_func=lambda c: (
+            f"{c}: {words[c.lower()]} ({types[c]})" if c.lower() in words else f"{c} ({types[c]})"
+        ),
         placeholder="Pick a column" if not sql else "The SQL below says it. Pick a column to copy it instead",
         help="The columns of this project's source tables. The SQL changes with it.",
     )
@@ -1903,7 +1905,9 @@ def _item_fields(
         height=80,
         help="For a plain copy this is only the column. Change it to work the value out in another way.",
     )
-    rest = [f for f in fields if f not in ("source_refs_json", "transform_expr")]
+    # "Unmapped" ends with the SQL that is picked or typed here, and stays without any
+    kind = ("transform_type",) if row.get("transform_type") == "unmapped" else ()
+    rest = [f for f in fields if f not in ("source_refs_json", "transform_expr", *kind)]
     edits = _field_editor(row, rest, key, yours=yours)
     if edits is None or typed.strip() == sql.strip():
         return edits
@@ -2195,7 +2199,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
             st.caption("You can read this. Someone who decides it can change or retire it.")
             return
         if item_type == "source_system":  # changed in its own form, and reviewed again (D-208)
-            _retire(m, item_type, item_id)
+            _retire(m, item_type, item_id, row)
             return
         # what has no fields to edit here is changed in its own place, so only retiring is left
         if item_type == "ref_table":
@@ -2209,6 +2213,9 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                         "Saving makes a new version. Its words and then its SQL are approved again. The version "
                         "approved before stays in use until then."
                         if item_type == "business_rule"
+                        else "Saving makes a new approved version. The new table follows when its code is written, "
+                        "approved and built again. The old version stays in History."
+                        if item_type in MAPPED
                         else "Saving makes a new approved version and publishes it again. The old one stays in History."
                     )
                     + (
@@ -2243,7 +2250,7 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
                         st.rerun()
                     _done("Saved as a new approved version.")
         with retire:
-            _retire(m, item_type, item_id)
+            _retire(m, item_type, item_id, row)
     elif status in ("rejected", "retired") and not m.review.may(m.actor, row, item_type, "reopen"):
         st.caption("You can read this. Someone who decides it can reopen it.")
     elif status in ("rejected", "retired"):
@@ -2261,14 +2268,35 @@ def _decided(m: Any, item_type: str, item_id: str, row: dict[str, Any], editable
         st.caption("A newer version replaced this one. Open the item again to see the current version.")
 
 
-def _retire(m: Any, item_type: str, item_id: str) -> None:
-    st.caption(RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version."))
+def _retire_effect(item_type: str, row: dict[str, Any]) -> str:
+    """What retiring this one does, with its own number where there is one."""
+    if item_type == "map_filter":
+        n = int(row.get("rows_removed") or 0)
+        rows = (
+            "The row it leaves out comes"
+            if n == 1
+            else f"The {n:,} rows it leaves out come"
+            if n
+            else "Its rows come"
+        )
+        return f"{rows} back the next time Gaia builds the table. Until then the table stays as it is."
+    if item_type in MAPPED:
+        return "The new table does without it from the next build. Until then the table stays as it is."
+    return RETIRE_EFFECT.get(item_type, "It stops being used. History keeps every version.")
+
+
+def _retire(m: Any, item_type: str, item_id: str, row: dict[str, Any] | None = None) -> None:
+    st.caption(_retire_effect(item_type, row or {}))
     reason = _typed_in(st.text_input, "Why", key=f"ret_{item_id}")
     if need.button("Retire", needs=reason) and _guard(m.retire_item, item_type, item_id, reason) is not None:
         _run().clear()
         _done("Retired. History keeps every version.")
 
 
+# what a new table is made from: it changes the table at its next build, and nothing in the catalog
+MAPPED = frozenset(
+    {"mapping", "map_join", "map_filter", "map_branch", "map_aggregation", "map_precedence", "ref_table"}
+)
 RETIRE_EFFECT = {
     "source_system": "It leaves the list. If Gaia already created the load, it keeps running until an engineer "
     "deletes it in Databricks.",
@@ -4543,6 +4571,7 @@ NP_KEYS = (
     "np_home",
     "np_notes",
     "np_named",
+    "np_slug",
     "np_suggested",
 )
 
@@ -6452,6 +6481,15 @@ def mapping_workbench() -> None:
                 on_change=lambda: ss.update(np_open=False),  # picking a project leaves the form for a new one
             )
             _crumb(names[pid])
+        if (
+            ss.get("wizard_mapping")  # step 1 has its own, beside the form
+            and m.can_create_mapping_project()
+            and not m.read_only()
+            and head.button("New project", key="np_new_top", icon=":material/add:")
+        ):
+            _clear_project_form(blank=True)
+            ss["np_open"], ss["wizard_mapping"] = True, 0
+            st.rerun()
         ss["map_last"] = pid
         if ss.get("_undo_of") not in (None, pid):
             _forget_undo()  # its Undo would take back what was decided for another table

@@ -29,7 +29,7 @@ from gaia.llm.gateway import Gateway
 from gaia.services import business_rules, items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.context import APPROVED
-from gaia.services.mapping import copies, reconcile, refdata
+from gaia.services.mapping import copies, reconcile, refdata, texts
 from gaia.services.mapping.candidates import family
 from gaia.services.mapping.filters import leaves_rows
 from gaia.services.mapping.grain import approved_aggregation, coarser, rolled_up
@@ -448,8 +448,15 @@ def branch_plan(
     except ExprError as e:
         return [f"joins: {e}"]
     lines = ["WITH src AS (", "  SELECT"]
+    moved = texts.moved(
+        g, project
+    )  # a text about a source the column no longer reads isn't written on the table
+    said_of = {
+        c.name: x.now if (x := moved.get(c.name.lower())) is not None else c.description
+        for c in model.columns
+    }
     descs = {
-        c.name: " ".join(x for x in (c.description, notes.get(c.name)) if x) or None for c in model.columns
+        c.name: " ".join(x for x in (said_of[c.name], notes.get(c.name)) if x) or None for c in model.columns
     }
     sel: list[tuple[str, str | None]] = [
         (f"{exprs[c.name]} AS {_q(c.name)}", descs[c.name]) for c in model.columns

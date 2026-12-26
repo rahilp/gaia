@@ -490,3 +490,24 @@ def test_rows_kept_aside_stay_masked_when_a_newer_mapping_waits_or_reads_somethi
         assert "id" in governance.old_rows(g, PID, table, "2026-01-01").personal
     draft.save(g, spec(), actor="x")  # a version without that check waits: the rows are there all the same
     assert "id" in governance.old_rows(g, PID, table, "2026-01-01").personal
+
+
+def test_a_table_only_a_waiting_version_has_is_not_said_to_be_loaded(g: Any) -> None:
+    """Production ran version 2, and the page said that the pipeline keeps a table loaded that only version 6 had."""
+    from gaia.ui.model import AppModel
+
+    def loads(project: str) -> bool:
+        return bool(AppModel.runs_in_production.__wrapped__(SimpleNamespace(g=g), PID, project))  # type: ignore[attr-defined]
+
+    first = spec()
+    first.project_ids = ["old"]
+    release_it(g, first)
+    newer = spec("SELECT 2 AS id")
+    newer.project_ids = ["old", "new"]
+    draft.save(g, newer, actor="x")
+    assert loads("old") and not loads("new")
+    row = items.get_current(g.store, "pipeline", PID) or {}
+    ref = items.loads(row["deployed_json"], {})
+    ref["prod"]["code_hash"] = "deployed before Gaia kept its code"
+    items.set_fields(g.store, "pipeline", row, {"deployed_json": items.dumps(ref)}, actor="x", action="test")
+    assert not loads("new")
