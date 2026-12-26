@@ -1125,6 +1125,7 @@ READ_ACTIONS = frozenset(
         "last_run",
         "last_finished",
         "failing_rules",
+        "newest_results",
         "last_stats",
         "release_ask",
         "in_catalog",
