@@ -52,7 +52,7 @@ def losses(g: Gaia, spec: PipelineSpec, names: Collection[str], env: str) -> lis
 
 def _loss(g: Gaia, spec: PipelineSpec, d: Dataset, chosen: frozenset[str], env: str) -> Loss:
     if d.scd_type == 2 and d.kind.startswith("auto_cdc"):
-        return Loss(d.name, [_versions(g, spec, d)], "its earlier versions")
+        return Loss(d.name, [_versions(g, spec, d, env)], "its earlier versions")
     if d.kind == "merge_task":
         raise ValueError("a SQL job adds rows to it and can't rebuild it")
     if d.kind not in KEPT:
@@ -100,12 +100,13 @@ def _and(names: list[str]) -> str:
     return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
-def _versions(g: Gaia, spec: PipelineSpec, d: Dataset) -> Part:
+def _versions(g: Gaia, spec: PipelineSpec, d: Dataset, env: str) -> Part:
     here = AssetRef(catalog=spec.catalog, schema_=spec.schema_, table=d.name)
     return Part(
         f"Earlier versions of rows in {d.name}, and rows that ended because their source no longer has them",
         f"SELECT * FROM {g.engine.table_name(here)} WHERE __END_AT IS NOT NULL",
         asset=d.target or here.asset_id,
+        personal=personal(g, spec, d, env),
     )
 
 

@@ -511,8 +511,10 @@ def fix_kpi(
     note: str = "",
     unit: str | None = None,
     name: str | None = None,
+    back: Row | None = None,
 ) -> Row:
-    """Correct a certified KPI (often one that couldn't publish) as a new version; it publishes again.
+    """Correct a certified KPI (often one that couldn't publish) as a new version; it publishes again. ``back``: the
+    earlier version this puts back, whose meaning and unit count as they are, also when it has none.
 
     A formula the person changed isn't approved here: it is saved as their proposal and someone else approves
     it (D-198). The meaning and the breakdowns alone, and the fix Gaia found for a failed publish (which the
@@ -537,6 +539,9 @@ def fix_kpi(
     counted = unit_after(g, current, sql, unit) if not same else {}
     if same and unit is not None:
         counted = _unit(g, asset, sql, unit)
+    if back is not None:
+        meaning = back.get("business_definition")
+        counted = items.existing(g.store, "gaia_kpis", {"unit": back.get("unit")})
     if not same_formula(sql, current["expression_sql"]) and not _gaias_fix(current, sql):
         return rv.propose_formula(
             current,
