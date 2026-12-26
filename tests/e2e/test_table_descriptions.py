@@ -248,8 +248,8 @@ def test_tables_screen_accepts_the_ai_suggestion(demo_data, tmp_path, monkeypatc
     shown = {t.label: t.value for t in at.text_area}
     assert shown.get("Now") == "Member master table."
     labels = [b.label for b in at.button]
-    assert {"Accept", "Regenerate", "Dismiss the draft", "Save and approve"} <= set(labels)
-    next(b for b in at.button if b.label == "Accept").click().run()
+    assert {"Approve", "Regenerate", "Reject it", "Save and approve"} <= set(labels)
+    next(b for b in at.button if b.label == "Approve").click().run()
     assert not at.exception and not at.error, [e.value for e in at.error]
     cur = items.get_current(g.store, "table_description", MBR)
     assert cur["status"] == "approved" and cur["reviewer"]  # kept: someone else's comment is there

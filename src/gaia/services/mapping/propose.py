@@ -24,7 +24,15 @@ from gaia.llm.templates import REGISTRY, render
 from gaia.services import items, sqlsafe
 from gaia.services.container import Gaia
 from gaia.services.mapping import blanks, copies
-from gaia.services.mapping.candidates import Candidate, SourceColumn, family, load_sources, retrieve, type_fit
+from gaia.services.mapping.candidates import (
+    SAME_NAME_SAID,
+    Candidate,
+    SourceColumn,
+    family,
+    load_sources,
+    retrieve,
+    type_fit,
+)
 from gaia.services.mapping.grain import REPEAT_SHARE, adds_up
 from gaia.services.mapping.joinfix import fix_edges
 from gaia.services.mapping.joins import (
@@ -590,6 +598,27 @@ def counted(
     )
 
 
+def named_alike(t: TargetColumn, d: MappingDecision, cands: list[Candidate], driving: str) -> MappingDecision:
+    """A column the model found nothing for, while a source has one with its very name: that column is Gaia's
+    recommendation, for a person to look at. The main table's own comes first."""
+    if d.transform_type != "unmapped":
+        return d
+    alike = [c.source for c in cands if SAME_NAME_SAID in c.evidence]
+    alike = [s for s in alike if s.asset_id == driving] or alike
+    if len(alike) != 1:
+        return d
+    s = alike[0]
+    return MappingDecision(
+        target_column=t.name,
+        source_refs=[s.ref],
+        transform_type="direct",
+        transform_expr=s.alias_ref,
+        rationale=f"{AssetRef.parse(s.asset_id).table} has a column with the same name.",
+        confidence=0.7,
+        question_for_owner=f"{s.alias_ref} has the same name as {t.name}. Is it the right source?",
+    )
+
+
 def settled(d: MappingDecision, val: dict[str, Any], sources: list[SourceColumn]) -> MappingDecision:
     """The decision with the sources its SQL really reads (``reads``). Naming one column and copying another is
     left for a person: nothing says which of the two the model meant."""
@@ -965,6 +994,7 @@ def propose_branch(
                 rationale=f"Model referred to unknown columns {bad}.",
             )
         d = counted(g, project, driving, t, counted_beside(g, project, driving, t, d, joins), keyed)
+        d = named_alike(t, d, cands.get(t.name, []), driving)
         d = fill_direct_expr(d, sources, t.type)
         if d.transform_type == "code_map":
             d = code_map_table(g, gateway, project, sources, t, d, owner, stats)

@@ -8,13 +8,14 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
 from gaia.domain.governance import STRATEGIES
-from gaia.domain.keys import UNTIL_FIXED, columns_of
+from gaia.domain.keys import UNTIL_FIXED, columns_of, missing_part
 from gaia.domain.keys import approval_problem as key_problem
 from gaia.domain.nested import parts_of
 from gaia.services import snapshot
@@ -422,6 +423,8 @@ def _side(m: AppModel, r: dict[str, Any], d: dict[str, Any], *, key: str, at: in
     advice = _advice(m, r) if t == "dq_rule" else None
     if advice:
         r = {**r, "advice": advice["says"]}
+    if t == "mapping" and not r.get("grouping_sql"):
+        r = {**r, **m.source_choices(r)}
     if ask := asks.ask_for(t, r, question(t, r)):
         st.markdown(asks.head(ask), unsafe_allow_html=True)
     here = may and t in INLINE_APPROVE
@@ -612,6 +615,8 @@ def _buttons(
             if changed
             else ui._count_words(str(r["grouping_sql"]))
             if r.get("grouping_sql")
+            else f"Use {r['recommends']}"
+            if r.get("recommends")
             else "Approve",
             key=f"{rk}_ok",
             type="secondary" if better or (advice or {}).get("verdict") == "reject" else "primary",
@@ -628,6 +633,13 @@ def _buttons(
             _decided(
                 r, key, at, lambda: ui._remember(key, f"{said}: {_name(d)}.", [(t, iid, int(r["version"]))])
             )
+        for other in r.get("others") or []:
+            if st.button(
+                f"Use {other['column']}", key=f"{rk}_use_{other['column']}", width="stretch"
+            ) and ui._guard(m.approve, t, iid, edits={"transform_expr": other["sql"]}):
+                gone = [(t, iid, int(r["version"]))]
+                name = f"Approved with {other['column']}: {_name(d)}."
+                _decided(r, key, at, partial(ui._remember, key, name, gone))
         with st.popover("Reject", width=116):
             reason = st.text_input("Why is it wrong?", ui.reject_reason(advice), key=f"{key}_why_{t}_{iid}")
             if need.button("Reject it", key=f"{rk}_no", needs=reason) and ui._guard(m.reject, t, iid, reason):
@@ -682,6 +694,13 @@ def mapping_review(m: AppModel, pid: str, key: str, others: int = 0) -> None:
         for r in rows
         if r.get("project_id") == pid or (r["item_type"] == "ref_table" and r.get("source_asset") in sources)
     ]
+    if (
+        any(missing_part(r) for r in mine if r["item_type"] == "map_branch")
+        and m.can_create_mapping_project()
+        and not m.read_only()
+    ):
+        card = m.key_card(pid)  # ``fix_key`` asks it, right below
+        mine = [r for r in mine if (r["item_type"], r["item_id"]) != ("map_branch", card)]
     joins = [r for r in mine if r["item_type"] == "map_join"]
     build.fix_key(m, pid, key)
     ui._sure_banner(m, [r for r in mine if r["item_type"] == "mapping"], key, in_focus, look_first=False)
@@ -1134,7 +1153,11 @@ def _target_row(
         may = waiting and (bool(filled) or not (blank and (needed or grouped))) and not m.read_only()
         may = may and m.review.may(m.actor, x, "mapping", "approve")
         thr = m.g.cfg.review.bulk_approve_min_confidence
-        if act.button("Details" if waiting else "Change", key=f"{key}_open_{mid}", type="tertiary"):
+        # a question with two columns to choose from isn't answered by a bare Approve
+        choose = bool(may and not filled and m.source_choices(x))
+        may = may and not choose
+        said = "Choose the column" if choose else "Details" if waiting else "Change"
+        if act.button(said, key=f"{key}_open_{mid}", type="tertiary"):
             ui._open_item("mapping", mid)
         if (
             may

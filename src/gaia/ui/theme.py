@@ -848,6 +848,16 @@ def review_css() -> str:
   .row5 .ink {{ color: {INK}; font-size: 13px; }}
   .row5 .clip {{ display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }}
   [class*="st-key-thead_"] .row5 {{ margin-right: 194px; font-size: 12px; }}
+  /* messages come in at the bottom: at the top they cover the project, Back and Next */
+  [data-testid="stToastContainer"] {{ top: auto !important; bottom: 24px !important; }}
+  /* a narrow page: each column of the target table is a card, its texts under one another */
+  @container page (max-width: 700px) {{
+    [class*="st-key-thead_"]:has(.row5) {{ display: none; }}
+    [class*="st-key-trow_"] {{ flex-wrap: wrap; }}
+    [class*="st-key-trow_"] > [data-testid="stElementContainer"]:has(.row5) {{ flex: 1 1 100% !important; width: 100% !important; }}
+    [class*="st-key-trow_"] [class*="st-key-small_"] {{ justify-content: flex-start; }}
+    .row5 {{ grid-template-columns: minmax(0, 1fr); gap: 4px; }}
+  }}
   .keytag {{ color: {PRIMARY}; font-size: 12px; font-weight: 500; margin-left: 8px; }}
   .join-tbl div.more {{ font-family: {FONT}, sans-serif; color: {MUTED}; }}
   /* the join, drawn */

@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from gaia.domain.keys import missing_part
 from gaia.domain.rule_words import share
 from gaia.services.mapping.copies import is_copies
 from gaia.services.review import asks_if_personal
@@ -100,6 +101,10 @@ def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | N
         return ask
     if not str(r.get("question_for_owner") or "").strip():
         return Ask(ask.question, f"Gaia isn't sure. {question}", ask.approve, ask.reject)
+    if r.get("recommends"):
+        ways = f"Gaia recommends {r['recommends']}. Pick the column that is right."
+        why = f"Gaia can't settle this from the data. {ways}"
+        return Ask(question, why, ask.approve, ask.reject, "Use a column")
     how = (
         "Pick Personal or Not personal below, then approve."
         if asks_if_personal(item_type, dict(r))
@@ -200,6 +205,14 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The mapping approved before stays in use."
             if ":code_fix." in by
             else f"{column} has no source. It stays empty, or the code waits if the column is required.",
+        )
+    if t == "map_branch" and (part := missing_part(r)):
+        return Ask(
+            f"Should {part} be part of what identifies a row in {target}?",
+            "Without it, the same key stands for several rows that have nothing to do with each other. Gaia "
+            "recommends adding it.",
+            f"{part} joins the key, and Gaia proposes the mappings again. What you approved stays.",
+            "The key stays as it is, and Gaia doesn't ask this again unless the table changes.",
         )
     if t == "map_branch":
         return Ask(

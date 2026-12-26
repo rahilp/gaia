@@ -236,6 +236,63 @@ def after_edit(g: Gaia, row: dict[str, Any], sql: str) -> dict[str, Any]:
     ev = items.loads(row.get("evidence_json"), []) or []
     if any(str(x).startswith(measured) for x in ev):
         out["evidence_json"] = items.dumps([x for x in ev if not str(x).startswith(measured)])
-    if row.get("transform_type") in ("direct", "rename", "unmapped"):
+    read = reads(sql)
+    copy = len(read) == 1 and read[0].copied
+    if copy and row.get("transform_type") in ("unmapped", "derive", "constant"):
+        out["transform_type"] = "direct"
+    elif not copy and row.get("transform_type") in (
+        "direct",
+        "rename",
+        "unmapped",
+        *(("constant",) if read else ()),
+    ):
         out["transform_type"] = "derive"
+    was, now = _names_of(row.get("source_refs_json")), _names_of(out["source_refs_json"])
+    if {x.lower() for x in was} != {x.lower() for x in now}:
+        # the reasons, the percentage and the question were about the source it no longer reads
+        said = f"reads {', '.join(now) or 'no source column'} now"
+        out |= {
+            "evidence_json": items.dumps([f"{said}, in place of {', '.join(was)}" if was else said]),
+            "rationale": None,
+            "confidence": None,
+            "question_for_owner": None,
+        }
     return out
+
+
+def _names_of(refs_json: Any) -> list[str]:
+    try:
+        refs = items.loads(refs_json, []) or []
+    except ValueError:
+        return []
+    return [".".join(parts_of(str(r))[2:]) for r in refs] if isinstance(refs, list) else []
+
+
+def one_source(sql: str | None) -> str | None:
+    """The one column some SQL reads, as its table's short name and its own (``orders.id``), or None."""
+    read = list(dict.fromkeys((r.alias, r.path) for r in reads(sql)))
+    return f"{read[0][0]}.{written(read[0][1])}" if len(read) == 1 and read[0][1] else None
+
+
+def with_source(sql: str | None, column: str) -> str:
+    """The SQL with its one source column replaced by ``column``. A mapping without SQL becomes a plain copy of it."""
+    if one_source(sql) is None:
+        return column
+    tree = sqlsafe.parse_one(str(sql))
+    new = sqlsafe.parse_one(column)
+    for node in [_whole(c) for c in tree.find_all(exp.Column)]:
+        if node is tree:
+            return column
+        node.replace(new.copy())
+    return sqlsafe.render(tree)
+
+
+def _whole(col: exp.Expr) -> exp.Expr:
+    """The column with the fields inside it that are read by name: all of ``a.b.c`` or ``a.b['c']``."""
+    node = col
+    while isinstance(up := node.parent, exp.Dot | exp.Bracket) and up.this is node:
+        key = up.expression if isinstance(up, exp.Dot) else (up.expressions or [None])[0]
+        if not (isinstance(key, exp.Identifier) or (isinstance(key, exp.Literal) and key.is_string)):
+            break
+        node = up
+    return node
