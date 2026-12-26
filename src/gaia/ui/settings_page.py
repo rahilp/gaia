@@ -352,7 +352,7 @@ def _review(m: AppModel, s: dict[str, Any], d: Draft) -> None:
                 "rv_bulk",
                 help="Drafts this sure can be approved together.",
             ),
-            high_confidence=pct(b, "Fairly sure at or above", rv.high_confidence, "rv_high"),
+            high_confidence=pct(b, "Never approved together below", rv.high_confidence, "rv_high"),
             owner_threshold=pct(
                 a,
                 "Ask the business owner when below",
@@ -2313,7 +2313,7 @@ FIELDS = {
     ("scope", "include"): "Tables included",
     ("scope", "exclude"): "Tables left out",
     ("review", "bulk_approve_min_confidence"): "Sure at or above",
-    ("review", "high_confidence"): "Fairly sure at or above",
+    ("review", "high_confidence"): "Never approved together below",
     ("review", "owner_threshold"): "Ask the business owner when below",
     ("review", "close_alternative_gap"): "Two answers are too close to call within",
     ("publish", "mode"): "When approved work is published",

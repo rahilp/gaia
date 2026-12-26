@@ -413,3 +413,6 @@ Tables that existed before Gaia, and every table when the pipeline style is `sql
 
 ### D-280 Building says each thing once (2026-12-25)
 Mapping, Pipelines and KPIs say each thing once, in words and not scores, and a step gets a tick only when it is really done. Before a release Gaia shows full table names, cost, how to undo and today's failing rows. A grouped count can't be lost by approving or rejecting it. Sources that are in the catalog already, with nothing unclear, are confirmed together in one click, never by themselves. A waiting source doesn't stop a release; a rejected one that the code still loads does.
+
+### D-281 How sure Gaia is shows as a percentage (2026-12-25)
+A draft shows "95% confident" instead of "Sure", "Fairly sure" or "Not sure", everywhere. The color still says whether it can be approved together with others. The number is never rounded up, so nothing reads as 90% that approve-all leaves out. A draft that asks a question, or that a person wrote, still shows no percentage.

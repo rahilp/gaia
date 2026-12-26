@@ -1152,7 +1152,7 @@ def access_review(m: AppModel, key: str, **narrow: Any) -> None:
             sure = (
                 '<span class="gaia-chip">By a person</span>'
                 if str(r.get("proposed_by") or "").startswith("user:")
-                else f'<span class="gaia-chip {ui._conf_word(c)[1]}">{c:.0%}</span>'
+                else f'<span class="gaia-chip {ui._conf_word(c)[1]}">{ui._conf_word(c)[0].split()[0]}</span>'
             )
             with st.container(key=f"pick_{'on_' if i == at else ''}{key}_{i}"):
                 st.markdown(
@@ -1273,7 +1273,7 @@ def _access_change(m: AppModel, cid: str, key: str, at: int) -> None:
                 + (
                     f'<span class="gaia-chip">Asked for by {e(c["proposer"])}</span></div>'
                     if by_person
-                    else f'<span class="gaia-chip {ui._conf_word(conf)[1]}">{conf:.0%} confident</span></div>'
+                    else f'<span class="gaia-chip {ui._conf_word(conf)[1]}">{ui._conf_word(conf)[0]}</span></div>'
                 )
                 + f'<span class="mono">{where}</span>',
                 unsafe_allow_html=True,

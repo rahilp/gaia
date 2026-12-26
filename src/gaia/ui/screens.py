@@ -2177,7 +2177,7 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     chips = (
         _sure_chip({**row, "item_type": item_type})
         if asks_if_personal(item_type, row) or by_a_person(item_type, row)
-        else f'<span class="gaia-chip {cls}">{word}, {float(row.get("confidence") or 0):.0%}</span>'
+        else f'<span class="gaia-chip {cls}">{word}</span>'
         if word and row.get("confidence") is not None
         else ""
     )
@@ -3675,20 +3675,21 @@ def _short(asset: Any) -> str:
 
 
 def _conf_word(conf: Any, sure: float = 0.9) -> tuple[str, str]:
-    """(words, color class) for a confidence: "sure" is what approve-all takes (D-175)."""
+    """(words, color class) for a confidence: the percentage (D-281), green from what approve-all takes (D-175)."""
     c = float(conf or 0)
-    return ("Sure", "hi") if c >= sure else ("Fairly sure", "mid") if c >= 0.6 else ("Not sure", "lo")
+    # never rounded up: 89.7% isn't in approve-all, so it doesn't read as 90%
+    return f"{int(c * 100 + 1e-6)}% confident", "hi" if c >= sure else "mid" if c >= 0.6 else "lo"
 
 
 def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
-    """How sure Gaia is of a draft. One that asks whether its column is personal isn't "Sure" (D-216), and neither is
+    """How sure Gaia is of a draft. One that asks whether its column is personal gets no percentage (D-216), and neither is
     one that asks anything else (D-227)."""
     if asks_if_personal(str(r["item_type"]), r) or question(str(r["item_type"]), r):
         return '<span class="gaia-chip mid">Needs your answer</span>'
     if by_a_person(str(r["item_type"]), r):
         return f'<span class="gaia-chip">{"Formula written by Gaia" if evidence_words.by_gaia(r) else "Written by a person"}</span>'
     if _doubted(r):  # the second model's doubt counts, whatever the first one's confidence
-        return '<span class="gaia-chip mid">Look closely</span>'
+        return f'<span class="gaia-chip mid">Look closely, {_conf_word(r.get("confidence"))[0]}</span>'
     return _conf_chip(r.get("confidence"), sure)
 
 
@@ -3699,7 +3700,7 @@ def by_a_person(item_type: str, r: dict[str, Any]) -> bool:
 
 def _conf_chip(conf: Any, sure: float = 0.9) -> str:
     word, cls = _conf_word(conf, sure)
-    return f'<span class="gaia-chip {cls}" title="{float(conf or 0):.0%} confident">{word}</span>'
+    return f'<span class="gaia-chip {cls}">{word}</span>'
 
 
 SECOND_OPINION = {
