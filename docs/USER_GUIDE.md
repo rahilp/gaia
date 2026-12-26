@@ -886,7 +886,7 @@ list (for example, no permission), the field becomes a text box. **Fine tuning**
 | **Demo** | Only there when Gaia is set to the demo's tables. Clears everything in Gaia and everything Gaia made in Databricks, and loads fresh demo data, after an admin types `reset demo`. It can't be undone, and it refuses on anything but the demo. |
 
 Gaia's own catalog and schema are set at deploy time, because the app needs them to start. **Changed from the
-defaults** in a section lists each value that differs, with its default. **Put back the defaults** puts back the ones you
+defaults** in a section lists each value that differs, with its default. **Restore defaults** restores the ones you
 tick. What starts out empty, like who sees real values, isn't ticked, because putting it back clears it. Every change is in the audit log.
 
 ## For auditors

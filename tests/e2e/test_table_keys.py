@@ -285,7 +285,7 @@ def test_the_sure_keys_are_all_shown_before_one_approval(core, monkeypatch) -> N
     said = " ".join(x.value for x in at.markdown)
     assert "Gaia recommends approving these" in said and "erp.loc" in said
     assert "rows has its own value, and none is blank" in said
-    assert "a load that leaves a key blank fails" in " ".join(x.value for x in at.info)
+    assert "a load with a blank key fails" in " ".join(x.value for x in at.info)
     assert _key(core, pk_id(LOC))["status"] == "proposed"  # seeing them isn't a yes
     next(b for b in at.button if b.key == "t_keys_ok").click().run()
     for _ in range(60):

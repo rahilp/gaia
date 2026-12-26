@@ -96,7 +96,7 @@ def test_the_log_is_never_called_intact_when_nothing_is_sealed() -> None:
         page, kwargs={"last": {**ok, "rows_checked": 9, "unsealed_rows": 9}, "seals": {}}
     )
     said = none.run().markdown[0].value
-    assert "No entry is sealed yet" in said and "intact" not in said
+    assert "No entries are sealed yet" in said and "intact" not in said
     first = AppTest.from_function(
         page,
         kwargs={
@@ -105,10 +105,10 @@ def test_the_log_is_never_called_intact_when_nothing_is_sealed() -> None:
         },
     )
     said = first.run().markdown[0].value  # the check ran, then wrote the first seal
-    assert "for the first time" in said and "No entry is sealed" not in said and "intact" not in said
+    assert "First entries sealed" in said and "No entries are sealed" not in said and "intact" not in said
     for count, empty, want, never in (
         (2, 1, "The seal before it held no entries", "intact"),  # the first seal was made on the first day
-        (3, 0, "The log is sealed up to", "for the first time"),
+        (3, 0, "The log is sealed up to", "First entries sealed"),
     ):
         seals = {"to_at": "2026-01-02T04:00:00+00:00", "count": count, "empty": empty}
         at = AppTest.from_function(

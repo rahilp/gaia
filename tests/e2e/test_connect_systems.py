@@ -578,7 +578,7 @@ def test_the_form_says_what_it_knows_and_keeps_what_was_typed(g) -> None:
     at.button("sys_new").click().run()
     assert not at.exception, at.exception
     at.text_input("sf_system").input("Mainframe").run()
-    assert any("no ready-made connector" in i.value for i in at.info)
+    assert any("No Databricks connector is known" in i.value for i in at.info)
     at.text_input("sf_system").input("Salesforce").run()
     assert any("ready-made connector for Salesforce" in i.value for i in at.info)
     at.text_input("sf_name").input("CRM").run()
@@ -620,7 +620,7 @@ def test_a_connection_that_isnt_there_is_said_before_a_job_waits(g, monkeypatch)
     g.pipeline_ops.connections = {}
     at = _at(g, ANA, "panel")
     at.button(f"sysgo_{sid}").click().run()
-    assert not asked and any("finds no connection" in w.value for w in at.warning)
+    assert not asked and any("was not found in Databricks" in w.value for w in at.warning)
     at.button(f"sysany_{sid}").click().run()
     assert asked == ["connect"]
     g.pipeline_ops.connections = {"claims_db": "ORACLE"}

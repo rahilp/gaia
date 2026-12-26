@@ -25,7 +25,7 @@ LOW_SCORE = 0.9
 TIMES_SECONDS = 600  # how long a session keeps the jobs' schedules it read
 
 
-ENDED = {"manual": "Turned on again by hand", "expired": "Turned on again by itself, the time was up"}
+ENDED = {"manual": "Turned on again by hand", "expired": "Turned on again automatically when the time was up"}
 
 
 def windows_table(windows: list[dict[str, Any]]) -> str:
@@ -98,13 +98,13 @@ def tables() -> None:
     from gaia.ui.intent import lens, lens_banner
 
     m = ui._model()
-    ui._header("Tables", "Pick a table to see what it means, how good its data is and where it comes from.")
+    ui._header("Tables", "What each table means, its data quality and where it comes from.")
     assets = m.assets()
     if not assets:
         st.info(
             "No tables yet. Start **Find and describe tables** on the Meanings page."
             if m.can_run_jobs()
-            else "No tables yet. They show here once an admin has chosen them and Gaia has read them."
+            else "No tables yet. They appear once an admin has chosen them and Gaia has read them."
         )
         return
     goal = ui._from_goal("Asset")
@@ -118,7 +118,7 @@ def tables() -> None:
         shown = [a for a in assets if a in focus[1] or a in (want, found)]
         lens_banner(m, len(shown), len(assets), "tables", "asset")
         if not shown:
-            st.info("None of the goal's tables are here yet. Show everything to pick another table.")
+            st.info("None of the goal's tables are here yet. Show everything to choose another table.")
             return
         assets = shown
     else:
@@ -202,7 +202,7 @@ def _table_list(
         if not found:
             with st.container(key="prow_tables_none"):
                 st.markdown(
-                    f"No table or column is called “{e(q or '')}”. The page still shows "
+                    f"No table or column matches “{e(q or '')}”. Still showing "
                     f"{e(names.get(aid) or aid.split('.')[-1])}.",
                     unsafe_allow_html=True,
                 )
@@ -233,7 +233,7 @@ def _table_list(
                     st.button(f"Open {name}", key=f"asset_go_{i}", on_click=pick, args=(a,))
         if len(found) > 200:
             with st.container(key="prow_tables_more"):
-                st.markdown(f"{len(found) - 200:,} more. Type to narrow the list.")
+                st.markdown(f"{len(found) - 200:,} more. Type to filter the list.")
 
 
 def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
@@ -277,11 +277,11 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
             (
                 "Quality",
                 ui._score(score) if score is not None else "Checking" if _checking(m, aid) else "Not checked",
-                "Gaia is checking it now"
+                "Check in progress"
                 if _checking(m, aid)
                 else "From the last check"
                 if score is not None
-                else "No check has run",
+                else "Not checked yet",
             ),
         )
     st.markdown(
@@ -309,7 +309,7 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
 def _name_waits(m: AppModel, aid: str, draft: dict[str, Any]) -> None:
     with st.container(horizontal=True, vertical_alignment="center", key=f"name_waits_{aid}"):
         st.markdown(
-            f"Gaia suggests the name <b>{e(str(draft['business_name']))}</b>. It waits for approval.",
+            f"Suggested name: <b>{e(str(draft['business_name']))}</b>. Waiting for approval.",
             unsafe_allow_html=True,
             width="content",
         )
@@ -337,7 +337,7 @@ def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:
         m, {j: None for j in ("gaia-core-infer-meanings", *(["gaia-dq-run"] if quality else []))}
     )
     with act.popover("Describe again"):
-        st.markdown("Gaia reads this table again and drafts what's missing or changed.")
+        st.markdown("Reads this table again and drafts missing or changed meanings.")
         again = st.checkbox("Redo approved meanings too", key=f"redo_{aid}")
         if (
             job_status.button(
@@ -368,14 +368,14 @@ def _columns(m: AppModel, aid: str, cols: list[dict[str, Any]]) -> None:
 
     if not cols:
         with st.container(key="pad_columns"):
-            st.markdown("Gaia hasn't described this table's columns yet.")
+            st.markdown("This table's columns have no descriptions yet.")
         return
     if n := sum(1 for c in cols if not_read(c)):
         what = "this table" if n == len(cols) else f"{n} of these {len(cols)} columns"
         st.markdown(
-            '<div class="gaia-note"><span class="gmi" aria-hidden="true">warning</span><div><b>'
-            f"Gaia couldn't read {what}.</b><br>It didn't draft a meaning for what it couldn't read. An engineer "
-            "can check that Gaia has access and read the table again.</div></div>",
+            '<div class="gaia-note"><span class="gmi" aria-hidden="true">warning</span><div><b>Gaia '
+            f"couldn't read {what}.</b><br>No meaning was drafted for them. Ask an engineer to check "
+            "Gaia's access and read the table again.</div></div>",
             unsafe_allow_html=True,
         )
     heads = ["Column", "Meaning", "Description", "Status", "Personal data"]
@@ -419,8 +419,8 @@ def _quality(m: AppModel, aid: str, a: dict[str, Any]) -> None:
         with st.container(key="pad_rules_gone"):
             st.markdown(
                 f'<div class="gaia-meta">{gone} rejected or retired rule{"" if gone == 1 else "s"} '
-                f"{'isn’t' if gone == 1 else 'aren’t'} in this list. Find {'it' if gone == 1 else 'them'} in Data "
-                "quality, step Review rules, under Rules already decided.</div>",
+                f"{'isn’t' if gone == 1 else 'aren’t'} shown. Find {'it' if gone == 1 else 'them'} in "
+                "Data quality, step Review rules, under Rules already decided.</div>",
                 unsafe_allow_html=True,
             )
     if not rules:
@@ -513,27 +513,27 @@ RUN_SAYS = {
     "removed": "Tables no longer included",
     "unchanged": "The same as before",
     "profiled": "Tables read",
-    "skipped": "Skipped, nothing new in them",
-    "kept_existing": "Text someone else wrote, left alone",
-    "blocked_by_drift": "Waiting because someone changed it outside Gaia",
+    "skipped": "Skipped, nothing new",
+    "kept_existing": "Text written by someone else, left alone",
+    "blocked_by_drift": "Waiting because of a change outside Gaia",
     "withdrawn": "Taken out of the catalog",
     "fixes_found": "Fixes found",
-    "failed": "Couldn't be done",
+    "failed": "Failed",
     "drifted": "Changed outside Gaia",
-    "llm_calls": "Calls to the AI model",
-    "ai_failed": "Calls to the AI model that failed",
+    "llm_calls": "AI calls",
+    "ai_failed": "AI calls that failed",
     "pending_ai": "Left for the next run",
     "assets": "Tables",
     "things": "Kinds of records looked at",
     "sensitive_columns": "Columns with personal data",
     "tables": "Tables looked at",
-    "skipped_cached": "Tables that didn't change since the last time",
+    "skipped_cached": "Tables unchanged since the last run",
     "columns_proposed": "Column meanings drafted",
-    "columns_inherited": "Column meanings taken over from an approved one",
+    "columns_inherited": "Column meanings reused from an approved one",
     "needs_owner": "Drafts with a question for a person",
     "not_read": "Columns that couldn't be read",
     "descriptions_drafted": "Table descriptions drafted",
-    "description_calls": "Calls to the AI model for table descriptions",
+    "description_calls": "AI calls for table descriptions",
     "keys_proposed": "Table keys drafted",
     "relationships_proposed": "Links between tables drafted",
     "links_followed": "Meanings changed because of a link between tables",
@@ -541,42 +541,42 @@ RUN_SAYS = {
     "second_opinion_calls": "Calls to the second model",
     "second_disagreed": "Drafts the second model disagreed with",
     "auto_approved": "Drafts approved without a person",
-    "budget_exhausted": "Stopped because the limit for AI use was reached",
-    "baseline": "Rules drafted from what the data looks like",
-    "ai": "Rules drafted by the AI model",
+    "budget_exhausted": "Stopped because the AI budget was reached",
+    "baseline": "Rules drafted from the data",
+    "ai": "Rules drafted by AI",
     "replaced_baseline": "Simple rules replaced by a better one",
     "invalid": "Drafts that couldn't run, left out",
     "proposed": "Drafts waiting for a decision",
     "kept_decided": "Already decided, left as they are",
-    "dropped": "Drafts left out because today's data shows they are wrong",
+    "dropped": "Drafts left out because current data contradicts them",
     "flagged_high_fail": "Rules that many rows break today",
     "rules": "Rules checked",
-    "failed_error": "Rules counted as an error that rows break",
+    "failed_error": "Error rules that rows break",
     "queries": "Queries on your data",
     "row_pass_queries": "Queries that checked many rules at once",
     "suggested": "Fixes suggested for rules",
     "corrections": "Corrections drafted",
     "candidates": "Possible problems looked at",
     "incidents": "New problems found",
-    "already_open": "Problems that were known already",
+    "already_open": "Problems already known",
     "explained": "Problems explained",
-    "explain_failed": "Problems Gaia couldn't explain",
+    "explain_failed": "Problems without an explanation",
     "rules_proposed": "Rules drafted",
     "notified": "Messages sent",
     "projects": "Mappings looked at",
-    "sources_inferred": "Source tables Gaia found by itself",
+    "sources_inferred": "Source tables found automatically",
     "joins_proposed": "Joins drafted",
     "joins_kept": "Joins left as they are",
     "unjoined": "Tables with no join yet",
     "mappings_proposed": "Columns mapped",
     "mappings_kept": "Mapped columns left as they are",
     "unmapped": "Columns with no source yet",
-    "blockers": "Things to settle before the code can be written",
+    "blockers": "Open issues before the code can be written",
     "invalid_expressions": "Formulas that didn't run",
-    "repaired": "Fixed by Gaia after a check failed",
+    "repaired": "Fixed automatically after a check failed",
     "filters_proposed": "Row filters drafted",
     "precedence_proposed": "Choices drafted of which system wins",
-    "grain_mismatches": "Tables where one row means something else than in the new table",
+    "grain_mismatches": "Tables with a different row meaning than the new table",
     "schema_changed": "Mappings whose source tables changed",
     "reopened": "Opened again for a decision",
     "generated": "Tables with new code",
@@ -601,15 +601,15 @@ RUN_SAYS = {
     "dataset_rules": "Rules about a whole table",
     "flagged": "Sources someone has to load first",
     "protected_columns": "Columns already protected",
-    "inherited_access": "Access given higher up, which Gaia can't change",
-    "decided": "Decided by someone while Gaia worked",
+    "inherited_access": "Access given at a higher level, which Gaia can't change",
+    "decided": "Decided by someone during the run",
     "turned_down": "Not applied, because it wouldn't work",
     "applied": "Access changes made",
     "back_to_review": "Sent back for a decision",
     "events": "Changes made outside Gaia",
     "started": "Jobs started",
     "retried": "Jobs run again",
-    "gave_up": "Jobs Gaia stopped retrying",
+    "gave_up": "Jobs no longer retried",
     "done": "Done",
     "ok": "Worked",
     "seals_checked": "Seals checked",
@@ -688,11 +688,11 @@ def _run_dialog(m: AppModel, r: dict[str, Any]) -> None:
                 with st.expander(f"{says}: {len(names)} by name", expanded=len(names) <= 10):
                     st.markdown("\n".join(f"- `{x}`" for x in names[:200]))
     elif str(r["status"]).lower() == "succeeded" and not wrong:
-        st.markdown("It found nothing to do.")
+        st.markdown("There was nothing to do.")
     elif str(r["status"]).lower() == "running":
-        st.markdown("It is still running. What it did shows here when it is done.")
+        st.markdown("Still running. Results appear here when it finishes.")
     if wrong:
-        st.markdown(f"**{len(wrong)} thing{'' if len(wrong) == 1 else 's'} couldn't be done**")
+        st.markdown(f"**{len(wrong)} item{'' if len(wrong) == 1 else 's'} failed**")
         st.code("\n".join(ui._err(x) for x in wrong[:20]), language=None, wrap_lines=True)
 
 
@@ -730,7 +730,7 @@ def _more(label: str, key: str, fn: Callable[[], None]) -> None:
 
 
 # Definitions: business rules and the glossary ---------------------------------------------------------------
-DEFINITIONS_SUB = "What your business terms and rules mean, so everyone uses the same definition."
+DEFINITIONS_SUB = "Shared business terms and rules."
 FROM = {"All": None, "Columns": "column", "KPIs": "kpi", "Added": "glossary"}
 FROM_CHIP = {"column": "Column", "kpi": "KPI", "glossary": "Added"}
 TERMS_PAGE = 12
@@ -837,7 +837,7 @@ def glossary() -> None:
         if not shown:
             with st.container(key="prow_terms_none"):
                 st.markdown(
-                    "Nothing matches. Clear the filter to see the rest."
+                    "No terms match. Clear the filter to see all."
                     if rows
                     else "No terms yet. Approve column meanings, certify KPIs, or add a term."
                 )
@@ -894,9 +894,7 @@ def _term_actions(m: AppModel, head: Any, rows: list[dict[str, Any]]) -> None:
     own = [str(r["term"]) for r in rows if r["kind"] == "glossary"]
     if own:
         with head.popover("Remove a term"):
-            st.caption(
-                "Only terms that people added. Column meanings and KPIs are retired on their own pages."
-            )
+            st.caption("Only terms added by people. Column meanings and KPIs are retired on their own pages.")
             pick = st.selectbox("Term", own, index=None, placeholder="Choose a term", key="gl_remove")
             if (
                 need.button("Remove term", needs=pick, say="Choose a term first.")
@@ -906,8 +904,8 @@ def _term_actions(m: AppModel, head: Any, rows: list[dict[str, Any]]) -> None:
                 ui._done("Term removed.")
     with head.popover("Import a CSV"):
         st.caption(
-            "Columns: term, definition, and optionally synonyms (separated by ;) and owner. A term already there "
-            "is replaced."
+            "Columns: term, definition, and optionally synonyms (separated by ;) and owner. Existing "
+            "terms are replaced."
         )
         up = st.file_uploader("Glossary CSV", type=["csv"])
         if up is not None and st.button("Import", type="primary"):
@@ -946,7 +944,7 @@ def rules() -> None:
     goal = ui._from_goal("Business rules")
     if goal["_fresh"] and goal.get("text"):
         st.session_state["br_text"] = str(goal["text"])[:2000]
-        st.info("Your goal is pasted below under Draft rules. Say where it came from, then draft.")
+        st.info("Your goal is pasted below under Draft rules. Add its source, then draft.")
     every, edit = m.business_rules(), m.can_edit_rules()
     fresh: set[str] = set()
     if edit:
@@ -954,10 +952,10 @@ def rules() -> None:
         if head.button(
             "Find in query history",
             key="br_hist",
-            help="Conditions people write again and again",
+            help="Finds conditions that queries repeat",
             disabled=busy,
         ):
-            says = "Looking for logic that repeats in your queries…"
+            says = "Finding repeated conditions in your queries…"
             desk.start(m, "business_rules", says, lambda _: m.draft_business_rules("query_history"))
         if head.button("Write a rule", key="br_write"):
             _write_rule_dialog(m)
@@ -965,7 +963,7 @@ def rules() -> None:
         if saved := st.session_state.pop("br_saved", None):  # typed with its SQL
             fresh = {saved}
             every = sorted(every, key=lambda r: str(r["rule_id"]) != saved)
-            st.success(f"Saved {every[0]['name']}. It waits for approval, first in the list below.")
+            st.success(f"Saved {every[0]['name']}. It is waiting for approval, first in the list below.")
         waits = {str(r["rule_id"]) for r in every if r["status"] in ui.WAITING}
         if (res := desk.result(m, "business_rules")) is not None:
             if not res.proposed or waits & {str(x) for x in res.proposed}:  # not once they're all decided
@@ -980,11 +978,11 @@ def rules() -> None:
                     ui._start_again(box)
             elif said:
                 st.markdown(
-                    f'<div class="gaia-meta">Gaia couldn’t turn this into a rule: “{e(said)}”. Name the table or '
-                    "column it is about, or say which values count, and try again. Nothing was saved.</div>",
+                    f'<div class="gaia-meta">Couldn’t turn this into a rule: “{e(said)}”. Name the table or '
+                    "column, or say which values count, and try again. Nothing was saved.</div>",
                     unsafe_allow_html=True,
                 )
-                if st.button("Change the words", key="br_again"):
+                if st.button("Edit the text", key="br_again"):
                     _write_rule_dialog(m)
     with st.container(key="panel_rows_rules"):
         show, words = _chosen("br_show", "br_q")
@@ -1011,11 +1009,11 @@ def rules() -> None:
         if not shown:
             with st.container(key="prow_rules_none"):
                 st.markdown(
-                    "No rule is rejected or retired."
+                    "No rejected or retired rules."
                     if show == "Rejected or retired" and not words
                     else "Nothing matches."
                     if every
-                    else "No business rules yet. Write one, or let Gaia draft them from code, notes or query history."
+                    else "No business rules yet. Write one, or draft them from code, notes or query history."
                 )
         start, end = _page_foot("br", len(shown), TERMS_PAGE)
         for r in shown[start:end]:
@@ -1075,14 +1073,14 @@ def _write_rule_dialog(m: AppModel) -> None:
         return
     words = ui._typed_in(
         st.text_area,
-        "What is the rule?",
+        "Rule",
         key="br_words",
         height=110,
         placeholder="An order is large when its total is 1,000 or more.",
     )
     st.caption(
-        "Gaia finds the columns it needs and writes the formula. The rule then waits in the list, where its business "
-        "owner approves the words and an engineer approves the formula."
+        "Gaia drafts the formula. The business owner approves the wording, then an engineer "
+        "approves the formula."
     )
     if need.button(
         "Draft the rule",
@@ -1097,7 +1095,7 @@ def _write_rule_dialog(m: AppModel) -> None:
         desk.start(
             m,
             "business_rules",
-            "Writing the formula for your rule…",
+            "Drafting the formula…",
             lambda _: m.draft_business_rules("typed", words),
         )
         st.rerun()
@@ -1106,8 +1104,9 @@ def _write_rule_dialog(m: AppModel) -> None:
 def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
     with st.container(key="panel_draftrules"):
         st.markdown(
-            '<div class="panel-title">Draft rules from code or notes</div><div class="panel-sub">Paste old SQL, a '
-            "stored procedure or workshop notes. Gaia drafts the rules it finds, and people approve every one.</div>",
+            '<div class="panel-title">Draft rules from code or notes</div><div '
+            'class="panel-sub">Paste old SQL, a stored procedure or workshop notes. AI drafts the '
+            "rules, and people approve each one.</div>",
             unsafe_allow_html=True,
         )
         text = ui._typed_in(
@@ -1125,10 +1124,10 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
                 key="br_draft",
                 disabled=desk.going(m, "business_rules"),
                 needs=text,
-                say="Type or paste something first.",
+                say="Enter some text first.",
             )
             kind = st.radio(
-                "What is it?",
+                "Type of text",
                 ["existing_code", "workshop_notes"],
                 format_func=lambda k: {"existing_code": "Code", "workshop_notes": "Notes or a transcript"}[k],
                 horizontal=True,
@@ -1142,6 +1141,6 @@ def _draft_rules(m: AppModel, goal: dict[str, Any]) -> None:
             desk.start(
                 m,
                 "business_rules",
-                "Reading it and drafting rules…",
+                "Drafting rules…",
                 lambda _: m.draft_business_rules(kind, text, ref),
             )

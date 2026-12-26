@@ -335,7 +335,7 @@ def test_one_press_updates_core_and_then_the_modules(app_env, monkeypatch) -> No
     monkeypatch.setattr(type(_live().runtime), "run_status", lambda self, run_id: dict(state), raising=False)
     at.button(key="apply_core").click().run()
     assert not at.exception, at.exception
-    assert any("Gaia is being updated" in t.value for t in at.markdown)
+    assert any("Update in progress" in t.value for t in at.markdown)
     assert not [b for b in at.button if b.key in ("apply_core", "apply_mods")]
     assert _live().runtime.triggered[-1] == ("gaia-core-setup", None)
     app_env.store.raw_query("UPDATE gaia_install SET migration_version = 999 WHERE module = 'core'")
@@ -749,7 +749,7 @@ def test_putting_the_defaults_back_leaves_what_was_empty_at_first(app_env) -> No
     at.number_input(key="ql_z").set_value(5.0).run()
     _save(at, "modules")
     assert at.checkbox(key="dflt_modules_governance_clear_groups").value is False
-    assert "putting it back clears it" in _see(at)
+    assert "Resetting them clears" in _see(at)
     at.button(key="reset_modules").click().run()
     assert not at.exception, at.exception
     cfg = _live().cfg
@@ -841,7 +841,7 @@ def test_the_last_admin_is_told_before_the_last_press(app_env, monkeypatch) -> N
     at = _settings_app(app_env, "roles")
     who = app_env.admin_principal()
     at.button(key=f"person_{who}").click().run()
-    assert "can't lose every role" in _see(at)
+    assert "must keep at least one role" in _see(at)
     assert not any(b.key == f"per_{who}_out" for b in at.button)
     at.checkbox(key=f"per_{who}_admin").uncheck().run()
     assert any("only admin who can sign in" in x.value for x in at.error)
@@ -873,7 +873,7 @@ def test_try_again_says_which_job_looks_and_that_it_runs(app_env, monkeypatch) -
     at.button(key="scope_try").click().run()
     assert not at.exception, at.exception
     assert [c[0] for c in calls] == ["gaia-core-discover"]
-    assert "looks again by itself when it's done" in _see(at)
+    assert "updates when it finishes" in _see(at)
 
 
 def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
@@ -884,11 +884,11 @@ def test_save_for_a_persons_roles_says_what_is_missing(app_env) -> None:
     save = at.button(key=f"per_{group}_save")
     assert not save.disabled
     save.click().run()
-    assert any("Nothing has changed yet" in w.value for w in at.warning)
+    assert any("No changes yet" in w.value for w in at.warning)
     at = _settings_app(app_env, "roles")
     at.button(key="people_add").click().run()
     at.button(key="per_new_save").click().run()
-    assert any("Pick a person or group first" in w.value for w in at.warning)
+    assert any("Choose a person or group first" in w.value for w in at.warning)
     assert app_env.store.select("gaia_roles") == before
 
 
@@ -988,7 +988,7 @@ def test_a_new_area_starts_with_someone_who_answers(app_env) -> None:
     at.button(key="own_add").click().run()
     assert not at.exception, at.exception
     helpers = next(x for x in at.multiselect if x.label == "Helpers")
-    assert helpers.value == [app_env.admin_principal()] and "Gaia put you here" in _see(at)
+    assert helpers.value == [app_env.admin_principal()] and "You were added by default" in _see(at)
 
 
 def test_areas_someone_owns_are_said_in_one_line() -> None:

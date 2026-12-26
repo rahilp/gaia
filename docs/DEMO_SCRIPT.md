@@ -327,7 +327,7 @@ Each act has the same parts: **Goal**, **Clicks**, **Say**, **They see**, **Wow*
   Model calls go only to the serving endpoints you name in Settings → Models and budget.
 - *Which model?* Whichever endpoints you approve. GAIA logs every call with tokens and cost.
 
-**If it fails.** Home shows "Gaia hasn't found your tables yet": discovery didn't run. Switch to the local
+**If it fails.** Home shows "No tables found yet": discovery didn't run. Switch to the local
 backup and start job 1 for next time.
 
 ---
@@ -844,7 +844,7 @@ the settings history.
 - *Can we start with just Core?* Yes. Modules install in order: Core, then Mapping, Quality, Pipelines
   (needs Mapping) and KPIs.
 
-**If it fails.** "Only Gaia admins see settings": you're signed in without the admin role. Show the local
+**If it fails.** "Only Gaia admins can view settings": you're signed in without the admin role. Show the local
 backup as `gaia-admin@insightglobal.example`.
 
 ---
@@ -936,7 +936,7 @@ log is intact, without seeing a single data value. Aim it at internal audit and 
   set **From (UTC)** to yesterday, or press **Clear filters**.
 - **Is the log intact?** says *Not yet* or **Seals** is 0: the nightly jobs haven't run since the reset (2.3
   step 12). Say it runs every night and seals rows once they are 6 hours old.
-- "Couldn't record this view, so nothing is shown.": GAIA couldn't write the access log row, so it shows
+- "This view could not be recorded, so nothing is shown.": GAIA couldn't write the access log row, so it shows
   nothing. That's deliberate. Switch to the local backup.
 - **Evidence pack (zip)** is slow: it builds on click. Talk through the list above while it runs.
 

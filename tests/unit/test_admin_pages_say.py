@@ -36,8 +36,8 @@ def test_exceptions_say_if_they_are_a_problem_here() -> None:
     def m(two: bool) -> Any:
         return SimpleNamespace(g=SimpleNamespace(cfg=SimpleNamespace(review=SimpleNamespace(two_people=two))))
 
-    assert "allowed here" in audit_page._why_listed(m(False))
-    assert "asks for two people" in audit_page._why_listed(m(True))
+    assert "allowed because two-person approval is off" in audit_page._why_listed(m(False))
+    assert "Two-person approval is on" in audit_page._why_listed(m(True))
 
 
 # --- errors in the app log -----------------------------------------------------------------------------------

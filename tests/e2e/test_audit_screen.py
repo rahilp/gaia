@@ -73,7 +73,7 @@ def test_admin_sees_the_audit_log(app_env) -> None:
 
 def test_others_are_refused(app_env) -> None:
     at = _run("Audit", "data-engineers@crunchyfit.example")
-    assert any("Only auditors, admins and people with the security role" in i.value for i in at.info)
+    assert any("Only auditors, admins and security approvers" in i.value for i in at.info)
     assert app_env.store.select("gaia_audit_log", {"action": "denied:audit_view"})
     assert not app_env.store.select("gaia_access_log", {"purpose": "audit_view"})
 
@@ -191,8 +191,8 @@ def test_an_accepted_finding_leaves_the_list_and_the_last_one_starts_the_check(a
     at.button(key="ack_go").click().run()
     assert not at.exception, at.exception
     assert len(started()) == 1  # nobody has to press Check the log now
-    assert "Gaia is checking the whole log now" in at.toast[0].value
-    assert "All are accepted now. Once the next check passes, Gaia seals what is due." in says(at)
+    assert "The whole log is being checked" in at.toast[0].value
+    assert "All are now accepted. New entries are sealed once the next check passes." in says(at)
     assert "The log matches its seals" not in says(at) and "The log is intact" not in says(at)
     assert not [b for b in at.button if b.key == "ack_go"]
     assert len(app_env.store.select("gaia_audit_log", {"action": "acknowledge"})) == 2
@@ -238,7 +238,7 @@ def test_auditor_sees_no_admin_actions_but_can_check_and_download(app_env) -> No
     at.button(key="arch_check").click().run()
     assert not at.exception, at.exception
     assert not at.error, [e.value for e in at.error]
-    assert any("every file matches" in s.value for s in at.success)
+    assert any("all files match" in s.value for s in at.success)
     row = app_env.store.select("gaia_audit_log", {"action": "archive_verify"})[-1]
     assert row["outcome"] == "ok" and row["actor"] == AUDITOR
     assert any(b.label == "Download everything" for b in at.get("download_button"))

@@ -262,7 +262,11 @@ def test_a_question_for_the_data_is_told_no_without_ai(q: str) -> None:
     """The button says Ask Gaia, so people will ask it for numbers (D-282)."""
     m = Model(RuntimeError("asked"))
     got = ask(m, q)
-    assert got.text.startswith("No. It explains Gaia") and "can't see your tables" in got.text and not m.seen
+    assert (
+        got.text.startswith("No. It explains how to use Gaia")
+        and "can't see your tables" in got.text
+        and not m.seen
+    )
 
 
 @pytest.mark.parametrize(

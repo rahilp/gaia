@@ -179,7 +179,7 @@ def test_the_audit_page_says_it_in_words() -> None:
     from gaia.ui import audit_page
 
     row = {"action": "written_before_change", "entity_type": "kpi", "reason": items.WRITTEN_BEFORE}
-    assert audit_page.said(row).startswith("Recorded what Gaia had already written for ")
+    assert audit_page.said(row).startswith("Recorded earlier publishing of ")
     assert "written_before" not in audit_page.said(row)
 
 

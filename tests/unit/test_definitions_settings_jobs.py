@@ -351,7 +351,7 @@ def test_a_run_opens_with_what_it_did(g: Any, monkeypatch: Any) -> None:
     at.button(key="run_open_0").click().run()
     assert not at.exception, at.exception
     page = " ".join(x.value for x in at.markdown)
-    assert "New tables" in page and "`a.b.c`" in page and "1 thing couldn't be done" in page
+    assert "New tables" in page and "`a.b.c`" in page and "1 item failed" in page
 
 
 # Lists that pick only what they show ------------------------------------------------------------------------

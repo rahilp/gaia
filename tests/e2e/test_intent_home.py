@@ -108,7 +108,7 @@ def test_a_goal_gaia_is_not_sure_about_still_gets_a_plan(gaia_local, tmp_path, m
         next(b for b in at.button if b.label == "Plan it").click().run()
         assert not at.exception, at.exception
         page = _text(at)  # it asks something, so the steps only help
-        assert "Steps that can help" in page and "What Gaia has for your question" in page
+        assert "Steps that can help" in page and "Related to your question" in page
         assert "All done" not in page and "Gaia’s best guess is" in " ".join(i.value for i in at.info)
         kind = next(x for x in at.selectbox if x.label == "Kind of goal")
         assert kind.value is not None and len(next(x for x in at.multiselect).options) > 1

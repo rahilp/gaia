@@ -45,8 +45,7 @@ def panel(m: AppModel) -> None:
         if not rows:
             nothing(
                 "systems",
-                "None yet. Gaia drafts the setup for systems Databricks has a ready-made connector for, and writes "
-                "a handoff for the rest.",
+                "No systems added yet.",
             )
             return
         with st.container(key="thead_psrc_sys"):
@@ -87,7 +86,7 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
         if r.get("arrived"):
             meta(f"{r['arrived'][0]} of {r['arrived'][1]} tables are in Databricks.")
         elif whole:
-            meta("It copies whole schemas, so Gaia can't say how many tables to expect.")
+            meta("The connector copies whole schemas, so the number of tables is unknown.")
         if r.get("pr_url"):
             st.link_button("Open the pull request", str(r["pr_url"]), icon=":material/open_in_new:")
 
@@ -121,17 +120,18 @@ def _create(m: AppModel, r: dict[str, Any]) -> None:
         )
     if st.session_state.get(f"sysmiss_{sid}") and not mine:  # said now, not after the job has waited its turn
         st.warning(
-            f"Gaia finds no connection {ui._plain(str(r['connection_name']))} in Databricks, so nothing was started. An admin "
-            "adds it and signs in there, then runs the grants listed in the setup. Then press the button again."
+            f"Connection {ui._plain(str(r['connection_name']))} was not found in Databricks, so "
+            "nothing was started. Ask an admin to add it, sign in there and run the grants listed in "
+            "the setup. Then try again."
         )
-        if st.button("It's there, start it anyway", key=f"sysany_{sid}"):
+        if st.button("The connection exists, start anyway", key=f"sysany_{sid}"):
             _go(m, sid)
 
 
 def _go(m: AppModel, sid: str) -> None:
     st.session_state.pop(f"sysmiss_{sid}", None)
     ui._run().clear()
-    ui._pipe_request(m, sid, "connect", {}, "Approved. Gaia is carrying it out.")
+    ui._pipe_request(m, sid, "connect", {}, "Approved. Creating it in Databricks.")
 
 
 # -- the form ------------------------------------------------------------------------------------------------
@@ -177,14 +177,14 @@ def _suggest(m: AppModel, name: str) -> None:
 def _form(m: AppModel, req: dict[str, Any]) -> None:
     known = m.connectors()
     text(
-        "Tell Gaia what it is and what to copy. Don't type a password or key here: the login goes into Databricks."
+        "Describe the system and what to copy. Don't enter a password or key: sign-in happens in Databricks."
     )
     a, b = st.columns(2)
     name = a.text_input(
         "Name", req.get("name", ""), key="sf_name", placeholder="Claims database", disabled=bool(req)
     )
     system = b.text_input(
-        "What kind of system is it?",
+        "System type",
         req.get("system", ""),
         key="sf_system",
         placeholder="Oracle, Salesforce, an in-house app",
@@ -193,7 +193,7 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
         _suggest(m, name)
     guess = m.match_system(system)
     ways = [AUTO, *known, TEAM]
-    labels = {AUTO: "Let Gaia decide", TEAM: "My data team brings it in"}
+    labels = {AUTO: "Choose automatically", TEAM: "My data team loads it"}
     way = st.selectbox(
         "How to connect it",
         ways,
@@ -211,8 +211,10 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
         req.get("lands_in", ""),
         key="sf_lands",
         placeholder="catalog.schema",
-        help="A schema for raw copies. Keep it apart from tables people already use. If it isn't there yet, the "
-        "setup says who creates it.",
+        help=(
+            "A schema for raw copies, separate from tables already in use. If it doesn't exist, the "
+            "setup says who creates it."
+        ),
     )
     connection = ""
     if c and kind != "mounted":
@@ -231,15 +233,15 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
     method = "schedule"
     if c and c.change_log:
         how = st.radio(
-            "How to read it",
+            "How to read changes",
             ["schedule", "change_log"],
             1 if req.get("method") == "change_log" else 0,
             format_func=lambda x: {
-                "schedule": "Look for changed rows on a schedule",
+                "schedule": "Check for changed rows on a schedule",
                 "change_log": "Follow the database's change log",
             }[x],
             key="sf_method",
-            help="The change log catches deleted rows, but a second pipeline runs all day.",
+            help="The change log also catches deleted rows, but needs a second pipeline that runs all day.",
         )
         method = str(how)
     rows = _tables(kind, c.thing if c else "table")
@@ -254,7 +256,7 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
             format_func=lambda x: ui.SCHEDULES.get(x, _words(x)),
             key="sf_cron",
             accept_new_options=True,
-            help="Pick one, or type a Quartz cron expression.",
+            help="Choose one, or enter a Quartz cron expression.",
         )
         zone = b.selectbox(
             "Time zone",
@@ -266,10 +268,10 @@ def _form(m: AppModel, req: dict[str, Any]) -> None:
     note = req.get("note", "")
     if not c:
         note = st.text_area(
-            "What the data team should know",
+            "Notes for the data team",
             note,
             key="sf_note",
-            placeholder="Who owns it, how people get data out of it today, how fresh it has to be",
+            placeholder="Who owns it, how data is extracted today, how fresh it has to be",
         )
     if not st.button("Draft the setup", type="primary", key="sf_go"):
         return
@@ -312,20 +314,23 @@ def _words(cron: str) -> str:
 
 def _verdict(g: Any) -> None:
     if g.connector and g.sure:
-        st.info(f"Databricks has a ready-made connector for {g.connector.name}. Gaia drafts the setup.")
+        st.info(f"Databricks has a connector for {g.connector.name}. Gaia drafts the setup.")
     elif g.connector:
         st.warning(
-            f"This may be {g.connector.name}. If it is, choose it above. If not, choose your data team."
+            f"This may be {g.connector.name}. If so, choose it above. Otherwise, choose your data team."
         )
     elif g.by_hand:
         st.info(
-            f"Databricks has a ready-made connector for {g.by_hand}, but Gaia doesn't draft it. Gaia writes a handoff "
-            "for the engineer who sets it up."
+            f"Databricks has a connector for {g.by_hand}, but Gaia can't draft its setup. Gaia writes "
+            "a handoff for the engineer instead."
         )
     else:
         st.info(
             g.say
-            or "Gaia knows no ready-made connector for this. It writes a handoff for your data team instead."
+            or (
+                "No Databricks connector is known for this system. Gaia writes a handoff for your data "
+                "team instead."
+            )
         )
 
 
@@ -358,17 +363,17 @@ def _tables(kind: str, thing: str) -> list[dict[str, Any]]:
             ),
             "changed_by": col.TextColumn(
                 "Changed-at column",
-                help="A date or number that goes up whenever a row changes.",
+                help="A date or number that increases whenever a row changes.",
                 default="",
             ),
             "keep": col.SelectboxColumn("Keep", options=list(KEEP), default="Latest rows"),
             "deleted_when": col.TextColumn(
                 "Deleted when",
-                help="A condition that marks a deleted row, like is_deleted = true.",
+                help="A condition that marks a deleted row, such as is_deleted = true.",
                 default="",
             ),
             "lands_as": col.TextColumn(
-                "Name in Databricks", help="Empty: Gaia makes one from the table's name.", default=""
+                "Name in Databricks", help="Leave empty to use a name based on the table's name.", default=""
             ),
         },
     )
