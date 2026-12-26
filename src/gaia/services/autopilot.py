@@ -26,7 +26,7 @@ from typing import Any
 
 from gaia.domain.enums import ActorType
 from gaia.domain.scrub import scrub_error
-from gaia.services import items
+from gaia.services import items, job_state
 from gaia.services.container import Gaia
 
 log = logging.getLogger(__name__)
@@ -259,6 +259,12 @@ def _running(g: Gaia, *jobs: str) -> bool:
     return False
 
 
+def _busy(g: Gaia, job: str, params: dict[str, str] | None = None) -> bool:
+    """Queued or running, as far as anyone knows. Gaia's own record starts minutes after a run is asked for, and a
+    second start in between would do the same work twice, or be refused."""
+    return _running(g, job) or job_state.state(g, job, params, fresh=True).busy
+
+
 def _count(g: Gaia, item_type: str, statuses: tuple[str, ...] | None = None) -> int:
     t = items.ITEM_TYPES[item_type]
     if not g.store.table_exists(t.table):
@@ -451,16 +457,21 @@ def start_due(g: Gaia, *, actor: str, actor_type: ActorType = ActorType.USER) ->
     for d in due(g):
         # One start of a job per pass, and none while it runs: the platform skips a second run of a job
         # that takes one at a time, and a skipped start must not be remembered as done.
-        if d.key in seen or d.job in started or _running(g, d.job):
+        if d.key in seen or d.job in started:
             continue
-        try:
-            run_id = g.runtime.trigger_job(d.job, d.params) if d.params else g.runtime.trigger_job(d.job)
-            why_not = None if run_id else "the job isn't deployed"
-        except Exception as e:
-            log.warning("couldn't start %s on its own: %s", d.job, scrub_error(e, 200))
-            run_id, why_not = None, f"it couldn't be started: {scrub_error(e, 200)}"
-        if run_id and _skipped(g, run_id):
-            why_not = "Databricks skipped the run because another run of the job was going"
+        with job_state.board(g).starting:  # a person may press the button of the same job right now
+            if _busy(g, d.job, d.params):
+                continue
+            try:
+                run_id = g.runtime.trigger_job(d.job, d.params) if d.params else g.runtime.trigger_job(d.job)
+                why_not = None if run_id else "the job isn't deployed"
+            except Exception as e:
+                log.warning("couldn't start %s on its own: %s", d.job, scrub_error(e, 200))
+                run_id, why_not = None, f"it couldn't be started: {scrub_error(e, 200)}"
+            if run_id and _skipped(g, run_id):
+                why_not = "Databricks skipped the run because another run of the job was going"
+            if run_id and not why_not:
+                job_state.note_start(g, d.job, run_id, d.params, actor)
         if why_not:
             _wait(g, d.key, d.job, why_not, actor, actor_type)
             seen.add(d.key)
@@ -668,7 +679,7 @@ def has_work(g: Gaia) -> bool:
         return False
     waiting = _waiting(g)
     seen = {str(r["entity_id"]) for r in _started(g)} | waiting
-    if any(d.key not in seen and not _running(g, d.job) for d in due(g)):
+    if any(d.key not in seen and not _busy(g, d.job, d.params) for d in due(g)):
         return True
     from gaia.services import second_opinion
 

@@ -65,6 +65,16 @@ def test_the_help_names_only_what_is_on_a_screen() -> None:
         ("can other people see our customers' emails?", "Governance", "until a mask"),
         ("my job failed", "Run", "Gaia already tried again"),
         ("what is this page?", "Quality", PAGES["Quality"].what),
+        ("I approved the wrong thing, how do I undo?", "Column meanings", "It works for an hour"),
+        ("I pressed the wrong button", "Column meanings", "**Undo**"),
+        ("Can I undo it?", "Governance", "**Propose removing it**"),
+        ("Is my data sent outside our company?", "Home", "**Models and budget**"),
+        ("does our data leave databricks", "Settings", "ask your Databricks admin"),
+        ("how much does it cost", "Home", "Databricks bill"),
+        ("how do I add a person?", "Home", "**Add someone**"),
+        ("how do I log out?", "Home", "no sign-out of its own"),
+        ("can I use it on my mobile", "Column meanings", "phone's browser"),
+        ("what happens after I approve", "Column meanings", "within minutes"),
     ],
 )
 def test_the_written_help_answers(asked: str, page: str, has: str) -> None:
@@ -74,6 +84,18 @@ def test_the_written_help_answers(asked: str, page: str, has: str) -> None:
 
 def test_what_the_help_does_not_cover_is_said() -> None:
     assert svc.written("what is the weather in Paris?", "Home", GUIDE).how == "none"
+
+
+def test_no_answer_is_a_raw_table() -> None:
+    """A question about phones once got the source of a table in the guide."""
+    assert "|" in GUIDE and not [p.title for p in svc.passages(GUIDE) if "|---" in p.text]
+    masks = next(p for p in svc.passages(GUIDE) if "Column mask: People outside" in p.text)
+    assert help_panel.rich(masks.text).count("<li>") >= 5
+
+
+def test_what_is_this_is_answered_from_the_page_with_ai_on() -> None:
+    m = Model({"found": False, "answer": "", "used": []})
+    assert ask(m, "what is this?", "Quality").title == "Data quality" and not m.seen
 
 
 # The chat ---------------------------------------------------------------------------------------------------

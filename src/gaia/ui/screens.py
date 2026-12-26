@@ -62,7 +62,7 @@ from gaia.ui import (
     redraw,
     shell,
 )
-from gaia.ui.layout import button_row
+from gaia.ui.layout import bring_into_view, button_row
 from gaia.ui.model import (
     CODEGEN_INPUTS,
     PUBLISH_JOB,
@@ -770,6 +770,7 @@ def _genie_url(m: AppModel) -> str:
 
 def _caught_up(m: AppModel, c: dict[str, Any]) -> None:
     """Nothing waits for this person: say so, and offer the two things people do next (D-176)."""
+    from gaia.ui import handoff
     from gaia.ui.intent import intent_panel
 
     # someone who only looks: no drafts will ever wait for them, and they can't start work
@@ -800,6 +801,13 @@ def _caught_up(m: AppModel, c: dict[str, Any]) -> None:
                 type="primary",
                 on_click=lambda: st.session_state.update(home_new=True),
             )
+        # everything is described and nothing else is on: what Gaia can do next would never be said
+        if (
+            m.is_admin()
+            and set(m.installed()) <= {"core"}
+            and row.button("Pick what you want help with", key="home_modules")
+        ):
+            handoff.go("Settings", {"section": "modules", "quiet": True}, _pages())
         if not looks and "Run" in _pages() and row.button("See what ran", key="home_ran"):
             st.switch_page(_pages()["Run"])
         if url := _genie_url(m):
@@ -4146,6 +4154,17 @@ def _description_panel(m: AppModel, aid: str) -> None:
             help="Read it, or retire it if it is wrong",
         ):
             _open_item("table_key", d["key_id"])
+        elif (
+            d.get("key_waits")
+            and not d.get("key_id")
+            and st.button(
+                "Decide the key",
+                key=f"desc_key_waits_{aid}",
+                type="tertiary",
+                help="Approve the key Gaia suggests, or reject it",
+            )
+        ):
+            _open_item("table_key", d["key_waits"])
         if not d["can_edit"]:
             return
         decides = (
@@ -7272,6 +7291,13 @@ def _plain(name: str) -> str:
     return re.sub(r"([\\`*_\[\]~])", r"\\\1", name)
 
 
+# said wherever the script for reading tables is shown: MODIFY looks like more than Gaia does with it
+MODIFY_WHY = (
+    "The script asks for MODIFY, because Databricks lets nobody write a description without it. MODIFY would also "
+    "allow changing rows. Gaia changes rows only in a table you ask it to fill, after someone approves the code."
+)
+
+
 def _scope_waiting(m: Any, waiting: list[str]) -> None:
     if not waiting:
         return
@@ -7294,10 +7320,13 @@ def _scope_waiting(m: Any, waiting: list[str]) -> None:
             if still is not None:
                 st.toast("Gaia can read them now.")
             _reload()
+    if st.session_state.pop("_scope_script", False):
+        bring_into_view("notestrip_grants")
     if m.is_admin():
         with st.expander("The script that gives Gaia access", icon=":material/key:"):
             st.caption(
-                "It lets Gaia read these tables and write their descriptions. Gaia doesn't run it itself."
+                f"It lets Gaia read these tables and write their descriptions. {MODIFY_WHY} Gaia doesn't run the script "
+                "itself."
             )
             try:
                 grant_reach(m, [f"{w}.*" for w in waiting])
@@ -7414,6 +7443,7 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
             f"Gaia can't read {', '.join(p['needs_grants'])} yet. A catalog admin runs these grants; Gaia runs "
             "nothing itself."
         )
+        st.caption(MODIFY_WHY)
         grant_reach(m, p["new_patterns"], exc)
         st.code(m.grant_script(p["new_patterns"], exclude=exc), language="sql")
         pats = list(p["new_patterns"])
@@ -7438,6 +7468,8 @@ def _scope_preview(m: Any, inc: list[str], exc: list[str]) -> tuple[dict[str, An
 def _commit_scope(m: Any, inc: list[str], exc: list[str], p: dict[str, Any], note: str) -> None:
     if _guard(m.save_scope, inc, exc, note) is None:
         return
+    if p["needs_grants"]:  # what to do about it stands above the list, often out of sight
+        st.session_state["_scope_script"] = True
     if p["added"] and not p["needs_grants"]:  # look at the new tables now, not tonight
         with contextlib.suppress(Exception):  # the scope is saved either way; the nightly run picks it up
             if m.start_job("gaia-core-discover", again=True):

@@ -456,6 +456,25 @@ def test_install_refusal_shows_only_the_real_reason(app_env) -> None:
     assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
 
 
+def test_modules_come_with_a_place_to_write_and_one_message_when_it_is_missing(app_env, monkeypatch) -> None:
+    over = _live().cfg
+    monkeypatch.setattr(over.mapping, "target_schema", "")
+    monkeypatch.setattr(over.pipelines, "prod_schema", "")
+    at = _settings_app(app_env, "modules")
+    at.toggle(key="mod_mapping").set_value(True).run()
+    at.toggle(key="mod_pipelines").set_value(True).run()
+    assert not at.exception, at.exception
+    boxes = {k: next(x for x in at.selectbox if x.key == k) for k in ("first_mapping", "first_pipelines")}
+    assert [x.value for x in boxes.values()] == ["gaia_demo.curated", "gaia_demo.curated_prod"]
+    for x in boxes.values():
+        x.set_value("")
+    at.button(key="save_modules").click().run()
+    said = [x.value for x in at.markdown if "Say where Gaia may write first" in x.value]
+    assert len(said) == 1 and "Mapping" in said[0] and "Pipelines" in said[0]
+    assert not at.error and not any("install Mapping first" in x.value for x in at.markdown)
+    assert not app_env.store.select("gaia_audit_log", {"entity_type": "module", "action": "install"})
+
+
 def test_install_starts_the_module_setup_job(app_env, monkeypatch) -> None:
     at = _settings_app(app_env, "modules")
     calls = _spy(monkeypatch, "trigger_job")
