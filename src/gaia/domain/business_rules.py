@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 
+import sqlglot
 from pydantic import BaseModel, Field, field_validator
+from sqlglot import exp
 
 BusinessRuleType = Literal["derivation", "classification", "filter", "precedence", "code_map", "validation"]
 RuleOrigin = Literal["existing_code", "query_history", "workshop_notes", "ai_proposed", "typed"]
@@ -21,6 +24,16 @@ _BLANK_VALUE = re.compile(
 )
 _BRACED = re.compile(r"\{([^{}]*)\}")
 _INPUT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def readable(sql: Any, inputs: Any) -> str:
+    """The SQL of a rule for people to read: ``{amt}`` is the column it stands for, or its name when none is set."""
+    try:
+        got = json.loads(inputs) if isinstance(inputs, str) else inputs or []
+    except ValueError:
+        got = []
+    columns = {str(i.get("name")): str(i.get("column") or "").rpartition(".")[2] for i in got or []}
+    return _INPUT.sub(lambda x: columns.get(x[1]) or x[1], str(sql or ""))
 
 
 class RuleInput(BaseModel):
@@ -69,7 +82,10 @@ class BusinessRule(BaseModel):
             if re.fullmatch(r"[A-Za-z_]\w*(?:[ -]+\w+)+", t.strip())  # {Customer Status}: words, not a regex
         ]
         if missing:
-            out.append(f"inputs used in the SQL but not declared: {', '.join(missing)}")
+            out.append(
+                f"Gaia doesn't know which column {' and '.join(f'{{{x}}}' for x in missing)} in the SQL stands for. "
+                "Write the column itself, with its table, like orders.total"
+            )
         return out
 
 
@@ -115,3 +131,57 @@ def expand(expression_sql: str, bindings: dict[str, str]) -> str:
         return f"({bindings[name]})"
 
     return _INPUT.sub(sub, expression_sql)
+
+
+_MUST = re.compile(
+    r"\b(?:must|shall|should|cannot|can't|may not|has to|have to|needs?|requires?|(?:is|are) required)\b",
+    re.I,
+)
+_WHEN = re.compile(r"\b(?:when|whenever|if|once|while|where)\b", re.I)
+
+
+def _which_rows(statement: str) -> str:
+    """The part of a sentence that says which rows it is about: "Completed trips" of "Completed trips must have a
+    driver", "when it is completed" of "a trip needs a driver when it is completed". Empty when it says none."""
+    if must := _MUST.search(statement):
+        after = statement[must.end() :]
+        when = _WHEN.search(after)
+        return statement[: must.start()] + (f" {after[when.start() :]}" if when else "")
+    clause = re.match(r"\s*(?:when|whenever|if|once)\b[^,]*,", statement, re.I)
+    return clause[0] if clause else ""
+
+
+def true_elsewhere(statement: str, expression_sql: str) -> str | None:
+    """The SQL of "when A then B" written as ``A AND B``, corrected: rows where A is false don't break the rule.
+    None when it isn't that. A is a comparison with a word that the sentence uses to say which rows it is about,
+    so "every order must be in EUR and have a customer" stays as it is."""
+    about = _which_rows(statement).lower()
+    if not about:
+        return None
+    try:
+        tree = sqlglot.parse_one(_INPUT.sub(r"in__\1", expression_sql), dialect="databricks").unnest()
+    except Exception:
+        return None
+    if not isinstance(tree, exp.And):
+        return None
+
+    def names_the_rows(n: exp.Expr) -> bool:
+        n = n.unnest()
+        said = [n.expression] if isinstance(n, exp.EQ) else n.expressions if isinstance(n, exp.In) else []
+        return bool(said) and all(
+            isinstance(x, exp.Literal)
+            and x.is_string
+            and re.search(rf"(?<!\w){re.escape(x.name.lower())}(?!\w)", about)
+            for x in said
+        )
+
+    parts = list(tree.flatten(unnest=False))  # "B OR C" keeps its brackets
+    when = [p for p in parts if names_the_rows(p)]
+    then = [p for p in parts if not any(p is w for w in when)]
+    if not when or not then:
+        return None
+
+    def text(some: list[exp.Expr]) -> str:
+        return re.sub(r"\bin__(\w+)", r"{\1}", " AND ".join(p.sql(dialect="databricks") for p in some))
+
+    return f"CASE WHEN {text(when)} THEN {text(then)} ELSE TRUE END"

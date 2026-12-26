@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from streamlit.testing.v1 import AppTest
 
 from gaia.services import items, job_state, schedules
 from gaia.services.job_state import DONE, FAILED, NEVER, QUEUED, RUNNING
@@ -263,3 +265,101 @@ def test_a_run_that_waits_for_a_place_isnt_called_running(g, monkeypatch) -> Non
     assert not s.waits and s.began == NOW + timedelta(minutes=7) and "Running" in job_status.chip(s)
     # when it should be done counts from when it began
     assert "11:08" in job_status.how_long(m, s, now=NOW + timedelta(minutes=7, seconds=5))
+
+
+def test_a_setting_saved_by_someone_else_does_not_lose_what_a_person_waits_for(monkeypatch) -> None:
+    """Seen live: an admin saved a setting while Gaia wrote somebody's KPI. Gaia was built again, the draft went with
+    the old one, and the page showed neither a result nor an error."""
+    from gaia.ui import desk, screens
+
+    monkeypatch.setattr(desk, "QUICK", 0.01)
+    monkeypatch.setattr(screens, "config_from_env", lambda: None)
+    monkeypatch.setattr(screens, "build_app_gaia", lambda _: SimpleNamespace(extras={}))
+    screens._gaia.clear()
+    screens._desk.clear()
+    try:
+
+        def person() -> Any:
+            return SimpleNamespace(g=screens._gaia(), actor=SimpleNamespace(name="ann@x.example"))
+
+        hold = threading.Event()
+        before = person()
+        desk.start(before, "draft_kpi", "Writing", lambda _: hold.wait(5) and "SUM(a)", quiet=True)
+        screens._gaia.clear()  # what saving a setting does
+        after = person()
+        assert after.g is not before.g and desk.going(after, "draft_kpi")
+        hold.set()
+        for _ in range(100):
+            if not desk.going(after, "draft_kpi"):
+                break
+            time.sleep(0.02)
+        got: list[str] = []
+        desk.take(after, "draft_kpi", got.append)
+        assert got == ["SUM(a)"]
+    finally:
+        screens._gaia.clear()
+        screens._desk.clear()
+
+
+def _watch_page() -> None:
+    import sys
+
+    import streamlit as st
+
+    from gaia.ui import desk, job_status
+
+    f = sys.modules["fake_watch"]
+    f.draws.append(1)
+    if st.button("Retire it"):
+        f.pressed.append(1)
+    if f.work.going or not f.shown:
+        desk._watch(f.work)
+    else:
+        job_status.watch(f.m, {"gaia-core-publish": None})
+
+
+def test_news_never_draws_the_page_again_by_itself(monkeypatch) -> None:
+    """Seen live: numbers that arrived, or a publish run that began, closed the open Retire box and lost the click."""
+    from gaia.ui import desk, redraw
+
+    mod: Any = ModuleType("fake_watch")
+    signature = iter(range(1000))  # another state each time somebody looks
+    mod.m = SimpleNamespace(
+        g=SimpleNamespace(extras={}),
+        actor=SimpleNamespace(name="ann@x.example"),
+        job_signature=lambda jobs: next(signature),
+    )
+    mod.work, mod.shown, mod.draws, mod.pressed = desk.Work("n", "Working", "KPIs"), False, [], []
+    mod.work.ended = time.time()
+    monkeypatch.setitem(sys.modules, "fake_watch", mod)
+    at = AppTest.from_function(_watch_page).run()
+    assert not at.exception and mod.draws == [1]  # it says that there is news, and waits
+    assert [b.label for b in at.button] == ["Retire it", "Show it"]
+    at.button[0].click().run()
+    assert mod.pressed == [1] and len(mod.draws) == 2
+    mod.shown = True
+    at.run()
+    assert "There is news on this page." in [x.value for x in at.markdown] and len(mod.draws) == 3
+    at.button(key=next(b.key for b in at.button if b.label == "Show it")).click().run()
+    assert len(mod.draws) == 4  # drawn again, once somebody (or the browser, when nobody is busy) asks for it
+    # while a draft this person asked for is being written, nothing offers to draw the page
+    mine = desk.Work("draft_kpi", "Writing", "KPIs")
+    mod.m.g.extras["desk"].work[("ann@x.example", "draft_kpi")] = mine
+    assert "Show it" not in [b.label for b in at.run().button]
+    mine.quiet = True
+    assert "Show it" in [b.label for b in at.run().button]
+    for busy in ("stPopoverBody", "stDialog", "data-typed", "textarea"):  # what the browser waits for
+        assert busy in redraw._PRESS
+
+
+def test_work_gaia_starts_itself_does_not_draw_the_page_again(monkeypatch) -> None:
+    from gaia.ui import desk
+
+    drawn: list[str] = []
+    monkeypatch.setattr(desk, "QUICK", 0.01)
+    monkeypatch.setattr(desk, "st", SimpleNamespace(session_state={}, rerun=lambda: drawn.append("again")))
+    m = SimpleNamespace(g=SimpleNamespace(extras={}), actor=SimpleNamespace(name="ann@x.example"))
+    desk.start(m, "numbers", "Working out", lambda _: 1, quiet=True)
+    assert not drawn
+    desk.start(m, "asked", "Working", lambda _: 1)
+    assert drawn == ["again"]

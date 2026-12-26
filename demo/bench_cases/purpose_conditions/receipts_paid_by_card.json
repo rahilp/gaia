@@ -1,0 +1,73 @@
+{
+ "purpose": "purpose_conditions",
+ "source": "tests/e2e/test_mapping_picks.py::test_every_condition_of_the_purpose_is_a_filter_or_a_line",
+ "max_tokens": null,
+ "expect": {
+  "must": [
+   "CARD"
+  ],
+  "note": "Only receipts paid by card is written as a filter that keeps TENDER_TYPE = 'CARD'. Receipts from training tills have no column, so that one has no filter_sql."
+ },
+ "context": {
+  "purpose": "Store receipts paid by card, one row for each receipt. Leave out receipts paid any other way. Leave out receipts from training tills.",
+  "target": {
+   "name": "card_receipts",
+   "description": "One row for each receipt.",
+   "columns": [
+    "transaction_id",
+    "sale_date",
+    "total_amount"
+   ]
+  },
+  "filters": [],
+  "hidden_values": "",
+  "sources": [
+   {
+    "asset_id": "gaia_demo.pos.txn_hdr",
+    "columns": [
+     {
+      "business_name": "Transaction ID",
+      "data_type": "bigint",
+      "description": "Transaction ID.",
+      "name": "TXN_ID",
+      "top_values": []
+     },
+     {
+      "business_name": "Business Date",
+      "data_type": "date",
+      "description": "Business Date.",
+      "name": "BUS_DT",
+      "top_values": []
+     },
+     {
+      "business_name": "Total Amount",
+      "data_type": "decimal(12,2)",
+      "description": "Total Amount.",
+      "name": "TOT_AMT",
+      "top_values": []
+     },
+     {
+      "business_name": "Tender Type",
+      "data_type": "string",
+      "description": "Tender Type.",
+      "name": "TENDER_TYPE",
+      "top_values": [
+       {
+        "count": 6388,
+        "value": "CARD"
+       },
+       {
+        "count": 1204,
+        "value": "CASH"
+       },
+       {
+        "count": 448,
+        "value": "ACH"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -123,8 +123,8 @@ Databricks. An admin can also list groups, and choose whether to keep a space pe
 Schedules. If someone deletes the space in
 Databricks, Gaia doesn't make another until an engineer or admin presses **Make it again**.
 
-**Times are UTC.** Every date and time in Gaia is in UTC and says so ("2026-12-18 14:05 UTC"), whatever your
-own time zone.
+**Times are in your own time zone.** The app shows every date and time as your browser's clock does, and names the
+zone ("today, 10:26 EST"). Files you download use UTC.
 
 ## Say what you want (Home)
 
@@ -889,7 +889,7 @@ tick. What starts out empty, like who sees real values, isn't ticked, because pu
 
 ## For auditors
 
-You get the **auditor** role from an admin. You see three pages: **Audit**, **Review item** and **Help**. You
+You get the **auditor** role from an admin. You see three pages: **Audit**, **Review item** and **Help**. With only that role you
 can't change anything, and you never see data values: where an item would show sample values, you see that
 they're withheld. Everything you open is itself recorded.
 
@@ -897,7 +897,7 @@ they're withheld. Everything you open is itself recorded.
 
 | Show | What it lists |
 |---|---|
-| Changes | Every change: who, when (UTC), what they did, to which item, and through the app, the command line or a job. |
+| Changes | Every change: who, when, what they did, to which item, and through the app, the command line or a job. |
 | Data views | Who was shown data values, for which item, and whether they were masked. |
 | Exports | Every download and command-line export, with a fingerprint (sha256) of the file. |
 | AI calls | Every call to the AI model: who asked, for what, which tables and columns it was given, and fingerprints of what was sent and received. The text itself is never stored. |
@@ -907,7 +907,7 @@ they're withheld. Everything you open is itself recorded.
 | App logs | Gaia's own log messages. |
 
 The table shows the main columns; **All columns** shows the rest, such as the reason and what changed (values
-withheld). Filter by dates (UTC days), person, action, module and item, and under **More filters** by kind of item,
+withheld). Filter by dates (whole days in UTC, as in the downloads), person, action, module and item, and under **More filters** by kind of item,
 channel and result. For an action you can also type its name, ending with `*` for "starts with", for example
 `platform:*`. **CSV** and **JSON** give everything that matches, not just the page shown.
 

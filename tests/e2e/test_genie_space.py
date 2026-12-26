@@ -589,8 +589,8 @@ def test_the_publish_step_shows_the_space_and_how_genie_did(g, monkeypatch) -> N
     at = _app(g, monkeypatch)
     words = _words(at)
     assert "Ask in Genie" in words
-    assert "Gaia keeps a Genie space written from approved work: 3 tables and 1 certified KPI." in words
-    assert "Genie got 1 of 2 certified KPI questions right" in words
+    assert "Gaia keeps a Genie space written from approved work: 3 tables and 1 official KPI." in words
+    assert "Genie got 1 of 2 official KPI questions right" in words
     assert "What is Revenue by store?" in words
     (link,) = [b for b in at.get("link_button") if b.proto.label == "Open in Genie"]
     assert link.proto.url == genie.state(g)["url"]
@@ -617,7 +617,7 @@ def test_the_box_says_what_was_left_out_and_lists_each_schema_space(g, monkeypat
     genie.sync(g)
     words = _words(_app(g, monkeypatch))
     assert "2 more approved tables didn't fit in this space." in words and "One space per schema" not in words
-    assert "It keeps the tables certified KPIs use, then the best described." in words
+    assert "It keeps the tables official KPIs use, then the best described." in words
     g.cfg.genie.per_schema = "auto"
     genie.sync(g)
     words = _words(_app(g, monkeypatch))

@@ -3,6 +3,7 @@ that matching made itself (D-211)."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
@@ -21,6 +22,8 @@ from gaia.services.masking import Sensitivity
 from gaia.services.matching import sets
 from gaia.services.matching.check import matcher
 from gaia.services.platform_writes import platform_write
+
+log = logging.getLogger(__name__)
 
 COLUMNS = {
     "match_id": ("Match ID", "identifier", "The same for every record of the same {thing}."),
@@ -85,6 +88,12 @@ def write(g: Gaia, row: Row) -> Row:
     )
     if not g.store.select("gaia_column_meanings", {"asset_id": target.asset_id}, limit=1):
         _describe(g, row, target)  # the first time, and again when that failed
+    from gaia.services.publish import put_back_texts
+
+    try:
+        put_back_texts(g, target.asset_id)  # replacing the table took its approved texts and keys off
+    except Exception as e:  # the table is written; the check for outside changes puts back what is missing
+        log.warning("texts of %s not put back: %s", target.asset_id, scrub_error(e))
     return row
 
 

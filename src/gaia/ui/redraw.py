@@ -3,11 +3,14 @@
 Deleting a widget's key from session state resets it for Python only: the browser keeps showing what was typed, because
 a value is sent to it only when the script sets one. So a forgotten field is drawn once to learn its starting value,
 which the next run then sets.
+
+And draw a page again by itself only when nobody is in the middle of something on it (``when_free``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from typing import Any
 
 import streamlit as st
@@ -22,6 +25,11 @@ def forget(keys: Iterable[str] = (), *, prefixes: tuple[str, ...] = ()) -> None:
     which = {str(k) for k in keys} | ({k for k in known if k.startswith(prefixes)} if prefixes else set())
     was = ss.get(_WAITING) or {}
     ss[_WAITING] = {**was, **{k: ss[k] for k in known if k in which}}
+
+
+def waiting() -> set[str]:
+    """The fields that are about to start again."""
+    return set(st.session_state.get(_WAITING) or ())
 
 
 def drawn(page: Callable[[], None]) -> None:
@@ -59,3 +67,44 @@ def _field(key: str, value: Any) -> bool:
     except Exception:  # another Streamlit version: leave out what could be a button
         pass
     return isinstance(value, str | int | float | list) and not isinstance(value, bool)
+
+
+# Presses "Show it" as soon as no box is open and nobody is typing. A form that was typed in counts until it is sent.
+_PRESS = """
+(() => { const w = window; if (w.gaiaFresh) return;
+document.addEventListener('input', ev => { const f = ev.target.closest && ev.target.closest('[data-testid="stForm"]');
+  if (f) f.dataset.typed = '1'; }, true);
+document.addEventListener('click', ev => { const b = ev.target.closest && ev.target.closest('[data-testid="stFormSubmitButton"]');
+  const f = b && b.closest('[data-testid="stForm"]'); if (f) delete f.dataset.typed; }, true);
+document.addEventListener('keydown', ev => { const f = ev.key === 'Enter' && ev.target.matches && ev.target.matches('input')
+  && ev.target.closest('[data-testid="stForm"]'); if (f) delete f.dataset.typed; }, true);
+const open = '[data-testid="stPopoverBody"], [data-testid="stDialog"], [role="dialog"], [role="listbox"], [data-typed]';
+w.gaiaFresh = setInterval(() => { const b = document.querySelector('[class*="st-key-fresh_"] button');
+  if (!b) return;
+  const at = document.activeElement;
+  if (document.querySelector(open) || (at && at.matches('input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable=true]'))) return;
+  b.click(); }, 300); })();
+"""
+
+
+def when_free(key: str, new: str, wait: bool = False) -> bool:
+    """For a fragment that looks whether something changed: True when the page may be drawn again. Drawing it closes an
+    open box and can lose the click or the text a person is busy with, so the browser asks for it as soon as no box
+    is open and nobody types. Until then a line says what is ``new``, with a button for whoever doesn't want to wait.
+    ``wait``: a draft is still being written, and its end draws the page."""
+    if wait:
+        return False
+    with st.container(key=f"fresh_{key}", horizontal=True, vertical_alignment="center", width="content"):
+        st.markdown(new, width="content")
+        return st.button("Show it", key=f"freshgo_{key}", type="tertiary")
+
+
+def listen() -> None:
+    """The browser's half of ``when_free``. Drawn with the page, because it has to notice what is typed before. One
+    page can watch several jobs, and one script serves them all."""
+    from streamlit.errors import DuplicateWidgetID
+
+    from gaia.ui.layout import run_script
+
+    with suppress(DuplicateWidgetID):  # this run of the page has it already
+        run_script("fresh", _PRESS)

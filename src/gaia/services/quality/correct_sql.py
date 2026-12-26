@@ -1,7 +1,7 @@
 """What a correction does, as SQL (D-209). No reads or writes here.
 
 A corrected table is one SELECT over the loaded table: a layer per approved correction, in the order they were
-approved, each able to change one column. The last column, ``_gaia_original``, maps each corrected column of a
+approved, each able to change one column (a swap: two). The last column, ``_gaia_original``, maps each corrected column of a
 row to the value it was loaded with, so nothing a correction replaced is lost.
 
 Any table must survive this, today and after its next load, so each expression is total: it can't raise on a
@@ -14,6 +14,8 @@ Kinds, with their ``params``:
   rule, kept only where the result obeys it. Holds no values, so it also works for personal data
 - ``fill``: ``{"from": "zip", "blank_text": false}``, a blank takes the one value that column always goes with
 - ``blank``: ``{"guard": <rule>}``, values that break the rule are left blank
+- ``swap``: ``{"with": "ORD_DT", "op": ">=", "near": [0, 30]}``, two dates that were entered the wrong way round
+  change places, only in rows that break the rule, obey it the other way round, and are then a usual time apart
 - ``drop_copies``: ``{"key": ["order_id"]}``, one row is kept of rows that are the same in every column
 """
 
@@ -29,7 +31,7 @@ from gaia.domain.contracts import RuleSpec
 from gaia.services.profiling import _lit, _q
 from gaia.services.quality.compiler import compile_rule
 
-KINDS = ("replace", "tidy", "fill", "blank", "drop_copies")
+KINDS = ("replace", "tidy", "fill", "blank", "swap", "drop_copies")
 ORIGINAL = "_gaia_original"
 RESERVED = "_gaia_"
 NEW = "_gaia_n"
@@ -251,6 +253,39 @@ def layer(schema: TableSchema, source: str, c: Correction) -> tuple[str, str]:
     raise NotCorrectable(f"Gaia doesn't know the correction {c.kind!r}.")
 
 
+OPS = {">=", ">", "<=", "<"}
+
+
+def day_or_time(c: ColumnSchema) -> str | None:
+    """A date in days or a time in seconds, as a number. None for anything else."""
+    kind = c.data_type.lower()
+    if kind.startswith("date"):
+        return f"CAST(datediff({_q(c.name)}, DATE'1970-01-01') AS DOUBLE)"
+    if kind.startswith("timestamp"):
+        return f"CAST(unix_timestamp({_q(c.name)}) AS DOUBLE)"
+    return None
+
+
+def changes(schema: TableSchema, source: str, c: Correction) -> tuple[str, dict[str, str]]:
+    """``layer`` for every kind: (FROM, column -> expression). A swap changes two columns, the others one."""
+    if c.kind != "swap":
+        inner, expr = layer(schema, source, c)
+        return inner, {column_of(schema, c.column).name: expr}
+    a, b = column_of(schema, c.column), column_of(schema, c.params.get("with"))
+    x, y, op = day_or_time(a), day_or_time(b), str(c.params.get("op"))
+    if x is None or y is None or a.data_type.lower() != b.data_type.lower():
+        raise NotCorrectable(f"{a.name} and {b.name} aren't two dates of the same kind any more.")
+    near = [float(n) for n in c.params.get("near") or []]
+    if op not in OPS or len(near) != 2 or a.name == b.name:
+        raise NotCorrectable("Gaia can't tell from this correction which dates to swap.")
+    p, q = _q(a.name), _q(b.name)
+    when = f"NOT ({p} {op} {q}) AND {q} {op} {p} AND ({y} - {x}) BETWEEN {near[0]!r} AND {near[1]!r}"
+    return source, {
+        a.name: f"CASE WHEN {when} THEN {q} ELSE {p} END",
+        b.name: f"CASE WHEN {when} THEN {p} ELSE {q} END",
+    }
+
+
 def comparable(schema: TableSchema) -> bool:
     """Whether two rows can be compared in every column (maps and variants can't be)."""
     bad = ("map<", "variant", "geography", "geometry", "object", "interval")
@@ -262,7 +297,8 @@ def select_sql(schema: TableSchema, table: str, corrections: Sequence[Correction
     if why := problem_with(schema):
         raise NotCorrectable(why)
     names = [c.name for c in schema.columns]
-    touched = list(dict.fromkeys(column_of(schema, c.column).name for c in corrections if c.column))
+    both = [x for c in corrections for x in (c.column, c.params.get("with") if c.kind == "swap" else None)]
+    touched = list(dict.fromkeys(column_of(schema, x).name for x in both if x))
     kept = {n: f"{RESERVED}o{i}" for i, n in enumerate(touched)}
     cols = [_q(n) for n in names]
     held = [_q(k) for k in kept.values()]
@@ -281,9 +317,8 @@ def select_sql(schema: TableSchema, table: str, corrections: Sequence[Correction
                 f"FROM ({sql})) WHERE {_q(NEW)} = 1 OR {blank}"
             )
             continue
-        name = column_of(schema, c.column).name
-        source, expr = layer(schema, f"({sql})", c)
-        now = [f"{expr} AS {_q(n)}" if n == name else _q(n) for n in names]
+        source, new = changes(schema, f"({sql})", c)
+        now = [f"{new[n]} AS {_q(n)}" if n in new else _q(n) for n in names]
         sql = f"SELECT {', '.join([*now, *held])} FROM {source}"
     was = ", ".join(
         f"CASE WHEN NOT ({_q(k)} <=> {_q(n)}) THEN struct({_lit(n)} AS key, CAST({_q(k)} AS STRING) AS value) END"
@@ -299,8 +334,9 @@ def select_sql(schema: TableSchema, table: str, corrections: Sequence[Correction
 
 def preview_sql(schema: TableSchema, source: str, c: Correction, limit: int) -> str:
     """The values ``c`` changes, most common first: ``was``, ``now``, ``n`` rows, ``total`` rows changed."""
-    inner, expr = layer(schema, source, c)
-    q = _q(column_of(schema, c.column).name)
+    inner, new = changes(schema, source, c)
+    name = column_of(schema, c.column).name
+    q, expr = _q(name), new[name]
     return (
         f"SELECT was, now, COUNT(*) AS n, SUM(COUNT(*)) OVER () AS total FROM (SELECT CAST({q} AS STRING) AS was, "
         f"CAST({expr} AS STRING) AS now FROM {inner}) WHERE NOT (was <=> now) "

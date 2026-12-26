@@ -4,6 +4,7 @@ guessing what Approve means."""
 
 from __future__ import annotations
 
+import ast
 import html
 import json
 import re
@@ -11,7 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from gaia.domain.keys import missing_part
+from gaia.domain.keys import checks_of, data_problem, missing_part
 from gaia.domain.rule_words import share
 from gaia.services.mapping.copies import is_copies
 from gaia.services.review import asks_if_personal
@@ -39,6 +40,48 @@ class Ask:
     reject: str  # what happens after Reject
     yes: str = "Approve"  # what the two buttons say
     no: str = "Reject"
+
+
+KEEP, PUT_BACK = "Keep their change", "Put back the approved text"
+CHANGED_OUTSIDE = (
+    "This text was changed in Databricks, outside Gaia. Keep that change, or put back the approved text?"
+)
+REMOVED_OUTSIDE = "This text was removed in Databricks, outside Gaia. Put it back?"
+
+
+def changed_outside(r: Mapping[str, Any]) -> bool:
+    """The draft is what someone wrote in Databricks over what was approved, not something Gaia drafted."""
+    return str(r.get("proposed_by") or "").startswith("drift:")
+
+
+def keep_or_put_back(ask: Ask | None) -> Ask | None:
+    """The question whether a change made outside stays, whose two buttons are both answers."""
+    return ask if ask is not None and ask.yes == KEEP else None
+
+
+def approved_text(r: Mapping[str, Any]) -> str:
+    """What was approved before the change outside, as the check that found it noted it."""
+    for x in _list(r.get("evidence_json")):
+        if x.startswith("approved value: "):
+            try:
+                return str(ast.literal_eval(x.removeprefix("approved value: ")))
+            except (ValueError, SyntaxError):
+                return ""
+    return ""
+
+
+def other_name(r: Mapping[str, Any]) -> str:
+    """The other name Gaia can't choose between, where that is what it asks: each name then has its own button."""
+    if r.get("status") != "needs_owner" or str(r.get("question_for_owner") or "").strip():
+        return ""
+    name = str(r.get("business_name") or "")
+    raw = r.get("alternatives_json")
+    try:
+        others = json.loads(raw) if isinstance(raw, str) else raw or []
+    except ValueError:
+        return ""
+    names = [str(a.get("business_name") or "") for a in others if isinstance(a, dict)]
+    return next((x for x in names if x and x.lower() != name.lower()), "") if name else ""
 
 
 def _short(asset: Any) -> str:
@@ -93,12 +136,21 @@ def in_one(ask: Ask, r: Mapping[str, Any]) -> Ask:
 
 def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | None:
     """``question``: what Gaia itself asks about this draft, when it has something to ask. Its own open question
-    ("What do these codes stand for?") is what the person answers. One Gaia made up from its other guess ("Should
-    this be called A or B?") has no yes or no, so it explains the draft's own question instead."""
+    ("What do these codes stand for?") is what the person answers. "Should this be called A or B?" has a button for
+    each name. Anything else Gaia made up explains the draft's own question instead."""
     ask = _ask(item_type, r)
     # "Where does it come from?" was asked before the grouping filled it
     if ask is None or not question or r.get("grouping_sql"):
         return ask
+    if item_type == "column_meaning" and (other := other_name(r)):
+        return Ask(
+            question,
+            "Gaia can't settle this from the data. The buttons below choose the name. Change the description too if "
+            "it is wrong.",
+            f"The column gets the name you choose, “{r.get('business_name')}” or “{other}”, with this description.",
+            ask.reject,
+            "Either name",
+        )
     if not str(r.get("question_for_owner") or "").strip():
         return Ask(ask.question, f"Gaia isn't sure. {question}", ask.approve, ask.reject)
     if r.get("recommends"):
@@ -118,6 +170,33 @@ def ask_for(item_type: str, r: Mapping[str, Any], question: str = "") -> Ask | N
 CATALOG = "A comment someone else wrote there stays. The data doesn't change."
 
 
+def _key_waits(r: Mapping[str, Any], cols: str, table: str) -> Ask:
+    later = "It leaves this list and changes nothing. Gaia suggests it again once a check finds that the data allows it."
+    if r.get("kind") == "primary":
+        return Ask(
+            f"{cols} can't be the key of {table} yet. Set it aside until the data is fixed?",
+            "Gaia recommends setting it aside. A key has a value of its own in every row, and here some rows have none "
+            "or share one. Show the rows to whoever loads this table.",
+            later,
+            f"For when {cols} was never meant to be different in every row. Gaia doesn't suggest a key for this table "
+            "again.",
+            "Set aside for now",
+        )
+    ref = _short(r.get("ref_asset"))
+    return Ask(
+        f"{cols} in {table} can't be linked to {ref} yet. Set the link aside?",
+        "Gaia recommends setting it aside. "
+        + (
+            "You can still join the two tables without it."
+            if checks_of(dict(r)).get("joinable")
+            else f"The reason below says what has to change first. Reject it if {cols} has nothing to do with {ref}."
+        ),
+        later,
+        "No link is added, and Gaia doesn't suggest it again.",
+        "Set aside for now",
+    )
+
+
 def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
     table = str(r.get("table_label") or _short(r.get("asset_id") or r.get("asset")) or "this table")
     name = str(r.get("business_name") or r.get("name") or "")
@@ -128,15 +207,25 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         return _rule(r, table)
     if t == "column_meaning":
         col = r.get("column_name")
+        if changed_outside(r):
+            gone = not str(r.get("description") or "").strip()
+            was = approved_text(r)
+            return Ask(
+                REMOVED_OUTSIDE if gone else CHANGED_OUTSIDE,
+                (f"The approved text is: “{was}”" if was else "People see this text in the catalog.")
+                + ("" if gone else " The text below is what is in Databricks now."),
+                "What you see below becomes the approved text, and stays in Databricks.",
+                "Gaia writes the approved text to Databricks again.",
+                KEEP,
+                PUT_BACK,
+            )
         return Ask(
             f"Is “{name}” what {col} means, and is the description right?"
             if name
             else f"Does the description say what {col} holds?",
             "People see this text in the catalog, and Gaia uses it to write rules, mappings and KPIs.",
             f"The name and description go on the column in the catalog. {CATALOG}",
-            "Gaia puts the approved description back."
-            if by.startswith("drift:")
-            else "Nothing is written. Gaia drafts a new meaning when the table changes or someone asks it to.",
+            "Nothing is written. Gaia drafts a new meaning when the table changes or someone asks it to.",
         )
     if t == "table_meaning":
         return Ask(
@@ -154,6 +243,8 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         )
     if t == "table_key":
         cols = ", ".join(_list(r.get("columns_json")))
+        if data_problem(dict(r)):  # there is no Approve: what the two buttons do is about waiting
+            return _key_waits(r, cols, table)
         if r.get("kind") == "primary":
             return Ask(
                 f"Is {cols} what tells one row of {table} from another?",
@@ -232,6 +323,14 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "Leave the copies out",
             "Count every row",
         )
+    if t == "map_filter" and r.get("only_blanks"):
+        table, main = _short(r.get("asset_id")), r["only_blanks"]
+        return Ask(
+            f"Should {target} go without what these rows of {table} say?",
+            f"This filter reads the joined {table}. It leaves no row of {main} out.",
+            f"Every row of {main} stays. What comes from these rows of {table} is left blank.",
+            "These rows are used too. Gaia may suggest this filter again.",
+        )
     if t == "map_filter":
         return Ask(
             f"Should {target} leave out these rows?"
@@ -286,12 +385,21 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             "The recommended formula becomes the official one for everyone.",
             "Gaia stops asking, unless it finds a new way people calculate it.",
         )
-    if t == "kpi" and str(r.get("proposed_by") or "").startswith("drift:"):
+    if t == "kpi" and changed_outside(r) and "the measure was removed" in _list(r.get("evidence_json")):
+        return Ask(
+            f"{name or 'This KPI'} isn't in its metric view any more, and Gaia didn't take it out. Put it back?",
+            "Reports that use the metric view can't show it now.",
+            "Gaia puts it back. If it should stay away, approve this, then retire the KPI.",
+            "The official version stays as it is in Gaia, and it is written to the metric view again.",
+        )
+    if t == "kpi" and changed_outside(r):
         return Ask(
             f"Someone changed {name or 'this KPI'} in the metric view, outside Gaia. Should that change stay?",
             "Until you decide, reports use what is in the metric view now.",
             "What is in the metric view now becomes the official version.",
             "Gaia puts back the version that was official.",
+            KEEP,
+            "Put back the official version",
         )
     if t == "kpi":
         return Ask(
@@ -304,8 +412,8 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
         if not r.get("statement_approved_by"):
             return Ask(
                 "Does this sentence say the rule your business follows?",
-                "First the business agrees on the words. Then an engineer checks the SQL.",
-                "The words are agreed. Where the rule has SQL, an engineer approves that next.",
+                "This approves the words. The SQL is a second approval, after this one.",
+                "The words are agreed. Where the rule has SQL, that is approved next.",
                 "This version isn't used. One that was approved before stays in use.",
             )
         return Ask(
@@ -432,7 +540,7 @@ def yours(r: Mapping[str, Any]) -> str:
     """Said in place of the buttons to the person who wrote it, when someone else has to approve it (D-227)."""
     if r.get("statement_approved_by"):
         return (
-            '<div class="gaia-meta">You approved the words, so someone else checks the SQL: '
+            '<div class="gaia-meta">You approved the words, so someone else checks the formula: '
             f"{e(str(r.get('assigned_to') or 'an engineer'))}, or a Gaia admin.</div>"
         )
     who = str(r.get("assigned_to") or "the table's owner")

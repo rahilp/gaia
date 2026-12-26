@@ -308,7 +308,7 @@ def test_a_certified_formula_someone_changes_stays_in_use_until_someone_else_dec
     standing = items.standing_version(store, "kpi", saved)
     assert standing is not None and standing["version"] == first["version"]
     assert standing["status"] == "published" and standing["expression_sql"] == "SUM(AMT)"
-    assert "the certified formula stays in use until this one is approved" in json.loads(
+    assert "the official formula stays in use until this one is approved" in json.loads(
         saved["evidence_json"]
     )
     with pytest.raises(PermissionError, match="someone else"):
@@ -340,7 +340,7 @@ def test_rejecting_a_changed_formula_puts_the_certified_one_back(store: Any, peo
     stored = next(h for h in items.history(store, "kpi", KPI) if h["version"] == first["version"])
     assert back["expression_sql"] == "SUM(AMT)" and back["certified_at"] == stored["certified_at"]
     assert back["proposed_by"] == first["proposed_by"] and back["reviewer"] == BOB.name
-    assert back["review_note"] == "kept the certified formula: the change was rejected"
+    assert back["review_note"] == "kept the official formula: the change was rejected"
     assert back["published_at"] is None and [r["version"] for r in published] == [back["version"]]
     assert _actions(store)[-1] == "restore_after_reject"
     rejected = next(h for h in items.history(store, "kpi", KPI) if h["version"] == saved["version"])

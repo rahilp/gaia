@@ -228,3 +228,41 @@ def _ref(asset):
     from gaia.domain.assets import AssetRef
 
     return AssetRef.parse(asset)
+
+
+def test_a_persons_join_filter_and_a_fix_work_together(base):
+    """ "Fix it for me" and "Keep one row" dropped the filter without a word, and a filter dropped the fix."""
+    from gaia.services import leftout
+
+    none = {"choice": "none", "rationale": "The target needs every address.", "confidence": 0.7}
+    p = _project(base, "fix_and_filter")
+    jid = _run(_with(base, none), p)["join_id"]
+    mine = "cust_addr.STATE <> 'NY'"
+
+    def kept(row) -> None:
+        assert mine in row["join_filter_sql"] and not row["fan_out"] and mine in row["rationale"]
+        assert _count(base, p, row) == 800
+        used = base.engine.sql(
+            f"SELECT SUM(CASE WHEN cust_addr.STATE = 'NY' THEN 1 ELSE 0 END) AS ny, COUNT(cust_addr.CUST_NO) AS n "
+            f"{from_clause(base, p, HDR, [row])}"
+        )[0]
+        assert int(used["ny"]) == 0
+        assert int(used["n"]) == json.loads(row["row_impact_json"])["matched_rows"]
+
+    blocked = revise_join(base, p, jid, ENGINEER.name, join_filter_sql=mine)
+    assert blocked["fan_out"]
+    one = revise_join(base, p, jid, ENGINEER.name, fix="dedupe")
+    kept(one)
+    assert json.loads(one["fix_json"])["applied"] == "dedupe"
+    assert [int(leftout.look(base, x)[0]) > 0 for x in leftout.parts(base, "map_join", one)] == [True, True]
+    other = revise_join(base, p, jid, ENGINEER.name, join_filter_sql="cust_addr.STATE = 'NY'")
+    assert json.loads(other["fix_json"])["applied"] == "dedupe" and not other["fan_out"]
+    q = _project(base, "fix_and_filter_ai")
+    jid = _run(_with(base, none), q)["join_id"]
+    revise_join(base, q, jid, ENGINEER.name, join_filter_sql=mine)
+    p = q
+    fixed = fix_join(base, q, jid)
+    kept(fixed)
+    again = revise_join(base, q, jid, ENGINEER.name, fix="dedupe")  # Gaia's own part goes, the person's stays
+    kept(again)
+    assert again["join_filter_sql"] == mine

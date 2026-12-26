@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gaia.domain.assets import AssetRef
+from gaia.domain.scrub import scrub_error
 from gaia.services.container import Gaia
 from gaia.services.quality.executor import (
     STAT_PREFIX,
@@ -34,6 +35,7 @@ class RunStats:
     row_pass_queries: int = 0
     suggested: int = 0  # tested suggestions for failing rules (D-189)
     corrections: int = 0  # corrections drafted for the bad values (D-209)
+    taken_back: int = 0  # waiting drafts that Gaia would not make today
     errors: list[str] = field(default_factory=list)
 
 
@@ -85,6 +87,13 @@ def run_quality(g: Gaia, asset_ids: list[str] | None = None, *, run_id: str | No
     """Every in-scope asset that has approved rules (or the given ones)."""
     run_id = run_id or str(uuid.uuid4())
     stats = RunStats()
+    if not asset_ids:
+        from gaia.services.quality.drafting import tidy_waiting
+
+        try:
+            stats.taken_back = tidy_waiting(g)
+        except Exception as e:  # the checks matter more than the list of drafts
+            log.warning("waiting drafts were not looked at: %s", scrub_error(e, 300))
     with_rules = sorted({str(r["asset_id"]) for r in runnable_rules(g.store)})
     targets = [a for a in with_rules if not asset_ids or a in asset_ids]
     for aid in targets:

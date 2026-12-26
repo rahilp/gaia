@@ -140,6 +140,7 @@ def _pair_page(shown: bool) -> None:
         "checks": {},
         "may": True,
         "in_use": 1,
+        "unclear": 1,
     }
     pair = {"pair_id": "p1", "reason": "x", "kind": "ask"}
     m = SimpleNamespace(match_pairs=lambda *a: [pair])

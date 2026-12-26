@@ -188,7 +188,7 @@ def try_fix(g: Gaia, gateway: Gateway, kpi: Row) -> dict[str, Any]:
             if again and list(resp.dimensions) == again[0]["dimensions"]:
                 error = str(again[0]["error"])
         if error is None and runs and not _close(measure_value(g, asset, sql), certified):
-            error = "it gives a different number than the certified calculation"
+            error = "it gives a different number than the official calculation"
         if error is not None:
             tried.append({"expression_sql": sql, "dimensions": list(resp.dimensions), "error": error})
             continue

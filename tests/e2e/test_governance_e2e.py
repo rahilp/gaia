@@ -670,6 +670,69 @@ def test_new_people_reach_the_waiting_masks_and_a_no_stays_a_no(g) -> None:
     assert _row(g, "mask", "FST_NM")["status"] == "rejected"
 
 
+def test_waiting_masks_follow_step_one_the_moment_it_is_saved(g) -> None:
+    """No check has to run in between: what waits says and does what was chosen last, and is approved like that."""
+    job_scan(g)
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    own = admin.propose_control(
+        "mask", CUST, {"column": "LST_NM", "strategy": "redact", "groups": ["it"]}, "only these people"
+    )
+    admin.approve("gov_control", _row(g, "mask", "FST_NM")["control_id"])
+    there = json.loads(_row(g, "mask", "FST_NM")["params_json"])
+    ops, g.governance_ops = g.governance_ops, _OnlyWrites(g.governance_ops)  # the app can't read tables
+    new = {"clear_groups": ["hr"], "policy_schema": "gaia_demo.elsewhere", "mask_styles": {"email": "redact"}}
+    admin.save_settings("governance", new, "another team")
+    g.governance_ops = ops
+    row = _row(g, "mask", "C_EML")
+    p = json.loads(row["params_json"])
+    assert p["clear_groups"] == ["hr"] and p["function"].startswith("gaia_demo.elsewhere.")
+    assert p["strategy"] == "redact" and row["proposed_by"] == gov.SCANNER
+    sql = row["statements_json"]
+    assert "is_account_group_member('hr')" in sql and "elsewhere" in sql and "member-care" not in sql
+    assert "People in hr see real values" in admin._summary(row, [])
+    kept = json.loads(items.get_current(g.store, "gov_control", own["control_id"])["params_json"])
+    assert kept["clear_groups"] == ["it"] and kept["function"].startswith("gaia_demo.elsewhere.")
+    # a mask that is on a table isn't touched: Gaia proposes that change at its next check
+    assert json.loads(_row(g, "mask", "FST_NM")["params_json"]) == there
+    admin.approve("gov_control", row["control_id"])
+    assert _row(g, "mask", "C_EML")["status"] == "published"  # not back to review: the table is as it was
+    assert "elsewhere" in _live(g).masks["c_eml"].function
+
+
+def test_a_mask_that_says_something_old_is_never_approved(g) -> None:
+    """Settings that changed another way, such as with a new install file, count as well."""
+    job_scan(g)
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    g.cfg.governance.clear_groups = ["hr"]
+    with pytest.raises(ValueError, match="Look at it again"):
+        admin.approve("gov_control", cid)
+    assert "hr" in _row(g, "mask", "C_EML")["summary"] and "c_eml" not in _live(g).masks
+    admin.approve("gov_control", cid)
+    assert _row(g, "mask", "C_EML")["status"] == "published"
+
+
+def test_a_request_not_checked_yet_follows_step_one_too(g) -> None:
+    g.cfg.adapter = "databricks"
+    asked = AppModel(g, ENGINEER).propose_control(
+        "mask", CUST, {"column": "C_EML", "strategy": "redact"}, "x"
+    )
+    admin = AppModel(g, Actor(name=g.admin_principal()))
+    where = {"clear_groups": ["hr"], "policy_schema": "gaia_demo.policies"}
+    admin.save_settings("governance", where, "another team")
+    row = items.get_current(g.store, "gov_control", asked["control_id"])
+    assert json.loads(row["params_json"])["clear_groups"] == ["hr"] and gov.unchecked(row)
+    job_apply(g)
+    assert "is_account_group_member('hr')" in _row(g, "mask", "C_EML")["statements_json"]
+
+
+class _OnlyWrites:
+    """The platform as the app has it: it can word the SQL and nothing else."""
+
+    def __init__(self, ops) -> None:
+        self.statements = ops.statements
+
+
 def test_a_change_a_person_asked_for_has_no_percentage(g) -> None:
     from gaia.ui import screens
 
@@ -708,3 +771,88 @@ def test_what_is_left_alone_is_named(g) -> None:
     _, stats, _ = _look(g, {"site_id": "string", "city": "string"})
     ((why, names),) = stats.left.items()
     assert names == ["shop.ops.things.city"] and stats.skipped[why] == 1
+
+
+def test_a_new_proposal_says_who_will_see_it_before_the_check_is_done(g, monkeypatch) -> None:
+    g.cfg.adapter = "databricks"
+    g.cfg.governance.clear_groups = ["admins"]  # a mask can't tell who is in it
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    monkeypatch.setitem(g.extras, "gov_job_principal", "ana@x.example")
+    r = m.propose_control("mask", CUST, {"column": "C_EML", "strategy": "redact"}, "why")
+    assert gov.unchecked(r)
+    c = m.item("gov_control", r["control_id"])["control"]
+    assert c["summary"].startswith("ana@x.example sees real values. Everyone else sees")
+    assert c["sees"][0]["who"] == "ana@x.example sees"
+    assert m.governance()["waiting"][0]["summary"] == c["summary"]
+    # nobody can say yet who runs the jobs
+    monkeypatch.setattr(gov, "_job_principal", lambda g: "")
+    c = m.item("gov_control", r["control_id"])["control"]
+    assert "still checking who sees real values" in c["summary"]
+    assert "Nobody" not in c["summary"] + str(c["sees"]) and c["sees"][1]["who"] == "Everyone else sees"
+
+
+def test_proposals_go_to_someone_who_can_decide(g, monkeypatch) -> None:
+    admin = g.admin_principal()
+    m = AppModel(g, Actor(name=admin))
+    g.store.delete("gaia_roles", {"role": "security"})
+    g.store.insert("gaia_roles", [{"principal": "gone@x.example", "role": "security", "scope_pattern": "*"}])
+    _knows(monkeypatch, g, {admin}, {"hr": "Group"})
+    g.cfg.governance.clear_groups = ["hr"]
+    find = _words(_page(g, m, 1))
+    assert "wait for you under Review changes" in find and "gone@x.example" not in find
+    assert "the changes wait for an admin" in _words(_page(g, m, 0))
+    assert "gone@x.example" not in m.who_else_approves_access()
+
+
+def test_the_numbers_of_the_last_check_add_up(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    m.reject("gov_control", _row(g, "mask", "FST_NM")["control_id"], "test data")
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+    m.propose_control_removal(cid, "not needed")
+    m.approve("gov_control", cid)
+    stats = gov.scan(g)
+    assert stats.unmasked_as["turned_down"] == 1 and stats.unmasked_as["taken_off"] == 1
+    assert sum(stats.unmasked_as.values()) + stats.protected_columns == stats.sensitive_columns
+    job_scan(g)
+    said = _words(_page(g, m, 1))
+    assert "1 taken off again by people, 1 turned down" in said
+
+
+def test_after_a_no_the_page_says_where_the_change_is(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.reject("gov_control", _row(g, "mask", "FST_NM")["control_id"], "no")
+    assert "Turned down" in m.where_rejected(_row(g, "mask", "FST_NM")["control_id"], "Mask FST_NM")
+    m.approve("gov_control", cid)
+    m.propose_control_removal(cid, "not needed")
+    m.reject("gov_control", cid, "keep it")
+    assert "under Kept in place in step 4" in m.where_rejected(cid, "Mask C_EML")
+    m.propose_control_removal(cid, "not needed")
+    m.approve("gov_control", cid)
+    m.propose_control_again(cid, "again")
+    m.reject("gov_control", cid, "no")
+    assert "Taken off in step 4" in m.where_rejected(cid, "Mask C_EML")
+
+
+def test_old_warnings_are_shown_in_plain_words(g) -> None:
+    job_scan(g)
+    row = _row(g, "mask", "C_EML")
+    old = {"warnings": ["Time travel, clones and Delta Sharing stop working on the table.", "Another."]}
+    assert gov.warnings_of({**row, "impact_json": json.dumps(old)}) == [gov.STOPS, "Another."]
+    m = AppModel(g, SEC)
+    assert gov.STOPS in m.item("gov_control", row["control_id"])["control"]["impact"]["warnings"]
+
+
+def test_what_every_change_says_is_said_once() -> None:
+    from gaia.ui.workbench import _same_ending
+
+    a, b, tail = (
+        "Everyone else sees [hidden].",
+        "Everyone else sees an empty value.",
+        "People in admins do too.",
+    )
+    assert _same_ending([f"{a} {tail}", f"{b} {tail}"]) == ([a, b], tail)
+    assert _same_ending([a, a]) == ([a, a], "") and _same_ending([f"{a} {tail}"]) == ([f"{a} {tail}"], "")

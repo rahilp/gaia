@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -115,18 +116,21 @@ def _key_columns(g: Gaia, schema: TableSchema, asset: AssetRef) -> list[str]:
 
 
 def rows_changed(
-    g: Gaia, schema: TableSchema, asset: AssetRef, inner: str, column: str, expr: str
+    g: Gaia, schema: TableSchema, asset: AssetRef, inner: str, new: Mapping[str, str]
 ) -> list[dict[str, Any]]:
     """Some of the rows a correction changes: what leads to each row, the value as it was loaded (under the
-    column's own name) and ``Becomes``. Hidden values are hidden here already."""
-    q = _q(column)
-    beside = "".join(f"{_q(x)}, " for x in _beside(g, schema, asset, {column.lower()}))
+    column's own name) and ``Becomes``; ``<column> becomes`` for each when it changes two. ``new``: what each
+    column becomes. Hidden values are hidden here already."""
+    to = {c: "Becomes" if len(new) == 1 else f"{c} becomes" for c in new}
+    beside = "".join(f"{_q(x)}, " for x in _beside(g, schema, asset, {c.lower() for c in new}))
+    shown = ", ".join([*(_q(c) for c in new), *(f"{x} AS {_q(to[c])}" for c, x in new.items())])
+    differs = " OR ".join(f"NOT (CAST({_q(c)} AS STRING) <=> CAST({x} AS STRING))" for c, x in new.items())
     rows = g.engine.sql(
-        f"SELECT {beside}{q}, {expr} AS `Becomes` FROM {inner} "
-        f"WHERE NOT (CAST({q} AS STRING) <=> CAST({expr} AS STRING)) LIMIT {g.cfg.quality.sample_rows}"
+        f"SELECT {beside}{shown} FROM {inner} WHERE {differs} LIMIT {g.cfg.quality.sample_rows}"
     )
     verdicts = Sensitivity(g).for_schema(schema)
-    verdicts["becomes"] = verdicts.get(column.lower(), Verdict(True, ("unknown",)))
+    for c, name in to.items():
+        verdicts[name.lower()] = verdicts.get(c.lower(), Verdict(True, ("unknown",)))
     return mask_rows([dict(r) for r in rows], verdicts, g.cfg.privacy)
 
 

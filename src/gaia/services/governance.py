@@ -384,12 +384,45 @@ def read_state(g: Gaia, asset_id: str, *, grants: bool = False) -> TableState:
 
 
 # -- what it changes for people ----------------------------------------------------------------------------
+STOPS = (
+    "Everyday reports and queries keep running. Three special uses of the table stop: looking at it as it was on an "
+    "earlier date (time travel), copying it with CLONE, and sharing it with another company through Delta Sharing. If "
+    "nobody uses these, nothing stops for you."
+)
+_OLD_WARNINGS = {"Time travel, clones and Delta Sharing stop working on the table.": STOPS}
+
+
+def warnings_of(row: Row) -> list[str]:
+    """What to know before approving ``row``, also for one that was saved in older words."""
+    said = (items.loads(row.get("impact_json"), {}) or {}).get("warnings") or []
+    return [_OLD_WARNINGS.get(str(w), str(w)) for w in said]
+
+
 def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
     """{readers, readers_total, days, warnings}: who queried the table lately and what may stop working."""
+    out: dict[str, Any] = {"warnings": _warnings(g, c, st)}
+    changes_reading = c.kind in ("mask", "row_filter") or (c.kind == "grant" and c.operation != "apply")
+    if changes_reading:
+        days = g.cfg.context.query_history_days
+        out["days"] = days
+        try:
+            known = {_job_principal(g).lower()}
+            history = g.collector.query_history(AssetRef.parse(c.asset_id), days)
+            who = sorted(
+                {str(q.executed_by) for q in history if q.executed_by and q.executed_by.lower() not in known}
+            )
+            out |= {"readers": who[:10], "readers_total": len(who)}
+        except Exception as e:
+            log.info("no query history for %s: %s", c.asset_id, scrub_error(e))
+            out["readers"] = None
+    return out
+
+
+def _warnings(g: Gaia, c: Control, st: TableState) -> list[str]:
     warn: list[str] = []
     applying = c.operation == "apply"
     if c.kind in ("mask", "row_filter") and applying:
-        warn.append("Time travel, clones and Delta Sharing stop working on the table.")
+        warn.append(STOPS)
         warn.append("Copies of the data in other tables aren't covered.")
         if st.policies is None:
             warn.append(
@@ -427,22 +460,7 @@ def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
             warn.append("Gaia's jobs own the table now and may need MODIFY to keep loading it.")
     if c.kind == "grant" and not applying:
         warn.append("Reports and jobs that read the table through this group will fail.")
-    out: dict[str, Any] = {"warnings": warn}
-    changes_reading = c.kind in ("mask", "row_filter") or (c.kind == "grant" and not applying)
-    if changes_reading:
-        days = g.cfg.context.query_history_days
-        out["days"] = days
-        try:
-            known = {_job_principal(g).lower()}
-            history = g.collector.query_history(AssetRef.parse(c.asset_id), days)
-            who = sorted(
-                {str(q.executed_by) for q in history if q.executed_by and q.executed_by.lower() not in known}
-            )
-            out |= {"readers": who[:10], "readers_total": len(who)}
-        except Exception as e:
-            log.info("no query history for %s: %s", c.asset_id, scrub_error(e))
-            out["readers"] = None
-    return out
+    return warn
 
 
 def _says_birth(g: Gaia, c: Control) -> bool:
@@ -578,6 +596,18 @@ def unchecked(row: Row) -> bool:
     return row["status"] in _PENDING and not items.loads(row.get("statements_json"), [])
 
 
+def expected(g: Gaia, row: Row) -> tuple[Control, bool]:
+    """The control as it will be once the job has checked it: the job adds whoever runs Gaia's jobs, who then sees
+    real values too. True when Gaia can't tell yet who that is."""
+    c = control_of(row)
+    if c.kind not in ("mask", "row_filter") or c.operation != "apply" or not unchecked(row):
+        return c, False
+    if c.params.get("exempt") or not g.cfg.governance.exempt_gaia_jobs:
+        return c, False
+    c = c.model_copy(update={"params": {**c.params, "exempt": people_exempt(g)}})
+    return c, not _job_principal(g)
+
+
 def check_requests(g: Gaia, stats: ApplyStats) -> None:
     """Requests made in the app: read the table, then add the statements, or say why it can't be done."""
     for row in g.store.select(TABLE, {"is_current": True, "status": list(_PENDING)}):
@@ -671,6 +701,103 @@ def propose_removal(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> R
     return propose(g, c.model_copy(update={"operation": "remove"}), actor, reason=reason)
 
 
+# -- the choices of step 1 --------------------------------------------------------------------------------
+def follow_choices(g: Gaia, actor: str, control_ids: Iterable[str] | None = None) -> int:
+    """Every waiting mask and filter says and does what is chosen in settings now: who sees real values, where the
+    functions are kept, and how Gaia hides that kind of data. What a person chose for one change stays. Returns how
+    many changed.
+
+    The statements are built from the table as Gaia last read it, because the app can't read tables. The apply step
+    reads the table again and builds them once more, so an outdated one never runs."""
+    rows = g.store.select(TABLE, {"is_current": True, "status": list(_PENDING), "operation": "apply"})
+    only = {str(x) for x in control_ids} if control_ids is not None else None
+    rows = [r for r in rows if only is None or str(r["control_id"]) in only]
+    placed_ones = in_force(g, rows)
+    sens = Sensitivity(g, describe=False)
+    changes: list[tuple[Row | None, Row]] = []
+    for row in rows:
+        try:
+            if new := _as_chosen(g, row, str(row["control_id"]) in placed_ones, sens):
+                changes.append((row, new))
+        except Exception as e:  # approval holds this one back, see ``behind``
+            log.warning("couldn't bring %s up to date: %s", row["title"], scrub_error(e))
+    kind = ActorType.SERVICE if actor == SCANNER else ActorType.USER
+    saved = items.add_versions(g.store, ITEM, changes, actor=actor, actor_type=kind, action="follow_settings")
+    return sum(saved)
+
+
+def behind(g: Gaia, row: Row) -> bool:
+    """Whether a waiting change still says something else than the choices of step 1."""
+    if row["status"] not in _PENDING:
+        return False
+    return _chosen_params(g, row, bool(in_force(g, [row])), Sensitivity(g, describe=False)) is not None
+
+
+def _chosen_params(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> dict[str, Any] | None:
+    """The settings of a waiting change with the choices of step 1, None when it has them already. ``live``: a
+    version of it is on the table, so its function keeps its name."""
+    if row["kind"] not in ("mask", "row_filter") or row["operation"] != "apply":
+        return None
+    c = control_of(row)
+    new = dict(c.params)
+    if c.kind == "mask" and c.params.get("groups_from") == "settings":
+        new["clear_groups"] = [check_viewer(x) for x in clear_groups(g)]
+    drifted = str(row.get("proposed_by") or "") == DRIFT
+    if g.cfg.governance.policy_schema and not live and not drifted:
+        col = c.column_name if c.kind == "mask" else None
+        new["function"] = _function(g, c.kind, c.asset_id, col, c.params.get("pipeline"))
+    if c.kind == "mask" and row["proposed_by"] == SCANNER and (how := _chosen_way(g, c, row, sens)):
+        new["strategy"] = how
+    return new if new != c.params else None
+
+
+def _chosen_way(g: Gaia, c: Control, row: Row, sens: Sensitivity) -> str | None:
+    """How an admin wants this kind of data hidden, None when they said nothing about it."""
+    dtype = str((items.loads(row.get("before_json"), {}) or {}).get("type") or "")
+    if not dtype or not g.cfg.governance.mask_styles:
+        return None
+    col = str(c.column_name)
+    kind = gov.category_of(sens.verdict(c.asset_id, col).reasons, name_category(col))
+    if kind not in g.cfg.governance.mask_styles:
+        return None
+    return gov.default_strategy(kind, dtype, g.cfg.governance.mask_styles)
+
+
+def _as_chosen(g: Gaia, row: Row, live: bool, sens: Sensitivity) -> Row | None:
+    params = _chosen_params(g, row, live, sens)
+    if params is None:
+        return None
+    was = control_of(row)
+    c = was.model_copy(update={"params": params})
+    out = {**row, "params_json": items.dumps(params), "summary": gov.summary(c), "publish_error": None}
+    if unchecked(row):  # the job still has to read the table, and adds the statements then
+        return out
+    seen = items.loads(row.get("before_json"), {}) or {}
+    others = [
+        (c.model_copy(update={"asset_id": asset}), _state_seen(c, asset, s))
+        for asset, s in (seen.get("also") or {}).items()
+    ]
+    st = _state_seen(c, c.asset_id, seen)
+    out["statements_json"] = items.dumps(_flat(steps(g, c, st, others)))
+    if params.get("strategy") != was.params.get("strategy"):
+        old = items.loads(row.get("impact_json"), {}) or {}
+        out["impact_json"] = items.dumps({**old, "warnings": _warnings(g, c, st)})
+    return out
+
+
+def _state_seen(c: Control, asset_id: str, seen: dict[str, Any]) -> TableState:
+    """The table as ``gov.before`` kept it: what the statements for a mask or filter depend on."""
+    col = str((c.column_name if c.kind == "mask" else c.params.get("column")) or "")
+    st = TableState(asset_id=asset_id, table_type=str(seen.get("table_type") or "MANAGED"))
+    st.columns = {col: str(seen.get("type") or "string")}
+    st.policies = None if seen.get("policies") is None else []
+    if m := seen.get("mask"):
+        st.masks = {col.lower(): gov.MaskState.model_validate(m)}
+    if f := seen.get("filter"):
+        st.row_filter = gov.FilterState.model_validate(f)
+    return st
+
+
 def _current(g: Gaia, control_id: str) -> Row:
     row = items.get_current(g.store, ITEM, control_id)
     if row is None:
@@ -732,6 +859,8 @@ class ScanStats:
     drifted: list[str] = field(default_factory=list)
     skipped: dict[str, int] = field(default_factory=dict)  # why -> columns or tables left as they are
     left: dict[str, list[str]] = field(default_factory=dict)  # why -> which ones, the first MAX_LEFT
+    # where each column with personal data and no mask stands: waiting, approved, taken_off, turned_down, cant
+    unmasked_as: dict[str, int] = field(default_factory=dict)
     inherited_access: list[dict[str, str]] = field(default_factory=list)  # broad access GAIA can't change
     errors: list[str] = field(default_factory=list)
 
@@ -748,6 +877,7 @@ def scan(g: Gaia, *, run_id: str | None = None) -> ScanStats:
 def _scan(g: Gaia, built: list[pipeline_masks.Table]) -> ScanStats:
     stats = ScanStats()
     asked = ApplyStats()
+    follow_choices(g, SCANNER)
     check_requests(g, asked)
     # approved removals that waited for a pipeline's new code
     left = g.store.select(
@@ -821,7 +951,8 @@ def _scan_table(
         return
     from_sources = pipeline_masks.from_sources(g, built) if built else {}
 
-    def draft(c: Control, why: str, evidence: list[str], confidence: float) -> None:
+    def draft(c: Control, why: str, evidence: list[str], confidence: float) -> str:
+        """Propose it unless that was done or decided before. Returns where it stands now, as in ``unmasked_as``."""
         row = current.get(c.control_id())
         if row is not None:
             moved = c.kind == "mask" and row["status"] in _PENDING and row["proposed_by"] == SCANNER
@@ -838,24 +969,24 @@ def _scan_table(
                 row["status"] in (*_PENDING, *_WAITS, Status.APPROVED.value, Status.DRIFTED.value)
                 and not moved
             ):
-                return
+                return "approved" if row["status"] == Status.APPROVED.value else "waiting"
             if row["status"] == Status.PUBLISHED.value and control_of(row).fingerprint() == c.fingerprint():
-                return
+                return "approved"
             if (
                 row["status"] == Status.PUBLISHED.value
                 and row["operation"] == "remove"
                 and c.operation == "apply"
             ):
-                return  # people took it off on purpose
+                return "taken_off"  # people took it off on purpose
         no = rejected.get(c.control_id(), ())
         if c.fingerprint() in no or (
             _idea(c) in no and not (row and row["status"] == Status.PUBLISHED.value)
         ):
-            return
+            return "turned_down"
         c, at, others = placed(g, c, states) if c.params.get("pipeline") else (c, st, [])
         if blocked := _problem_anywhere(g, c, at, others):
             _skip(stats, blocked, _place(c))
-            return
+            return "cant"
         current[c.control_id()] = _write(
             g,
             c,
@@ -871,6 +1002,7 @@ def _scan_table(
             others=others,
         )
         stats.proposed += 1
+        return "waiting"
 
     open_columns = 0
     n_sensitive = 0
@@ -955,7 +1087,9 @@ def _scan_table(
             why = f"{name} may hold {kind}, and everyone who can read the table sees them."
             evidence.append(unsure)
         if cfg.protect_with == "policy_tags":
-            draft(policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, confidence)
+            stands = draft(
+                policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, confidence
+            )
         else:
             if joined is None:
                 # the same table in another schema, like the one in dev: one of them can't be told apart from the other
@@ -982,7 +1116,8 @@ def _scan_table(
                     if name.lower() in joined
                     else "It tells records apart and joins tables, so the same value always becomes the same code"
                 )
-            draft(c, why, evidence, confidence)
+            stands = draft(c, why, evidence, confidence)
+        stats.unmasked_as[stands] = stats.unmasked_as.get(stands, 0) + 1
     stats.sensitive_columns += n_sensitive
     for row in list(current.values()):  # Gaia's own waiting drafts it wouldn't make any more
         if (
@@ -1258,6 +1393,7 @@ def apply_approved(g: Gaia, control_ids: Iterable[str] | None = None) -> ApplySt
     """Check what people asked for in the app, then run every approved control not applied yet. Failures stay
     approved and are tried again on the next run."""
     stats = ApplyStats()
+    follow_choices(g, APPLIER)
     check_requests(g, stats)
     only = {str(x) for x in control_ids} if control_ids is not None else None
     rows = g.store.select(

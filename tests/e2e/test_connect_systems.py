@@ -637,3 +637,21 @@ def test_the_review_page_shows_the_steps_the_tables_and_the_files(g, system) -> 
     assert ("GRANT USE CONNECTION" in shown) == (system == "Oracle")
     panel = _at(g, BEN, "panel")
     assert any(b.key == "sys_src:claims" for b in panel.button)
+
+
+def test_typing_on_fast_does_not_lose_the_suggestion(g) -> None:
+    """The browser sends the box as it was before Gaia filled it in, so an empty or older one isn't a choice."""
+    at = _at(g, ANA, "panel")
+    at.button("sys_new").click().run()
+    at.text_input("sf_name").input("Parcel desk").run()
+    lands = at.text_input("sf_lands").value
+    assert lands.endswith(".parcel_desk_raw")
+    at.text_input("sf_lands").input("")  # what the browser still had
+    at.text_input("sf_system").input("SQL Server").run()
+    assert at.text_input("sf_lands").value == lands and at.text_input("sf_conn").value == "parcel_desk"
+    at.text_input("sf_name").input("Parcel desk two").run()
+    at.text_input("sf_lands").input(lands).run()  # the older suggestion
+    assert at.text_input("sf_lands").value.endswith(".parcel_desk_two_raw")
+    at.text_input("sf_lands").input("mine.raw_parcels").run()
+    at.text_input("sf_name").input("Another").run()
+    assert at.text_input("sf_lands").value == "mine.raw_parcels"

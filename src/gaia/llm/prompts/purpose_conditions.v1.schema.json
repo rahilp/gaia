@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "PurposeCondition": {
+      "properties": {
+        "asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Id"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "covered_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Covered By"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "filter_sql": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter Sql"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "words": {
+          "title": "Words",
+          "type": "string"
+        }
+      },
+      "required": [
+        "words",
+        "confidence"
+      ],
+      "title": "PurposeCondition",
+      "type": "object"
+    }
+  },
+  "description": "Output of ``purpose_conditions.v1``: which rows count, as the purpose of a table says it.",
+  "properties": {
+    "conditions": {
+      "items": {
+        "$ref": "#/$defs/PurposeCondition"
+      },
+      "title": "Conditions",
+      "type": "array"
+    }
+  },
+  "title": "PurposeConditionsResponse",
+  "type": "object"
+}

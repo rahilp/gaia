@@ -1,0 +1,48 @@
+{
+  "description": "Output of prompt ``table_description.v1`` (D-140).",
+  "properties": {
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "description": {
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "evidence": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Evidence",
+      "type": "array"
+    },
+    "grain": {
+      "default": "",
+      "title": "Grain",
+      "type": "string"
+    },
+    "key_columns": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Key Columns",
+      "type": "array"
+    },
+    "source_system": {
+      "default": "",
+      "title": "Source System",
+      "type": "string"
+    }
+  },
+  "required": [
+    "description",
+    "confidence"
+  ],
+  "title": "TableDescriptionResponse",
+  "type": "object"
+}

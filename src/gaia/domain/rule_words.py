@@ -255,6 +255,13 @@ def _afresh(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
     new = {**new, "description": None}
     if name and not new.get("column_label") and old.get("column_name") == new.get("column_name"):
         new["column_label"] = name[1]
+    # the old sentence named the values, so the new one may as well
+    before = [str(v) for v in _params(old.get("params_json")).get("values") or []]
+    if before and old.get("description") and _either(before) in str(old["description"]):
+        col = new.get("column_name")
+        label = {str(col).lower(): str(new["column_label"])} if new.get("column_label") else {}
+        named = rule_words(str(new.get("rule_type") or ""), col, new.get("params_json"), label)
+        return named or said(new)
     return said(new)
 
 
@@ -276,3 +283,26 @@ def after_edit(old: Mapping[str, Any], new: Mapping[str, Any], *, kept: bool = F
     if kept or same_check or words != old.get("description"):
         return words
     return reworded(old, new) or _afresh(old, new)
+
+
+_CODE = re.compile(r"(?<![\w.`'\"])[A-Za-z][A-Za-z0-9_]*(?![\w'\"]|\.\w)")
+
+
+def with_names(text: str, names: Mapping[str, str]) -> str:
+    """``text`` with what people call a column in place of its code: "Order Date (DT1)" the first time, then "Order
+    Date". Only codes are replaced, never a column name that is also a word."""
+    said: set[str] = set()
+
+    def one(m: re.Match[str]) -> str:
+        code = m.group(0)
+        name = names.get(code.lower())
+        if not name or not re.search(r"[A-Z0-9_]", code[1:]) or name.lower() == code.lower():
+            return code
+        if text[: m.start()].endswith(f"{name} ("):
+            said.add(code)
+            return code
+        first = code not in said
+        said.add(code)
+        return f"{name} ({code})" if first else name
+
+    return _CODE.sub(one, text)

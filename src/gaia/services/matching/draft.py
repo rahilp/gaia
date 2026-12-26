@@ -50,6 +50,7 @@ from gaia.services.matching.fromdata import (
     connect,
     events_key,
     is_list,
+    mark_named,
     short,
 )
 from gaia.services.matching.paths import BadPath, dotted, leaves, resolve
@@ -208,6 +209,7 @@ def find_things(
         for x in entry["tables"]:
             x["list"] = is_list(t, x)
     out = list(found.values())
+    mark_named(t, out)
     connect(g, out, aids, t, shared_values)
     for entry in out:
         entry["tables"] = _lists_first(entry["tables"])

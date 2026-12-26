@@ -13,7 +13,7 @@ from gaia.ui import job_status
 from gaia.ui import screens as ui
 from gaia.ui.browse import chip, mono, panel_head
 from gaia.ui.model import WAITING, AppModel
-from gaia.ui.steps import loads, meta, nothing, text
+from gaia.ui.steps import fill, loads, meta, nothing, text
 
 e = html.escape
 
@@ -62,9 +62,12 @@ def _row(m: AppModel, r: dict[str, Any]) -> None:
     sid = str(r["system_id"])
     n = len(loads(r["landing_json"], []))
     how = "Your data team" if r["connector"] == TEAM else m.connector_name(str(r["connector"]))
+    what = str(r["system"] or "")
+    if what.lower() in (str(r["name"]).lower(), how.lower()):  # said already beside it
+        what = ""
     with st.container(key=f"prow_job_src_{sid}", horizontal=True, vertical_alignment="center"):
         st.markdown(
-            f'<div class="rowk"><div><b>{e(str(r["name"]))}</b><span class="gaia-meta">{e(str(r["system"] or ""))}'
+            f'<div class="rowk"><div><b>{e(str(r["name"]))}</b><span class="gaia-meta">{e(what)}'
             f"</span></div><span>{e(how)}</span>{mono(r['lands_in'])}<span>{chip(*r['state'])}</span></div>",
             unsafe_allow_html=True,
             width="stretch",
@@ -164,13 +167,10 @@ def _clean(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _suggest(m: AppModel, name: str) -> None:
     """Fill in where the tables land and the connection's name from the system's name. What the person typed there
-    themselves, or emptied, stays."""
-    ss = st.session_state
+    themselves stays."""
     said = m.suggest_landing(name)
-    for key, value in (("sf_lands", said["lands_in"]), ("sf_conn", said["connection"])):
-        was = ss.get(f"{key}_was", "")
-        if (ss.get(key, was) or "") == was:
-            ss[key] = ss[f"{key}_was"] = value
+    fill("sf_lands", said["lands_in"])
+    fill("sf_conn", said["connection"])
 
 
 @st.dialog("Connect a system", width="large")
