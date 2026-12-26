@@ -771,6 +771,8 @@ def publish_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
                 )
             if problem := approval_problem(row):
                 return _kept(g, row, problem)
+            if not items.unchanged(g.store, ITEM, row):
+                return row  # decided or replaced since this run read it: nothing is declared (D-283)
             with platform_write(
                 g.store,
                 actor=PUBLISHER,
@@ -817,13 +819,11 @@ def publish_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
                 g.store, ITEM, h, Status.SUPERSEDED, actor=PUBLISHER, actor_type=ActorType.SERVICE
             )
     stats.published += 1
-    done = items.set_status(
+    done = items.set_published(
         g.store,
         ITEM,
         row,
-        Status.PUBLISHED,
         actor=PUBLISHER,
-        actor_type=ActorType.SERVICE,
         extra={
             "published_at": items.now(),
             "published_hash": text_hash(items.dumps(cols)),
@@ -838,6 +838,18 @@ def publish_key(g: Gaia, row: Row, stats: PublishStats | None = None) -> Row:
             if str(r["ref_asset"]).lower() == asset.asset_id.lower():
                 publish_key(g, r, stats)
     return done
+
+
+def _made_not_null(g: Gaia, r: Row) -> list[str]:
+    """The columns Gaia made NOT NULL for this key. A key that was retired, or whose approval was undone, while
+    Gaia was still declaring it doesn't hold them itself: the version before it got them a moment later (D-283)."""
+    own = [str(c) for c in items.loads(r.get("not_null_set_json"), []) or []]
+    if own or int(r["version"]) < 2:
+        return own
+    before = g.store.select(TABLE, {"key_id": r["key_id"], "version": int(r["version"]) - 1}, limit=1)
+    if before and before[0]["status"] == Status.PUBLISHED.value:
+        return [str(c) for c in items.loads(before[0].get("not_null_set_json"), []) or []]
+    return own
 
 
 def withdraw_keys(g: Gaia, stats: PublishStats) -> None:
@@ -858,7 +870,7 @@ def withdraw_keys(g: Gaia, stats: PublishStats) -> None:
             live = live_columns(g, r)
             if live is None:
                 continue
-            not_null = [str(c) for c in items.loads(r.get("not_null_set_json"), []) or []]
+            not_null = _made_not_null(g, r)
             with platform_write(
                 g.store,
                 actor=PUBLISHER,

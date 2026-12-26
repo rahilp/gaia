@@ -216,7 +216,8 @@ versions open on their own page, because you need to read the code or compare th
 **Undo.** After a decision, a line at the top says what you did, with **Undo**. It puts the draft back as it was. You can
 undo your own decisions for an hour, as long as nobody has changed the item since. Approved code, KPIs, pipelines and
 access changes can't be undone this way: open the item and retire or remove it. Both the decision and the undo stay in
-the audit log.
+the audit log. If Gaia was already writing the approved text to the catalog when you undid it, the same run takes it
+out again.
 
 **SQL you type, and SQL Gaia drafts.** A mapping expression, a row filter, a join condition, a quality rule's
 condition and a KPI's formula are each one SQL expression over the table's columns, made of Spark's built-in

@@ -202,6 +202,7 @@ VERB = {
     "install": "Set up",
     "link_dq_rule": "Added a quality rule to",
     "publish_error": "Couldn't publish",
+    "written_before_change": "Recorded what Gaia had already written for",
     "publish_fix": "Fixed how Gaia publishes",
     "restored_outside": "Found it back in place outside Gaia:",
     "schema_change": "Found changed columns behind",

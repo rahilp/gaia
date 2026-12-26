@@ -414,6 +414,8 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
                 tried, loaded = _loaded_before(g, row, target)
                 batch = tried or batch
                 before |= g.engine.load_started(target)
+        if not loaded and not items.unchanged(g.store, "map_artifact", row):
+            return row  # changed or decided since this run read it: nothing is built (D-283)
         if loaded:
             items.audit(
                 g.store,
@@ -476,13 +478,11 @@ def publish_artifact(g: Gaia, row: Row, stats: Any = None) -> Row:
             )
     if stats is not None:
         stats.published += 1
-    return items.set_status(
+    return items.set_published(
         g.store,
         "map_artifact",
         row,
-        Status.PUBLISHED,
         actor=WRITER,
-        actor_type=ActorType.SERVICE,
         extra={
             "published_at": items.now(),
             "published_hash": report.get("inputs_hash"),
