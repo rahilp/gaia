@@ -520,3 +520,191 @@ def test_a_place_or_a_vehicle_is_masked_only_when_it_may_be_somebodys(g) -> None
     # and what nothing speaks for any more is taken back
     drafted, _, _ = _look(g, place, current)
     assert not drafted
+
+
+# --- live test round 2 (Dec 26) ---------------------------------------------------------------------------
+def _page(g, m, step: int, **state):
+    """The Governance page at one step, as this person sees it."""
+    from streamlit.testing.v1 import AppTest
+
+    from gaia.ui import screens
+
+    def page() -> None:
+        import streamlit as st
+
+        from gaia.ui import screens as ui
+
+        ui._run().clear()
+        ui.governance_screen()
+        st.session_state["ran"] = True
+
+    at = AppTest.from_function(page, default_timeout=180)
+    at.session_state["wizard_governance"] = step
+    for k, v in state.items():
+        at.session_state[k] = v
+    old, screens._model = screens._model, lambda: m
+    try:
+        at.run()
+    finally:
+        screens._model = old
+    assert not at.exception, at.exception
+    return at
+
+
+def _words(at) -> str:
+    return " ".join(str(x.value) for x in (*at.markdown, *at.caption)).replace("&#x27;", "'")
+
+
+def _knows(monkeypatch, g, people: set[str], groups: dict[str, str]) -> None:
+    """A workspace with these people, and these groups with their kind."""
+    from types import SimpleNamespace as N
+
+    def named(filter: str = "", attributes: str = "", count: int = 0) -> list[N]:
+        want = filter.split('"')[1] if filter else None
+        return [
+            N(display_name=n, meta=N(resource_type=k), members=[])
+            for n, k in groups.items()
+            if want in (None, n)
+        ]
+
+    def users(filter: str, attributes: str) -> list[N]:
+        return [N(user_name=x) for x in people if x == filter.split('"')[1]]
+
+    monkeypatch.setitem(g.extras, "workspace", N(groups=N(list=named), users=N(list=users)))
+    for k in ("known_principals", "workspace_groups", "account_groups", "group_members"):
+        g.extras.pop(k, None)
+
+
+def test_step_four_shows_a_removal_that_waits_to_be_applied(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+    m.propose_control_removal(cid, "not needed")
+    m.review.on_approved = None  # the job hasn't run yet
+    m.review.approve("gov_control", cid, m.actor)
+    gov_ = m.governance()
+    assert len(gov_["applying"]) == len(gov_["in_place"]) == 1
+    at = _page(g, m, 3)
+    assert "Being taken off" in _words(at) and [b.key for b in at.button].count(f"kept_{cid}") == 1
+
+
+def test_a_mask_taken_off_is_listed_and_can_be_put_back(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    cid = _row(g, "mask", "C_EML")["control_id"]
+    m.approve("gov_control", cid)
+    m.propose_control_removal(cid, "not needed")
+    assert m.governance()["masked_since"] == 1  # a removal that waits takes nothing away
+    m.approve("gov_control", cid)
+    assert m.governance()["masked_since"] == 0  # the check never counted it
+    at = _page(g, m, 3)
+    assert any(b.key == f"off_{cid}" for b in at.button)
+    assert "Taken off (1)" in [x.label for x in at.expander]
+    back = m.propose_control_again(cid, "needed after all")
+    assert (back["operation"], back["status"]) == ("apply", "proposed")
+    m.approve("gov_control", cid)
+    assert "c_eml" in _live(g).masks and m.governance()["masked_since"] == 1
+    job_scan(g)  # counts it itself
+    assert m.governance()["masked_since"] == 0
+    m.propose_control_removal(cid, "again")
+    m.approve("gov_control", cid)
+    assert m.governance()["masked_since"] == -1
+
+
+def test_the_first_step_never_suggests_a_name_databricks_does_not_know(g, monkeypatch) -> None:
+    admin = g.admin_principal()
+    m = AppModel(g, Actor(name=admin))
+    g.store.insert("gaia_roles", [{"principal": "gone@x.example", "role": "security", "scope_pattern": "*"}])
+    g.store.delete("gaia_roles", {"principal": "data-security", "role": "security"})
+    _knows(monkeypatch, g, {admin}, {"local-team": "WorkspaceGroup", "hr": "Group"})
+    g.cfg.governance.clear_groups = ["local-team"]
+    ours = m.suggest_protection()
+    assert "gone@x.example" not in ours["groups"] and ours["groups"] == [admin]
+    who = m.steps("governance")[0]
+    assert not who.done and who.status == "Check who sees real values"
+    at = _page(g, m, 0)
+    assert "gone@x.example" in _words(at) and "Databricks has no person or group" in _words(at)
+    note = next(x for x in at.text_input if x.key == "gw_note")
+    assert note.value == ""  # it was set up before
+    clear = next(x for x in at.multiselect if x.key == "gw_clear")
+    assert clear.value == [admin]
+    assert m.access_groups() == ["hr"]
+    # put right: ready again
+    g.cfg.governance.clear_groups = ["hr"]
+    g.store.delete("gaia_roles", {"principal": "gone@x.example", "role": "security"})
+    assert m.steps("governance")[0].status == "Ready"
+
+
+def test_every_step_says_the_same_about_who_sees_real_values(g, monkeypatch) -> None:
+    admin = g.admin_principal()
+    _knows(monkeypatch, g, {admin}, {"local-team": "WorkspaceGroup", "hr": "Group"})
+    g.cfg.governance.clear_groups = ["local-team"]
+    job_scan(g)
+    m = AppModel(g, Actor(name=admin))
+    truth = "People in local-team see"
+    row = next(r for r in m.controls_to_approve() if r["title"] == "Mask C_EML")
+    assert truth in row["summary"] and "local-team see real values" not in row["summary"]
+    assert "local-team" not in row["sees"][0]["who"] and truth in row["sees"][1]["text"]
+    c = m.item("gov_control", row["id"])["control"]
+    assert c["summary"] == row["summary"] and c["sees"] == row["sees"]
+    assert truth in m.who_really_sees(["local-team"])  # step 1 and the form
+    form = _words(_page(g, m, 2))
+    assert m.who_really_sees(["local-team"]) in form
+    m.approve("gov_control", row["id"])
+    kept = next(r for r in m.governance()["in_place"] if r["control_id"] == row["id"])
+    assert kept["summary"] == row["summary"]
+    with pytest.raises(ValueError, match="only in this workspace"):
+        m.propose_control(
+            "mask", CUST, {"column": "FST_NM", "strategy": "redact", "groups": ["local-team"]}, "why"
+        )
+
+
+def test_new_people_reach_the_waiting_masks_and_a_no_stays_a_no(g) -> None:
+    job_scan(g)
+    m = AppModel(g, SEC)
+    m.reject("gov_control", _row(g, "mask", "FST_NM")["control_id"], "test data")
+    g.cfg.governance.clear_groups = ["hr"]
+    job_scan(g)
+    assert json.loads(_row(g, "mask", "C_EML")["params_json"])["clear_groups"] == ["hr"]
+    assert _row(g, "mask", "FST_NM")["status"] == "rejected"
+
+
+def test_a_change_a_person_asked_for_has_no_percentage(g) -> None:
+    from gaia.ui import screens
+
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    asked = m.propose_control("mask", CUST, {"column": "C_EML", "strategy": "redact"}, "why")
+    chip = screens._sure_chip({**asked, "item_type": "gov_control"})
+    assert "Asked for by a person" in chip and "confident" not in chip
+    rows = {r["title"]: r for r in m.controls_to_approve()}
+    assert rows["Mask C_EML"]["sure"] is None and rows["Mask FST_NM"]["sure"] > 0
+
+
+def test_old_words_about_a_decision_do_not_hide_the_changes(g) -> None:
+    job_scan(g)
+    m = AppModel(g, Actor(name=g.admin_principal()))
+    assert "wiz_gov_said" in _page(g, m, 2, wiz_gov_said="Rejected: Mask ST_CD.").session_state
+    assert "wiz_gov_said" not in _page(g, m, 3, wiz_gov_said="Rejected: Mask ST_CD.").session_state
+
+
+def test_only_a_birth_date_warns_about_birth_years(g) -> None:
+    drafted, _, _ = _look(g, {"first_name": "string", "birth_date": "date"})
+    assert "birth year" in drafted["birth_date"]["impact_json"]
+    st = gov.TableState(asset_id="shop.ops.things", columns={"JN_DT": "date"})
+    joined = gov.impact(g, gov.mask(g, st.asset_id, "JN_DT", "year"), st)
+    assert joined["warnings"] and not any("birth year" in w for w in joined["warnings"])
+
+
+def test_a_customer_number_has_no_part_after_the_at(g) -> None:
+    m = AppModel(g, SEC)
+    assert "email_domain" in m.mask_ways(CUST, "C_EML")
+    ways = m.mask_ways(CUST, "CUST_NO")
+    assert "email_domain" not in ways and "redact" in ways
+
+
+def test_what_is_left_alone_is_named(g) -> None:
+    _, stats, _ = _look(g, {"site_id": "string", "city": "string"})
+    ((why, names),) = stats.left.items()
+    assert names == ["shop.ops.things.city"] and stats.skipped[why] == 1

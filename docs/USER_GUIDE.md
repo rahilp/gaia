@@ -790,9 +790,10 @@ groups that see real values. Then give a security group the **security** role in
 **What a mask shows.** On the first step an admin picks what others see for each kind of data, such as emails, phone
 numbers or dates. The example beside each one is made up, never a real value.
 
-Engineers, owners, admins and the security role can **propose a change** under **More options** on
+Engineers, owners, admins and the security role can open **Propose a change yourself** on
 the Review step. To undo a mask, filter
-or grant, open it and press **Propose removing it**; that is approved too. If the table changed between approval
+or grant, open it and press **Propose removing it**; that is approved too. What was taken off is listed under **Taken off** on the step
+Watch for changes, where you can propose putting it back. If the table changed between approval
 and applying, nothing runs and the change comes back to the approver.
 
 Good to know:

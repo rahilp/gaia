@@ -2191,6 +2191,8 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
     state = (
         f"Waiting for {'you' if mine else who.split('@')[0]}"
         if waiting
+        else ("Taken off" if row["operation"] == "remove" else "In place")
+        if item_type == "gov_control" and row["status"] == "published"
         else ITEM_STATUS.get(str(row["status"]), str(row["status"]).replace("_", " ").capitalize())
     )
     right.markdown(
@@ -3688,6 +3690,8 @@ def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
     one that asks anything else (D-227)."""
     if asks_if_personal(str(r["item_type"]), r) or question(str(r["item_type"]), r):
         return '<span class="gaia-chip mid">Needs your answer</span>'
+    if r["item_type"] == "gov_control" and by_a_person("gov_control", r):
+        return f'<span class="gaia-chip">{access_from(r)}</span>'
     if by_a_person(str(r["item_type"]), r):
         return f'<span class="gaia-chip">{"Formula written by Gaia" if evidence_words.by_gaia(r) else "Written by a person"}</span>'
     if _doubted(r):  # the second model's doubt counts, whatever the first one's confidence
@@ -3695,9 +3699,25 @@ def _sure_chip(r: dict[str, Any], sure: float = 0.9) -> str:
     return _conf_chip(r.get("confidence"), sure)
 
 
+def access_from(r: dict[str, Any]) -> str:
+    """Where an access change comes from when it isn't Gaia's suggestion, "" when it is."""
+    by = str(r.get("proposed_by") or "")
+    return (
+        "Asked for by a person"
+        if by.startswith("user:")
+        else "Changed outside Gaia"
+        if by.startswith("drift:")
+        else ""
+    )
+
+
 def by_a_person(item_type: str, r: dict[str, Any]) -> bool:
-    """A KPI or a correction someone wrote by hand. Gaia didn't work it out, so it can't say how sure it is (D-227)."""
-    return item_type in ("kpi", "dq_correction") and str(r.get("proposed_by") or "").startswith("user:")
+    """A KPI, a correction or an access change someone asked for. Gaia didn't work it out, so it can't say how sure it
+    is (D-227). Neither can it of an access change it only wants to put back."""
+    by = str(r.get("proposed_by") or "")
+    return (item_type in ("kpi", "dq_correction", "gov_control") and by.startswith("user:")) or (
+        item_type == "gov_control" and by.startswith("drift:")
+    )
 
 
 def _conf_chip(conf: Any, sure: float = 0.9) -> str:
@@ -5187,10 +5207,33 @@ STRATEGY_LABEL = {
 PRIVILEGE_LABEL = {"SELECT": "Read the table", "MODIFY": "Change the table's data"}
 
 
+def _sees(row: dict[str, Any], c: dict[str, Any]) -> None:
+    """Two boxes: who sees what after an access change, the same on its page and in the list."""
+    st.markdown(
+        '<div class="sees">'
+        + "".join(
+            f"<div>{html.escape(x['who'])}<b>{html.escape(x['value'])}</b>{html.escape(x['text'])}</div>"
+            for x in c["sees"]
+        )
+        + "</div>"
+        + ('<div class="gaia-meta">Example values, not your data.</div>' if row["kind"] == "mask" else ""),
+        unsafe_allow_html=True,
+    )
+
+
+def _still_checking(m: Any) -> None:
+    from gaia.ui import job_status
+
+    st.info("Gaia is checking this against the table. It can be approved in a few minutes.")
+    job_status.watch(m, {"gaia-gov-apply": None})  # the page says so by itself when it is done
+
+
 def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) -> None:
     """One access change (D-171): what changes for people, the exact statements, then the decision."""
     c = d["control"]
-    st.markdown(f"**What changes:** {row.get('summary')}")
+    if row["status"] in WAITING:
+        _sees(row, c)
+    st.markdown(f"**What changes:** {c['summary']}")
     st.markdown(f"**Why:** {row.get('rationale') or '-'}")
     if d["evidence"]:
         st.markdown("**Evidence**")
@@ -5219,7 +5262,7 @@ def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) 
         if row.get("publish_error"):
             st.error(f"Gaia couldn't check this against the table: {_err(str(row['publish_error']))}")
         else:
-            st.info("Gaia is checking this against the table. It can be approved in a few minutes.")
+            _still_checking(m)
     elif row.get("publish_error"):
         st.error(_err(str(row["publish_error"])))
     if m.can_audit():
@@ -5233,7 +5276,35 @@ def _control_page(m: Any, item_id: str, row: dict[str, Any], d: dict[str, Any]) 
     else:
         _decided_control(m, item_id, row, c)
     with st.expander("History"):
-        _history(d)
+        _control_history(d)
+
+
+def _control_history(d: dict[str, Any]) -> None:
+    """The versions of an access change. Each says whether it was the change or taking it off again."""
+
+    def became(r: dict[str, Any]) -> str:
+        status = str(r.get("status") or "")
+        if status == "published":
+            return "Taken off" if r.get("operation") == "remove" else "Put in place"
+        return ITEM_STATUS.get(status, status)
+
+    _table(
+        _df(
+            [
+                {
+                    "Change": str(r.get("title") or ""),
+                    "Status": became(r),
+                    "Asked for by": _who_words(r.get("proposed_by")),
+                    "Asked": _near(r.get("proposed_at")),
+                    "Decided by": _who_words(r.get("reviewer")),
+                    "Decided": _near(r.get("reviewed_at")),
+                    "Note": r.get("review_note") or "",
+                }
+                for r in d["history"]
+            ]
+        ),
+        hide_index=True,
+    )
 
 
 def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]) -> None:
@@ -5281,7 +5352,7 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
         status, ITEM_STATUS.get(status, status)
     )
     if status == "published" and row["operation"] == "remove":
-        label = "Done"
+        label = "Taken off"
     by = f" · approved by {row['reviewer']}, {_near(row.get('reviewed_at'))}" if row.get("reviewer") else ""
     if status == "rejected" and row.get("reviewer"):
         by = f" by {row['reviewer']}, {_near(row.get('reviewed_at'))}"
@@ -5298,9 +5369,10 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
         )
         return
     removable = c["in_place"] and row["kind"] != "owner"
-    if not m.can_propose_access() or not (removable or status in ("rejected", "drifted")):
+    off = status == "published" and row["operation"] == "remove"
+    if not m.can_propose_access() or not (removable or off or status in ("rejected", "drifted")):
         return
-    verb = "Propose removing it" if removable else "Propose it again"
+    verb = "Propose removing it" if removable else "Propose putting it back" if off else "Propose it again"
     st.caption(
         "Nothing changes yet. It waits under Governance, Review changes, until it's approved there."
         if removable
@@ -5319,13 +5391,17 @@ def _groups(text: str) -> list[str]:
 
 def _propose_control(m: Any, gov: dict[str, Any]) -> None:
     """A person's own proposal: pick the table and what should change."""
-    from gaia.domain.governance import filterable, strategies_for
+    from gaia.domain.governance import filterable
+    from gaia.domain.sensitivity import name_category
 
     if not m.can_propose_access():
         return
     cfg = gov["cfg"]
-    with st.expander("More options"):
-        st.markdown("**Propose a change yourself**")
+    with st.expander("Propose a change yourself", icon=":material/add:"):
+        st.caption(
+            "Hide a column, limit rows, or change who can read or owns a table. It waits in the list above until someone "
+            "approves it."
+        )
         c = st.columns(2)
         kinds = [k for k in CONTROL_KIND if k != "policy_tag" or cfg.policy_tag_key]
         kind = c[0].selectbox("What", kinds, format_func=lambda k: CONTROL_KIND[k], key="gv_kind")
@@ -5335,44 +5411,64 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
             return
         types = m.column_types(asset)
         values: dict[str, Any] = {}
+        known = m.access_groups()
+        masked = m.masked_by_gaia(asset) if kind in ("mask", "row_filter") else {}
+
+        def said(n: str) -> str:
+            return f"{n} (already masked)" if n.lower() in masked else n
+
         c = st.columns(2)
         if kind == "mask":
-            col = c[0].selectbox("Column", list(types), key="gv_col")
+            open_first = sorted(types, key=lambda n: n.lower() in masked)
+            col = c[0].selectbox("Column", open_first, format_func=said, key="gv_col")
             values = {
                 "column": col,
                 "strategy": c[1].selectbox(
                     "What others see",
-                    strategies_for(types.get(col, "string")),
+                    m.mask_ways(asset, str(col or "")),
                     format_func=lambda x: STRATEGY_LABEL[x],
                     key="gv_strategy",
                 ),
             }
-            who = st.text_input(
+            who = st.multiselect(
                 "Who sees real values",
+                list(dict.fromkeys([*known, *(x for x in gov["sees_values"] if "@" in x)])),
                 key="gv_clear",
-                placeholder=", ".join(gov["sees_values"]) or "e.g. hr-analysts",
-                help="Databricks account groups, or people by email, with commas between them. Empty uses the ones in Settings → Modules → Governance.",
+                accept_new_options=True,
+                placeholder="The same as in step 1",
+                help="Databricks account groups, or people by email. Empty uses the ones chosen in step 1.",
             )
-            if not _groups(who):
-                st.caption(
-                    f"Left empty: {', '.join(gov['sees_values'])} will see the real values."
-                    if gov["sees_values"]
-                    else "Left empty, nobody sees the real values: no group is set in Settings yet."
-                )
-            if _groups(who):
-                values["groups"] = _groups(who)
+            st.caption(
+                ("" if who else "Left empty, the choice of step 1 counts. ")
+                + m.who_really_sees(who or gov["sees_values"])
+                + " Everyone else sees the masked value."
+            )
+            if who:
+                values["groups"] = who
         elif kind == "row_filter":
-            codes = [n for n, t in types.items() if filterable(t)]
+            # a code first: Databricks refuses a masked column, and Gaia refuses personal data
+            codes = sorted(
+                (n for n, t in types.items() if filterable(t)),
+                key=lambda n: (n.lower() in masked, name_category(n) is not None),
+            )
             values["column"] = c[0].selectbox(
                 "Limit rows by",
                 codes,
+                format_func=said,
                 key="gv_fcol",
                 help="A code, like a region or site. Not personal data.",
             )
-            values["full_access"] = _groups(
-                c[1].text_input("Groups that see every row", key="gv_full", help="Separate with commas.")
+            values["full_access"] = c[1].multiselect(
+                "Groups that see every row",
+                known,
+                key="gv_full",
+                accept_new_options=True,
+                placeholder="Choose groups",
             )
-            st.caption("Which values each other group may see. Groups not listed see no rows.")
+            st.caption(
+                "Which values each other group may see. Groups not listed see no rows."
+                + (f" Groups Gaia knows: {', '.join(known[:12])}." if known else "")
+            )
             rules = st.data_editor(
                 pd.DataFrame([{"group": "", "values": ""}]),
                 num_rows="dynamic",
@@ -5396,10 +5492,29 @@ def _propose_control(m: Any, gov: dict[str, Any]) -> None:
                 "privilege": c[1].selectbox(
                     "Access", list(PRIVILEGE_LABEL), format_func=lambda x: PRIVILEGE_LABEL[x], key="gv_priv"
                 ),
-                "group": st.text_input("Group", key="gv_group", help="A group, never one person."),
+                "group": st.selectbox(
+                    "Group",
+                    list(dict.fromkeys([*known, "account users"])),
+                    index=None,
+                    key="gv_group",
+                    accept_new_options=True,
+                    placeholder="Choose a group",
+                    help="A group, never one person.",
+                )
+                or "",
             }
         elif kind == "owner":
-            values["group"] = c[0].text_input("New owner (a group)", key="gv_owner")
+            values["group"] = (
+                c[0].selectbox(
+                    "New owner (a group)",
+                    known,
+                    index=None,
+                    key="gv_owner",
+                    accept_new_options=True,
+                    placeholder="Choose a group",
+                )
+                or ""
+            )
         else:
             values["column"] = c[0].selectbox("Column", list(types), key="gv_tcol")
             if cfg.policy_tag_value:
@@ -5468,6 +5583,11 @@ def governance_screen() -> None:
         right=head,
         open_=frozenset({"who", "find", "review", "watch"}),
     )
+    if st.session_state.get("_step_at") != (
+        "governance",
+        2,
+    ):  # said once, not again when they come back to it
+        st.session_state.pop("wiz_gov_said", None)
 
 
 def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
@@ -6822,6 +6942,8 @@ def _page(m: AppModel) -> None:
         st.session_state["_at"] = page.title
         st.session_state.pop("intent_open", None)
         st.session_state.pop("home_new", None)
+        for k in ("wiz_gov_said", "queue_access_said"):  # what a decision did is said until the page is left
+            st.session_state.pop(k, None)
     desk.tell(m, page.title)
     title = page.title
     st.session_state["_who"] = m.actor.name

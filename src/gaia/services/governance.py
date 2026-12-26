@@ -85,6 +85,16 @@ def exempt_principals(g: Gaia) -> list[str]:
     return out
 
 
+def people_exempt(g: Gaia) -> list[str]:
+    """The people whose accounts run Gaia's jobs: they see real values under every mask. Also in the app, which
+    can't write them into a mask itself."""
+    if not g.cfg.governance.exempt_gaia_jobs:
+        return []
+    p = g.cfg.pipelines
+    who = [str(x or "").strip() for x in (_job_principal(g), p.run_as_dev, p.run_as_prod)]
+    return list(dict.fromkeys(x for x in who if "@" in x))
+
+
 def _job_principal(g: Gaia) -> str:
     """The identity GAIA's own jobs run as; never the app's or a signed-in person's."""
     if known := g.extras.get("gov_job_principal"):
@@ -408,7 +418,7 @@ def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
             )
         if c.params["strategy"] == "hash":
             warn.append("A short or predictable value can be guessed from its code.")
-        if c.params["strategy"] == "year":
+        if c.params["strategy"] == "year" and _says_birth(g, c):
             warn.append("A birth year still identifies people over 89.")
     if c.kind == "owner":
         warn.append(f"{st.owner or 'The current owner'} loses the rights that come with owning it.")
@@ -432,6 +442,13 @@ def impact(g: Gaia, c: Control, st: TableState) -> dict[str, Any]:
             log.info("no query history for %s: %s", c.asset_id, scrub_error(e))
             out["readers"] = None
     return out
+
+
+def _says_birth(g: Gaia, c: Control) -> bool:
+    """Whether the column holds birth dates, by its name or its meaning: a date somebody joined on isn't one."""
+    col = str(c.column_name)
+    reasons = Sensitivity(g, describe=False).verdict(c.asset_id, col).reasons
+    return gov.category_of(reasons, name_category(col)) == "birth_date"
 
 
 def _join_columns(g: Gaia, asset_id: str) -> set[str]:
@@ -624,15 +641,21 @@ def _same(a: Any, b: Any) -> bool:
 
 
 def propose_again(g: Gaia, control_id: str, actor: Actor, *, reason: str) -> Row:
-    """A rejected control or one that couldn't be kept, checked against the table as it is now."""
+    """A rejected control, one that couldn't be kept, or one that was taken off, checked against the table as it is
+    now."""
     row = _current(g, control_id)
-    if row["status"] not in (Status.REJECTED.value, Status.DRIFTED.value):
-        raise CantPropose("Only rejected or changed controls can be proposed again.")
     c = control_of(row)
+    if row["status"] == Status.PUBLISHED.value and c.operation == "remove":
+        c = c.model_copy(update={"operation": "apply"})  # put it back
+    elif row["status"] not in (Status.REJECTED.value, Status.DRIFTED.value):
+        raise CantPropose("Only rejected, changed or removed controls can be proposed again.")
     if c.operation == "apply" and c.kind in ("mask", "row_filter") and g.cfg.governance.policy_schema:
         # it goes where functions are kept now, which may have been chosen since
         name = _function(g, c.kind, c.asset_id, c.column_name, c.params.get("pipeline"))
         c = c.model_copy(update={"params": {**c.params, "function": name}})
+    if c.operation == "apply" and c.params.get("groups_from") == "settings" and clear_groups(g):
+        who = [check_viewer(x) for x in clear_groups(g)]  # and shows real values to who is chosen now
+        c = c.model_copy(update={"params": {**c.params, "clear_groups": who}})
     return propose(g, c, actor, reason=reason)
 
 
@@ -685,7 +708,8 @@ def after_reject(store: Any, row: Row, actor: str) -> Row | None:
     if live is None:
         return None
     current = items.get_current(store, ITEM, str(row["control_id"]))
-    note = f"Still in place. A change to it was rejected: {row.get('review_note') or ''}".strip(": ")
+    still = "Still in place" if in_place(live) else "Still taken off"
+    note = f"{still}. A change to it was rejected: {row.get('review_note') or ''}".strip(": ")
     return items.add_version(
         store,
         ITEM,
@@ -706,11 +730,13 @@ class ScanStats:
     proposed: int = 0
     drifted: list[str] = field(default_factory=list)
     skipped: dict[str, int] = field(default_factory=dict)  # why -> columns or tables left as they are
+    left: dict[str, list[str]] = field(default_factory=dict)  # why -> which ones, the first MAX_LEFT
     inherited_access: list[dict[str, str]] = field(default_factory=list)  # broad access GAIA can't change
     errors: list[str] = field(default_factory=list)
 
 
 MAX_INHERITED = 200
+MAX_LEFT = 50
 
 
 def scan(g: Gaia, *, run_id: str | None = None) -> ScanStats:
@@ -745,7 +771,8 @@ def _scan(g: Gaia, built: list[pipeline_masks.Table]) -> ScanStats:
     rejected: dict[str, set[str]] = defaultdict(set)
     for r in g.store.select(TABLE, {"status": Status.REJECTED.value}):
         if r.get("reviewer"):
-            rejected[str(r["control_id"])].add(control_of(r).fingerprint())
+            was = control_of(r)
+            rejected[str(r["control_id"])] |= {was.fingerprint(), _idea(was)}
     sens = Sensitivity(g, describe=False)
     for a in assets:
         st = states.get(a.asset_id.lower())
@@ -760,8 +787,22 @@ def _scan(g: Gaia, built: list[pipeline_masks.Table]) -> ScanStats:
     return stats
 
 
-def _skip(stats: ScanStats, why: str) -> None:
+def _idea(c: Control) -> str:
+    """A mask without who sees real values, when that follows the settings: turned down once, it stays turned down
+    after an admin chooses other people there."""
+    if c.kind != "mask" or c.params.get("groups_from") != "settings":
+        return c.fingerprint()
+    return f"{c.operation}:{c.params.get('strategy')}"
+
+
+def _skip(stats: ScanStats, why: str, what: str = "") -> None:
     stats.skipped[why] = stats.skipped.get(why, 0) + 1
+    if what and len(names := stats.left.setdefault(why, [])) < MAX_LEFT:
+        names.append(what)
+
+
+def _place(c: Control) -> str:
+    return f"{c.asset_id}{'.' + c.column_name if c.column_name else ''}"
 
 
 def _scan_table(
@@ -789,6 +830,7 @@ def _scan_table(
             moved = moved and (
                 old.function != c.function
                 or old.params.get("strategy") != c.params.get("strategy")
+                or old.params.get("clear_groups") != c.params.get("clear_groups")  # chosen since
                 or items.loads(row.get("evidence_json"), []) != evidence
             )
             if row["status"] in (*_PENDING, Status.APPROVED.value, Status.DRIFTED.value) and not moved:
@@ -801,11 +843,14 @@ def _scan_table(
                 and c.operation == "apply"
             ):
                 return  # people took it off on purpose
-        if c.fingerprint() in rejected.get(c.control_id(), ()):
+        no = rejected.get(c.control_id(), ())
+        if c.fingerprint() in no or (
+            _idea(c) in no and not (row and row["status"] == Status.PUBLISHED.value)
+        ):
             return
         c, at, others = placed(g, c, states) if c.params.get("pipeline") else (c, st, [])
         if blocked := _problem_anywhere(g, c, at, others):
-            _skip(stats, blocked)
+            _skip(stats, blocked, _place(c))
             return
         current[c.control_id()] = _write(
             g,
@@ -850,12 +895,18 @@ def _scan_table(
     for name, dtype, tags, v, from_source in found:
         if sens.name_alone(st.asset_id, name, v):
             _skip(
-                stats, "Only the column's name looks like a person's, and its meaning says it isn't personal"
+                stats,
+                "Only the column's name looks like a person's, and its meaning says it isn't personal",
+                f"{st.asset_id}.{name}",
             )
             continue
         place = place_or_vehicle(name) and not from_source
         if place and not about_people and all(_only_a_place(r) for r in v.reasons):
-            _skip(stats, "A place or a vehicle, in a table where nothing is about a person")
+            _skip(
+                stats,
+                "A place or a vehicle, in a table where nothing is about a person",
+                f"{st.asset_id}.{name}",
+            )
             continue
         n_sensitive += 1
         wanted.add(name.lower())
@@ -903,8 +954,13 @@ def _scan_table(
             draft(policy_tag(g, st.asset_id, name, category or "sensitive"), why, evidence, confidence)
         else:
             if joined is None:
-                joined = _joined_on(g, st.asset_id)
-                ids = _join_columns(g, st.asset_id) | {
+                # the same table in another schema, like the one in dev: one of them can't be told apart from the other
+                table = st.asset_id.rpartition(".")[2].lower()
+                alike = [
+                    o.asset_id for k, o in states.items() if k.rpartition(".")[2] == table and o is not st
+                ]
+                joined = {c for a in (st.asset_id, *alike) for c in _joined_on(g, a)}
+                ids = {c for a in (st.asset_id, *alike) for c in _join_columns(g, a)} | {
                     c.lower()
                     for c in st.columns
                     if name_category(c) in gov.RECORD_IDS
@@ -1139,7 +1195,7 @@ def check_drift(g: Gaia, states: dict[str, TableState], stats: ScanStats) -> lis
             items.set_status(g.store, ITEM, row, Status.DRIFTED, actor=SCANNER, actor_type=ActorType.SERVICE)
             out.append(f"{c.asset_id}: {gov.title(c)}")
         if blocked := _problem_anywhere(g, c, st, others):
-            _skip(stats, blocked)
+            _skip(stats, blocked, _place(c))
             items.set_fields(
                 g.store, ITEM, row, {"publish_error": blocked}, actor=SCANNER, action="publish_error"
             )

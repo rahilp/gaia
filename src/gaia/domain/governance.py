@@ -10,10 +10,12 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+from gaia.domain.sensitivity import normalize_name
 
 Kind = Literal["mask", "row_filter", "grant", "owner", "policy_tag"]
 Operation = Literal["apply", "remove"]
@@ -337,7 +339,35 @@ def title(control: Control) -> str:
     return f"{'Tag' if applying else 'Remove the policy tag from'} {control.column_name}"
 
 
-def summary(control: Control) -> str:
+def viewers(groups: Any, exempt: Any = (), blind: Collection[str] = ()) -> tuple[list[str], list[str]]:
+    """Who really sees the data through a mask or filter, and which of the chosen groups don't. ``blind``: groups that
+    exist only in this workspace, which ``is_account_group_member`` never recognises (D-272). A person whose account
+    runs Gaia's jobs (``exempt``) sees it too."""
+    local = {b.lower() for b in blind}
+    named = [str(x) for x in groups or []]
+    see = [x for x in named if x.lower() not in local]
+    see += [
+        x for x in dict.fromkeys(map(str, exempt or [])) if "@" in x and x.lower() not in map(str.lower, see)
+    ]
+    return see, [x for x in named if x.lower() in local]
+
+
+def _not_them(cant: list[str], what: str) -> str:
+    one = len(cant) == 1
+    return (
+        f"People in {_names(cant)} see {what} too, because {'this group exists' if one else 'these groups exist'} only "
+        "in this workspace and Databricks can't check who is in it."
+    )
+
+
+def sees_words(groups: Any, exempt: Any = (), blind: Collection[str] = ()) -> str:
+    """The one sentence every screen uses for who sees real values under a mask."""
+    see, cant = viewers(groups, exempt, blind)
+    said = f"{_names(see)} {_see(see)} real values." if see else "Nobody sees real values."
+    return f"{said} {_not_them(cant, 'masked values')}" if cant else said
+
+
+def summary(control: Control, blind: Collection[str] = ()) -> str:
     p = control.params
     if control.operation == "remove":
         if control.kind in ("mask", "row_filter"):
@@ -347,18 +377,33 @@ def summary(control: Control) -> str:
             return "Access from the schema, the catalog or another group stays."
         return "Access policies that look for this tag stop covering the column."
     if control.kind == "mask":
-        return f"{_names(p.get('clear_groups'))} {_see(p.get('clear_groups'))} real values. Everyone else sees {STRATEGIES[p['strategy']]}."
+        see, cant = viewers(p.get("clear_groups"), p.get("exempt"), blind)
+        first = (
+            f"{sees_words(see)} {'Everyone else' if see else 'Everyone'} sees {STRATEGIES[p['strategy']]}."
+        )
+        return f"{first} {_not_them(cant, 'the masked value')}" if cant else first
     if control.kind == "row_filter":
-        parts = [
-            f"{r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in p.get("rules") or []
-        ]
-        full = f"{_names(p['full_access_groups'])} see every row" if p.get("full_access_groups") else ""
-        return "; ".join(x for x in [full, *parts] if x) + ". Everyone else sees no rows."
+        see, cant = viewers(p.get("full_access_groups"), p.get("exempt"), blind)
+        ruled, off = _rules(p, blind)
+        parts = [f"{r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in ruled]
+        full = f"{_names(see)} {_see(see)} every row" if see else ""
+        said = "; ".join(x for x in [full, *parts] if x)
+        said = f"{said}. Everyone else sees no rows." if said else "Nobody sees any rows."
+        cant = list(dict.fromkeys([*cant, *off]))
+        return f"{said} {_not_them(cant, 'no rows')}" if cant else said
     if control.kind == "grant":
         return "On this table only."
     if control.kind == "owner":
         return "The owner can read and change the table, give others access, and remove masks."
     return f"{p['tag']} = {p.get('value') or ''}, for your tag-based access policies."
+
+
+def _rules(p: Mapping[str, Any], blind: Collection[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The rules of a row filter that work, and the groups whose rule doesn't, as in ``viewers``."""
+    local = {b.lower() for b in blind}
+    rules = p.get("rules") or []
+    off = [str(r["group"]) for r in rules if str(r["group"]).lower() in local]
+    return [r for r in rules if str(r["group"]).lower() not in local], off
 
 
 def _names(groups: Any) -> str:
@@ -367,6 +412,7 @@ def _names(groups: Any) -> str:
 
 
 def _see(groups: Any) -> str:
+    """One person sees; a group, or more than one, see."""
     g = [str(x) for x in groups or []]
     return "sees" if len(g) == 1 and "@" in g[0] else "see"
 
@@ -386,18 +432,44 @@ _SAMPLES = {
 }
 
 
-def sample_value(category: str | None, data_type: str) -> str:
-    t = base_type(data_type)
+# what a column's name says it holds, for a made-up value that looks like it. The first that fits counts.
+_NAMED = (
+    (r"(?:^|_)(?:zip\d*|postal|postcode)(?:_|$)", "00501"),
+    (r"(?:^|_)(?:city|cty|town)(?:_|$)", "Sampletown"),
+    (r"(?:^|_)(?:country|ctry)(?:_|$)", "US"),
+    (r"^st$|(?:^|_)(?:st_?cd|st_?code|state|province)(?:_|$)", "CA"),
+    (r"(?:^|_)(?:gender|gndr|sex)(?:_|$)", "F"),
+)
+_PLAIN = ("address", "street_address", "geo", "protected_trait")  # kinds whose name says more than the kind
+_DATE_NAME = r"(?:^|_)(?:dt|date|dob)(?:_|$)"
+_CODE_NAME = r"(?:^|_)(?:cd|code|typ|type|flg|flag|ind|sts|status)$"
+
+
+def sample_value(category: str | None, data_type: str, column: str | None = None) -> str:
+    """A made-up value that fits the column: its type, its length and what its name says it holds."""
+    t, name = base_type(data_type), normalize_name(str(column or ""))
+    born = category == "birth_date" or (category is None and not column)
+    day = "1988-04-12" if born else "2021-04-12"
     if t == "date":
-        return "1988-04-12"
+        return day
     if t in _DATES:
-        return "1988-04-12 09:30:00"
+        return f"{day} 09:30:00"
     if t == "boolean":
         return "true"
+    if t in ("double", "float", "decimal"):
+        return "40.71" if category == "geo" else "123.45"
     if t not in _TEXT:
         return "12345"
-    text = _SAMPLES.get(str(category or ""), "SAMPLE-1234")
     n = text_length(data_type)
+    text = next((x for pat, x in _NAMED if re.search(pat, name)), "") if category in (*_PLAIN, None) else ""
+    if not text and (
+        category == "birth_date" or (category in (None, "service_date") and re.search(_DATE_NAME, name))
+    ):
+        text = day
+    if not text:
+        text = _SAMPLES.get(str(category or ""), "")
+    if not text:
+        text = "A1" if re.search(_CODE_NAME, name) or (n and n < 8) else "SAMPLE-1234"
     return text[:n] if n else text
 
 
@@ -427,8 +499,11 @@ def _who(groups: Any) -> str:
     return f"{g[0]}, {g[1]} and {len(g) - 2} more"
 
 
-def who_sees(control: Control, live: dict[str, Any], category: str | None = None) -> list[dict[str, str]]:
-    """Two sides of a change: who, what they get, and a line about it. ``live``: ``before()`` of the table."""
+def who_sees(
+    control: Control, live: dict[str, Any], category: str | None = None, blind: Collection[str] = ()
+) -> list[dict[str, str]]:
+    """Two sides of a change: who, what they get, and a line about it. ``live``: ``before()`` of the table.
+    ``blind``: groups that a mask or filter can't recognise, see ``viewers``."""
     p, applying = control.params, control.operation == "apply"
 
     def side(who: str, value: str, text: str) -> dict[str, str]:
@@ -436,11 +511,8 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
 
     if control.kind == "mask":
         dtype = str(live.get("type") or "string")
-        if category in ("address", "street_address") and re.search(
-            r"(^|_)(city|cty|town)(_|$)", str(control.column_name or ""), re.I
-        ):
-            category = "city"
-        real, how = sample_value(category, dtype), str(p.get("strategy") or "redact")
+        real = sample_value(category, dtype, control.column_name)
+        how = str(p.get("strategy") or "redact")
         hidden = masked_sample(how, real, dtype)
         note = {"redact": "The value is hidden", "null": "The value is left empty"}.get(
             how, STRATEGIES.get(how, "")
@@ -451,9 +523,10 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
                 side("Today, most people see", hidden or "(empty)", note),
                 side("After this, everyone sees", real, "The real value"),
             ]
-        named = [str(x) for x in p.get("clear_groups") or []]
+        named, cant = viewers(p.get("clear_groups"), p.get("exempt"), blind)
         clear = _who(named)
         people = [x for x in named if "@" in x]
+        also = f". {_not_them(cant, 'the masked value')}" if cant else ""
         return [
             side(
                 f"{clear} {_see(named)}" if people else f"People in {clear} see",
@@ -461,8 +534,14 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
                 "The real value, as today",
             )
             if clear
-            else side("Nobody sees", real, "No group is set to see the real value"),
-            side("Everyone else sees", hidden or "(empty)", note),
+            else side(
+                "Nobody sees",
+                real,
+                "No one who is set to see the real value can"
+                if cant
+                else "No group is set to see the real value",
+            ),
+            side("Everyone else sees" if clear else "Everyone sees", hidden or "(empty)", note + also),
         ]
     if control.kind == "row_filter":
         if not applying:
@@ -470,19 +549,25 @@ def who_sees(control: Control, live: dict[str, Any], category: str | None = None
                 side("Today", "Some rows", "Each group sees its own rows"),
                 side("After this", "Every row", "For everyone who can read the table"),
             ]
-        full, rules = _who(p.get("full_access_groups")), p.get("rules") or []
+        named, cant = viewers(p.get("full_access_groups"), p.get("exempt"), blind)
+        full = _who(named)
+        rules, unseen = _rules(p, blind)
+        cant = list(dict.fromkeys([*cant, *unseen]))
+        not_these = f" {_not_them(cant, 'no rows')}" if cant else ""
+        people = [x for x in named if "@" in x]
         some = "; ".join(f"{r['group']}: {', '.join(str(v) for v in r['values'])}" for r in rules[:3])
         more = f" and {len(rules) - 3} more groups" if len(rules) > 3 else ""
         return [
             side(
-                f"People in {full} see" if full else "No group sees",
+                (f"{full} {_see(named)}" if people else f"People in {full} see") if full else "No group sees",
                 "Every row",
                 "As today" if full else "Nobody is set to see all rows",
             ),
             side(
                 "Everyone else sees",
                 f"Rows by {p.get('column')}" if rules else "No rows",
-                (some + more + ". Other groups see no rows.") if rules else "The table looks empty to them",
+                ((some + more + ". Other groups see no rows.") if rules else "The table looks empty to them.")
+                + not_these,
             ),
         ]
     if control.kind == "grant":
