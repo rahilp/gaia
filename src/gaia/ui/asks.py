@@ -23,6 +23,11 @@ WRITTEN = (
     "table_description",
 )  # the answer goes into the draft's own text
 
+SOURCE_NO = (  # what release._refused does: only a rejected source the code still has stops a release
+    "A pipeline whose code still loads it this way can't be released until you reopen this, or change it and "
+    "draft the pipeline again. While this is only waiting, a release isn't stopped."
+)
+
 
 @dataclass(frozen=True)
 class Ask:
@@ -287,14 +292,14 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             f"Should the pipeline read {_short(r.get('asset_id'))} where it is?",
             "The table is already in your catalog, so nothing has to be loaded first.",
             "The pipeline reads it directly.",
-            "The pipeline can't be released until this is settled.",
+            SOURCE_NO,
         )
     if t == "pipeline_source":
         return Ask(
             f"Is this the right way to load {_short(r.get('asset_id'))}?",
             "The pipeline needs a way to bring in new rows from each source.",
             "This way of loading is agreed.",
-            "The pipeline can't be released until this is settled.",
+            SOURCE_NO,
         )
     if t == "pipeline_expectation":
         return Ask(

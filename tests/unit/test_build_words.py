@@ -284,3 +284,27 @@ def test_a_pipelines_filters_and_joins_come_from_the_mappings_it_loads(monkeypat
     monkeypatch.setattr(draft, "load_spec", lambda g, pid: spec)
     got = AppModel.pipeline_narrows.__wrapped__(SimpleNamespace(g=SimpleNamespace(store=store)), "p")
     assert [r["item_id"] for r in got] == ["f1", "j1"]
+
+
+@pytest.mark.parametrize("path", ["unity_catalog", "autoloader"])
+def test_a_source_says_what_really_stops_a_release(path) -> None:
+    from gaia.services.pipelines import release
+
+    row = {"asset_id": "c.s.orders", "ingestion_path": path, "status": "draft"}
+    said = asks.ask_for("pipeline_source", row)
+    assert said is not None
+    assert "until this is settled" not in said.reject
+    assert "reopen this" in said.reject and "only waiting, a release isn't stopped" in said.reject
+
+    # and the release agrees: it refuses a rejected source the code still has, and never a waiting one
+    def refused(status: str) -> str | None:
+        sources = [{**row, "status": status, "pipeline_id": "p"}]
+        select = lambda t, where: [  # noqa: E731
+            r for r in sources if t == "gaia_pipeline_sources" and r["status"] == where["status"]
+        ]
+        return release._refused(
+            SimpleNamespace(store=SimpleNamespace(select=select)), "p", {"a": "FROM c.s.orders"}
+        )
+
+    assert refused("rejected") == "how a source is loaded"
+    assert refused("draft") is None

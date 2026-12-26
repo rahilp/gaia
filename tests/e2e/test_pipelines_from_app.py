@@ -129,6 +129,17 @@ def test_review_test_deploy_and_promote_from_the_app(app) -> None:
     assert d["artifact"]["status"] == "proposed" and d["expectations"] and d["mode"] == "gaia"
     assert any(f.endswith(".sql") for f in m.pipeline_files(PID))
     assert m._pipeline_export(PID)[:2] == b"PK"
+    # no tick while a source still waits, and the step's words count what the pipelines show
+    build = m.steps("pipelines")[0]
+    waits = [
+        r
+        for p in m.pipelines()
+        for r in m.pipeline(p["pipeline_id"])["sources"]
+        if r["status"] in items.WAITING
+    ]
+    assert waits and not build.done and build.status.startswith(f"{len(waits)} source")
+    for r in waits:
+        m.approve("pipeline_source", str(r["source_id"]))
     assert [s.done for s in m.steps("pipelines")][:2] == [True, False]
 
     assert m.start_pipeline_job("gaia-pipe-validate", PID)
