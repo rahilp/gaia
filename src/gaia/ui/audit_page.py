@@ -254,7 +254,10 @@ STATUS_VERB = {
     "superseded": "Replaced",
     "retired": "Retired",
     "drifted": "Found an outside change to",
+    "paused": "Put on hold:",  # Gaia no longer reads its table (D-284, D-298)
+    "paused_owner": "Put on hold:",
 }
+ON_HOLD = ("paused", "paused_owner")
 PLATFORM = {
     "set_column_comment": "Wrote a meaning to the catalog",
     "set_table_comment": "Wrote a table description to the catalog",
@@ -377,6 +380,8 @@ def said(r: Row) -> str:
         and (half := FIRST_HALF.get(str(r.get("approval_kind") or "")))
     ):
         return f"{half} {noun}" + end
+    if head == "status" and _part(r, "before").get("status") in ON_HOLD:
+        return f"Took off hold: {noun}" + end  # its table is read again, so it waits where it waited
     if head == "status":
         return f"{STATUS_VERB.get(tail, humanize(tail) + ':')} {noun}" + end
     if (
