@@ -553,7 +553,8 @@ def test_a_key_that_is_not_one_is_said_before_it_is_saved(pk):
     said = m.key_shares(p.project_id, ("customer_number",))
     assert said.startswith("1,268 rows of cust_addr share 500 values of customer_number.")
     # the same number for customers of two companies: Gaia names the missing part
-    p = create_project(pk, "wrong key of customers", TARGET + MORE, [HDR], "eng")
+    keys = TARGET.split("  - {name: billing_city")[0]
+    p = create_project(pk, "wrong key of customers", keys + MORE, [HDR], "eng")
     propose(pk, ["wrong key of customers"])
     assert m.key_shares(p.project_id, ("company_code", "customer_number")) == ""
     said = m.key_shares(p.project_id, ("customer_number",))
