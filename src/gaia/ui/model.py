@@ -4046,25 +4046,25 @@ class AppModel:
         """The rows production keeps aside now that pass the checks of the newest version, because a check changed or
         is gone. Like ``rows_aside``, with ``stays``: they only load when the table is rebuilt."""
         from gaia.services.pipelines import governance as pg
-        from gaia.services.pipelines.draft import load_spec, running_spec
-        from gaia.services.pipelines.release import deployed
+        from gaia.services.pipelines.draft import running_spec
+        from gaia.services.pipelines.release import deployed, next_spec
 
         if "prod" not in deployed(self.g, pid):
             return []
         now = running_spec(self.g, pid, "prod")
-        return self._aside_seen(pid, now, pg.rows_back(self.g, now, load_spec(self.g, pid)))
+        return self._aside_seen(pid, now, pg.rows_back(self.g, now, next_spec(self.g, pid)))
 
     def rows_gone(self, pid: str) -> list[leftout.Seen]:
         """The rows in production's tables now that the newest version wouldn't make again, table by table."""
-        from gaia.services.pipelines.draft import load_spec, running_spec
-        from gaia.services.pipelines.release import deployed, for_env
+        from gaia.services.pipelines.draft import running_spec
+        from gaia.services.pipelines.release import deployed, for_env, next_spec
 
         if "prod" not in deployed(self.g, pid):
             return []
         now = running_spec(self.g, pid, "prod")
         try:
-            parts = leftout.rows_gone(self.g, now, load_spec(self.g, pid), for_env(self.g, now, "prod"))
-            return [self._left_out(p, "pipeline", pid) for p in parts]
+            parts = leftout.rows_gone(self.g, now, next_spec(self.g, pid), for_env(self.g, now, "prod"))
+            return [p if isinstance(p, leftout.Seen) else self._left_out(p, "pipeline", pid) for p in parts]
         except leftout.CantShow as e:
             return [leftout.Seen(f"Gaia can't say which rows leave production's tables. {e}", 0, None)]
 

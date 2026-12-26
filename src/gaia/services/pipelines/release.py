@@ -7,8 +7,10 @@ Nothing here deploys, refreshes or merges without a recorded approval, and nothi
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -94,6 +96,12 @@ def spec_for(g: Gaia, pid: str, art: dict[str, Any]) -> PipelineSpec:
         return now
     own.schedule, own.timezone = now.schedule, now.timezone
     return own
+
+
+def next_spec(g: Gaia, pid: str) -> PipelineSpec:
+    """The pipeline that a release of the current code would put into production."""
+    art = items.get_current(g.store, "pipeline_artifact", f"{pid}:code")
+    return spec_for(g, pid, art) if art else load_spec(g, pid)
 
 
 def _decided_since(g: Gaia, pid: str, files: dict[str, str]) -> str | None:
@@ -280,7 +288,7 @@ def _put(g: Gaia, ops: PipelineOps, spec: PipelineSpec, files: dict[str, str], e
     ref = ops.deploy(spec, files, env, earlier=_earlier(g, spec.pipeline_id))
     _, there = ops.current_spec(ref)
     want = approved_part(files)
-    if (got := approved_part(there)) != want:
+    if (got := approved_part(there, ref.others)) != want:
         odd = sorted(k for k in {*got, *want} if got.get(k) != want.get(k))
         raise ReleaseError(
             f"What is in Databricks isn't exactly this version, so Gaia didn't run it. These files differ: "
@@ -299,9 +307,12 @@ def _earlier(g: Gaia, pid: str) -> set[str]:
 CODE = ("transformations/", "governance/", "tasks/")
 
 
-def approved_part(files: dict[str, str]) -> dict[str, str]:
-    """The files a person approves: ``governance/`` is reviewed and hashed with the code too (D-126)."""
-    return {k: v for k, v in files.items() if k.startswith(CODE)}
+def approved_part(files: dict[str, str], others: Collection[str] = ()) -> dict[str, str]:
+    """The files a person approves: ``governance/`` is reviewed and hashed with the code too (D-126). ``others``: files
+    somebody else had there when Gaia deployed. In ``governance/`` and ``tasks/`` they never run; in
+    ``transformations/`` they do as soon as someone points the pipeline at the whole folder, so there they count."""
+    idle = {x for x in others if not x.startswith("transformations/")}
+    return {k: v for k, v in files.items() if k.startswith(CODE) and k not in idle}
 
 
 def _others(ref: DeployedRef) -> list[str]:
@@ -413,10 +424,19 @@ def deploy_dev(
         }
     )
     _remember(g, pid, ref, actor=actor)
+    edits = _replaced(g, pid, "dev", actor)
     uid, state, err = _run_update(g, pid, spec, ref, "dev", actor=actor, timeout_s=timeout_s)
     out = ReleaseResult(pid, "dev", "deployed", ok=state == "COMPLETED", update_id=uid)
     if out.ok:
-        out.messages = [*_others(ref), *reconcile(g, spec)]
+        out.messages = [
+            *(
+                ["It replaced an edit that someone had made to the code in dev outside Gaia."]
+                if edits
+                else []
+            ),
+            *_others(ref),
+            *reconcile(g, spec),
+        ]
     else:
         out.messages = [
             f"The run in dev {'was canceled' if state == 'CANCELED' else 'failed'}. "
@@ -550,7 +570,7 @@ def reconcile(g: Gaia, spec: PipelineSpec) -> list[str]:
 def no_place(g: Gaia, pid: str, spec: PipelineSpec | None = None) -> str:
     """Why production has nowhere to put this pipeline's tables, or "". Two pipelines can't share a table, and a
     pipeline can't replace one Mapping built (D-229). A SQL job writes into the tables that are there."""
-    spec = spec or load_spec(g, pid)
+    spec = spec or next_spec(g, pid)
     if spec.style == "sql_job":
         return ""
     home = "Choose another schema in Settings, Modules, Pipelines, Production tables go to."
@@ -617,7 +637,38 @@ def second_promoter(g: Gaia, pid: str, art: dict[str, Any], actor: Actor) -> boo
     return same
 
 
-def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult:
+def _replaced(g: Gaia, pid: str, env: str, actor: str) -> int:
+    """The code Gaia just deployed took the place of these edits, so nobody can decide on them any more."""
+    from gaia.services.pipelines import drift
+
+    return drift.close_gone(g, pid, env, "replaced", actor)
+
+
+def open_edits(g: Gaia, pid: str, replaces: Collection[str], *, env: str = "prod", look: bool = False) -> str:
+    """Why the code can't be deployed there, or "": someone edited it outside Gaia, and the person who asks wasn't
+    told. ``replaces``: the edits they were told about. ``look``: read the code in Databricks once more."""
+    from gaia.services.pipelines import drift
+
+    if env not in deployed(g, pid):
+        return ""
+    if look:
+        drift.check(g, pid)
+    new = [
+        x
+        for x in drift.open_events(g, pid)
+        if str(x["entity_id"]).endswith(f"@{env}") and str(x["drift_id"]) not in replaces
+    ]
+    if not new:
+        return ""
+    return (
+        f"Someone edited the code in {'production' if env == 'prod' else env} outside Gaia, and this would replace "
+        "that edit. Decide on it first in the step Run and watch: keep the edit or restore the approved code."
+    )
+
+
+def promote(
+    g: Gaia, pid: str, actor: Actor, *, note: str = "", replaces: Collection[str] = ()
+) -> ReleaseResult:
     art = _approved(g, pid)
     spec = spec_for(g, pid, art)
     roles = ReviewService(g.store).roles_for(actor, None)
@@ -634,6 +685,8 @@ def promote(g: Gaia, pid: str, actor: Actor, *, note: str = "") -> ReleaseResult
     if why := not_run_in_dev(g, pid, art):
         raise ReleaseError(why)
     if why := no_place(g, pid, spec):
+        raise ReleaseError(why)
+    if why := open_edits(g, pid, replaces, look=True):
         raise ReleaseError(why)
     same = second_promoter(g, pid, art, actor)
     mode = g.cfg.pipelines.deploy_mode()
@@ -710,6 +763,7 @@ def _deploy_prod(
         }
     )
     _remember(g, spec.pipeline_id, ref, actor=actor)
+    _replaced(g, spec.pipeline_id, "prod", actor)
     _record(
         g,
         art,
@@ -891,6 +945,8 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
         msg = f"{why} Nothing was deployed."
     elif left := undecided(g, pid):  # reopened while the pull request was open
         msg = f"Decide {left} first, then release it again. Nothing was deployed."
+    elif why := open_edits(g, pid, _known_edits(g, pid, last), look=True):  # made while it was open
+        msg = f"{why} Nothing was deployed."
     if msg:
         _set_release_state(g, last, "blocked", actor=actor)
         items.audit(
@@ -908,6 +964,15 @@ def sync_release(g: Gaia, pid: str, *, actor: str = "gaia:pipe-release") -> Rele
     out = _deploy_prod(g, spec, art, actor=actor, approval_ref=last.get("approval_ref"))
     out.pr_url = last["pr_url"]
     return out
+
+
+def _known_edits(g: Gaia, pid: str, asked: dict[str, Any]) -> list[str]:
+    """The edits in production that were open when this release was asked for, so its window named them."""
+    from gaia.domain.evidence import canonical_time
+    from gaia.services.pipelines.drift import open_events
+
+    at = canonical_time(asked["deployed_at"]) or ""
+    return [str(x["drift_id"]) for x in open_events(g, pid) if (canonical_time(x["detected_at"]) or "") <= at]
 
 
 # -- export ------------------------------------------------------------------------------------------------
@@ -1060,6 +1125,11 @@ def full_refresh(
         raise ReleaseError(f"The version that runs there doesn't build {', '.join(gone)}.")
     names = [d.name for d in spec.published()] if datasets == ["*"] else datasets
     locked = [n for n in names if not spec.dataset(n).resettable()]
+    open_code: dict[str, str] = {}
+    if locked:  # before the approval is used: these two only refuse
+        if why := open_edits(g, pid, (), env=env, look=True):
+            raise ReleaseError(why)
+        open_code = _unlocked(spec, items.loads(art["files_json"], {}), locked)
     approval_ref: str | None = None
     flags: tuple[str, ...] = ()
     if locked:
@@ -1130,7 +1200,7 @@ def full_refresh(
             unlocked = spec.model_copy(deep=True)
             for d in unlocked.datasets:
                 if d.name in locked:
-                    d.properties.pop(RESET_ALLOWED, None)
+                    d.properties[RESET_ALLOWED] = "true"
             with platform_write(
                 g.store,
                 actor=who,
@@ -1142,7 +1212,10 @@ def full_refresh(
                 before={"protected": locked},
                 approval_ref=approval_ref,
             ) as w:
-                _put(g, ops, unlocked, files, env)
+                opened = bundle.bundle_files(
+                    g, unlocked, open_code, version=int(art["pipeline_version"]), home=home
+                )
+                _put(g, ops, unlocked, opened, env)
                 w.note(unprotected=locked)
         uid, state, _err = _run_update(
             g,
@@ -1170,6 +1243,28 @@ def full_refresh(
             REBUILD_ENDED.get(state, "The rebuild failed. Look at the last run in the step Run and watch.")
         ],
     )
+
+
+_LOCK = re.compile(r"""(['"])pipelines\.reset\.allowed\1\s*=\s*(['"]?)false\2""", re.IGNORECASE)
+
+
+def _unlocked(spec: PipelineSpec, code: dict[str, str], names: list[str]) -> dict[str, str]:
+    """The approved code with a full refresh allowed for these tables only. Databricks goes by the property in the
+    code of the table (docs, 2026-12-26: ``pipelines.reset.allowed`` "controls whether a full refresh is allowed for
+    this table"), so it is said there and not only in Gaia's own copy of the settings."""
+    from gaia.services.pipelines import render
+
+    out = dict(code)
+    for n in names:
+        path = render.path(spec.dataset(n))
+        text, found = _LOCK.subn("'pipelines.reset.allowed' = 'true'", out.get(path, ""))
+        if not found:
+            raise ReleaseError(
+                f"Gaia can't find the setting in {path} that protects the history of {n}, so it can't rebuild the "
+                "table. Restore the approved code, or draft the pipeline again."
+            )
+        out[path] = text
+    return out
 
 
 def _reprotect(

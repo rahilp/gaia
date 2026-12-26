@@ -78,5 +78,7 @@ class GitHubGitOps:
         for t in tree.get("tree", []):
             if t["type"] == "blob" and t["path"].startswith(folder.rstrip("/") + "/"):
                 blob = self._call("GET", f"/git/blobs/{t['sha']}")
-                out[t["path"][len(folder.rstrip("/")) + 1 :]] = base64.b64decode(blob["content"]).decode()
+                out[t["path"][len(folder.rstrip("/")) + 1 :]] = base64.b64decode(blob["content"]).decode(
+                    errors="replace"
+                )
         return out

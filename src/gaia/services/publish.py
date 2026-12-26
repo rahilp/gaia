@@ -812,6 +812,17 @@ def _to_withdraw(g: Gaia, item_type: str) -> list[Row]:
     ]
 
 
+def _undone(g: Gaia, item_type: str, item_id: str) -> set[int]:
+    """The versions whose approval was undone. Nothing they wrote is ever put back. The next version starts right
+    after one that was undone, and the audit log is what says so: approving it writes over its own note."""
+    log = g.store.select("gaia_audit_log", {"entity_type": item_type, "entity_id": item_id, "action": "undo"})
+    return {
+        int(v) - 1
+        for r in log
+        if r.get("outcome") != "failed" and (v := (items.loads(r.get("after_json"), {}) or {}).get("version"))
+    }
+
+
 def _taken_back(g: Gaia, item_type: str, r: Row) -> bool:
     """The undone approval has nothing on the platform: what it wrote was taken off by an earlier run (``r`` then
     says what is there instead), or it never wrote anything. What is there is the version before it, and stays."""
@@ -826,12 +837,15 @@ def _before_undone(g: Gaia, item_type: str, r: Row, last: str | None) -> Row | N
     """The version published before the one whose approval was undone: its text is the one to put back."""
     if r["status"] == Status.RETIRED.value:
         return None
-    hist = items.history(g.store, item_type, r[items.ITEM_TYPES[item_type].id_col])
+    item_id = r[items.ITEM_TYPES[item_type].id_col]
+    hist, undone = items.history(g.store, item_type, item_id), _undone(g, item_type, item_id)
     return next(
         (
             h
             for h in reversed(hist)
-            if h.get("published_hash") and str(h["published_hash"]) not in (last, text_hash(""))
+            if h.get("published_hash")
+            and int(h["version"]) not in undone
+            and str(h["published_hash"]) not in (last, text_hash(""))
         ),
         None,
     )
@@ -942,7 +956,11 @@ def _withdraw_column_tags(g: Gaia, r: Row, stats: PublishStats) -> None:
         ]
         if not older or not older[-1].get("published_hash"):
             return  # what was undone never got there
-        before = next((h for h in reversed(older[:-1]) if h.get("published_hash")), None)
+        undone = _undone(g, "column_meaning", r["meaning_id"])
+        before = next(
+            (h for h in reversed(older[:-1]) if h.get("published_hash") and int(h["version"]) not in undone),
+            None,
+        )
         want = items.loads((before or {}).get("published_tags_json"), {}) or {}
     try:
         if not _take_back_tags(g, r, want):

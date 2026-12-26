@@ -13,7 +13,7 @@ import streamlit as st
 from gaia.domain.evidence import canonical_time
 from gaia.domain.pipelines import area_name
 from gaia.services import items, job_state, schedules
-from gaia.services.leftout import TAKES_OUT
+from gaia.services.leftout import COMPARE, TAKES_OUT
 from gaia.services.mapping.copies import is_copies
 from gaia.services.pipelines.draft import COMPARED, LANDING
 from gaia.services.review import approvable_together
@@ -1708,10 +1708,9 @@ def _when(d: dict[str, Any]) -> str:
 
 def _prod_tables(m: AppModel, pid: str) -> list[str]:
     """The full names of the tables this pipeline fills in production."""
-    from gaia.services.pipelines.draft import load_spec
-    from gaia.services.pipelines.release import for_env
+    from gaia.services.pipelines.release import for_env, next_spec
 
-    spec = for_env(m.g, load_spec(m.g, pid), "prod")
+    spec = for_env(m.g, next_spec(m.g, pid), "prod")
     return [
         str(x.target) if x.kind == "merge_task" and x.target else f"{spec.catalog}.{spec.schema_}.{x.name}"
         for x in spec.published()
@@ -1805,10 +1804,11 @@ def _gone_today(m: AppModel, d: dict[str, Any], pid: str) -> list[Any]:
 
 
 def _gone_words(gone: list[Any]) -> str:
-    if any(x.rows is None for x in gone):
-        return next(str(x.why) for x in gone if x.rows is None)
+    unread = " ".join(str(x.why) for x in gone if x.rows is None)
     n = sum(x.total for x in gone)
-    return (
+    if not n:
+        return unread
+    return (f"{unread} " if unread else "") + (
         f"{n:,} row{' that is' if n == 1 else 's that are'} in production now won't be there after this release. "
         f"The new version leaves {'it' if n == 1 else 'them'} out, or the source no longer has {'it' if n == 1 else 'them'}."
     )
@@ -1950,6 +1950,16 @@ def _fails_words(seen: list[Any]) -> str:
     return f"{n:,} row{' fails' if n == 1 else 's fail'} this today." if n else "No row fails this today."
 
 
+def _open_edits(d: dict[str, Any]) -> list[dict[str, Any]]:
+    """The changes that somebody made to the code in production outside Gaia, and that nobody decided on."""
+    return [x for x in d["drift"] if str(x["entity_id"]).endswith("@prod")]
+
+
+def _edit_words(edits: list[dict[str, Any]]) -> str:
+    seen = max(str(x["detected_at"]) for x in edits)
+    return f"Someone edited the code in production outside Gaia (found {ui._near(seen)})."
+
+
 @st.dialog("Before it goes to production", width="large")
 def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bool) -> None:
     """What the release does, once more, with a way back (D-260)."""
@@ -1980,6 +1990,11 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
     )
     if again:
         meta("It replaces the version that runs in production now.")
+    if edits := _open_edits(d):
+        text(
+            f"<b>{e(_edit_words(edits))}</b> This release replaces the edit, and Gaia keeps no copy of it. To keep it, "
+            "cancel and choose Keep the edit in the step Run and watch."
+        )
     if going := _once_a_minute(d, pid, "going", "Looking at the tables that leave\u2026", m.tables_going):
         text(
             f"<b>This version doesn't load {_count(len(going), 'table')} that production loads now:</b><ul>"
@@ -1989,11 +2004,20 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
     if changing := _once_a_minute(
         d, pid, "changing", "Comparing the values with production\u2026", m.values_changing
     ):
-        text(
-            "<b>Values that change in rows that are in production now:</b><ul>"
-            + "".join(f"<li>{_changing_words(x)}</li>" for x in changing)
-            + "</ul>Gaia compared production with the run in dev. The step Review code shows the old and the new formula."
-        )
+        if some := [x for x in changing if not x.why_not]:
+            text(
+                "<b>Values that change in rows that are in production now:</b><ul>"
+                + "".join(f"<li>{_changing_words(x)}</li>" for x in some)
+                + "</ul>Gaia compared production with the run in dev. The step Review code shows the old and the new formula."
+            )
+        if unread := [x for x in changing if x.why_not]:
+            text(
+                " ".join(
+                    f"<b>Gaia can't say which values of {mono(x.table)} change:</b> {e(x.why_not)}."
+                    for x in unread
+                )
+                + f" {e(COMPARE)}"
+            )
     does: dict[str, list[str]] = {}
     fails = _fail_today(m, d)
     for r in d["expectations"]:
@@ -2051,7 +2075,13 @@ def _before_release(m: AppModel, d: dict[str, Any], pid: str, note: str, git: bo
         "Open the pull request" if git else "Deploy it now", type="primary", key=f"promote_go_{pid}"
     ):
         ui._run().clear()
-        ui._pipe_request(m, pid, "promote", {"note": note}, "Approved. Gaia is carrying it out.")
+        ui._pipe_request(
+            m,
+            pid,
+            "promote",
+            {"note": note, "replaces": [str(x["drift_id"]) for x in edits]},
+            "Approved. Gaia is carrying it out.",
+        )
     if bar.button("Cancel", key=f"promote_no_{pid}"):
         st.rerun()
 
