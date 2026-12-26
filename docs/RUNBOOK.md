@@ -141,6 +141,10 @@ a succeeded run marked `skipped`. Full removal of the bundles (`bundle destroy`)
   (`DESCRIBE HISTORY <catalog>.<schema>.<table>`) for the write and who made it. To make the item match the
   log again, change it in the app, so the change is reviewed and logged; don't edit the table. The notice names
   columns and never values. Not compared: times, scores, the review note, and what the list in D-196 names.
+  The list shows 50 versions. With more, the ones in force come first (approved or published in their table),
+  and a last line counts the rest and how many of those are in force (D-298). One case needs nothing done: a
+  draft with status `paused` or `paused_owner` that was put on hold before D-298, when that left no audit row.
+  It is listed for `status` until Gaia reads its table again.
 - **An item version that is there twice (D-242).** The same notice, worded "... version 1 is in gaia_dq_rules 2
   times, and one version is one row", with the saves the log recorded for it. Until D-242 two writers that saved
   the same new item at the same moment both got in: for example the job that builds a mapping's table and the

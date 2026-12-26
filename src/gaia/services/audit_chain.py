@@ -24,7 +24,7 @@ from typing import Any
 
 from gaia.adapters.base import Row, StateStore
 from gaia.domain import evidence
-from gaia.domain.enums import ActorType
+from gaia.domain.enums import ActorType, Status
 from gaia.domain.evidence import (
     APPEND_ONLY_TABLES,
     ARCHIVE_INFIX,
@@ -886,6 +886,10 @@ def played(audit_rows: list[Row], columns: Collection[str]) -> dict[tuple[str, s
     return out
 
 
+# The statuses of a version that is in use: what an approval behind the log would leave.
+_IN_FORCE = (Status.APPROVED.value, Status.PUBLISHED.value)
+
+
 def _twice(t: Any, key: tuple[str, str], n: int, p: _Played) -> Finding:
     """One version of an item in ``n`` rows, with what the audit log knows about how it got there."""
     saves = "; ".join(
@@ -928,10 +932,14 @@ def item_changes(
 
     A version that is in its table more than once is said to be that, once (D-242): before Gaia refused the
     second of two saves at the same moment, the rows read as one that "no longer holds" what the other's
-    audit row recorded."""
+    audit row recorded.
+
+    The list stops at ``MAX_ITEM_CHANGES``, and what matters most is on it first (D-298): a version whose row
+    says approved or published where the log doesn't, then any other version that is in force, then drafts.
+    Many small differences can't push an approval made behind the log off the list."""
     cutoff = _ts(now - grace)
     since_t = _ts(since) if since else ""
-    out: list[Finding] = []
+    found: list[tuple[int, Finding]] = []
     for t, versions, rows in item_logs(store) if logs is None else logs:
         expected = played(rows, versions[0].keys() if versions else ())
         held: dict[tuple[str, str], int] = {}
@@ -945,9 +953,10 @@ def item_changes(
                 continue
             if p.newest > cutoff or (since_t and p.made_at < since_t):
                 continue
+            in_force = str(row.get("status")) in _IN_FORCE
             if (n := held.get(key, 1)) != 1:
                 if n > 1:
-                    out.append(_twice(t, key, n, p))
+                    found.append((1 if in_force else 2, _twice(t, key, n, p)))
                     held[key] = 0  # said once, whichever of its rows comes next
                 continue
             differ = sorted(
@@ -957,31 +966,32 @@ def item_changes(
             )
             if not differ:
                 continue
-            out.append(
-                _finding(
-                    "item_changed",
-                    t.table,
-                    f"{t.name}:{key[0]}:v{key[1]}",
-                    ",".join(differ),
-                    f"{t.name} {key[0]} version {key[1]} no longer holds what the audit log recorded for "
-                    f"{', '.join(differ)}. The last recorded change is {p.last.get('action')} by "
-                    f"{p.last.get('actor')} at {_ts(p.last.get('event_at'))}. The row was changed outside Gaia, "
-                    "or a change didn't leave its audit row.",
+            found.append(
+                (
+                    (0 if "status" in differ else 1) if in_force else 2,
+                    _finding(
+                        "item_changed",
+                        t.table,
+                        f"{t.name}:{key[0]}:v{key[1]}",
+                        ",".join(differ),
+                        f"{t.name} {key[0]} version {key[1]} no longer holds what the audit log recorded for "
+                        f"{', '.join(differ)}. The last recorded change is {p.last.get('action')} by "
+                        f"{p.last.get('actor')} at {_ts(p.last.get('event_at'))}. The row was changed outside "
+                        "Gaia, or a change didn't leave its audit row.",
+                    ),
                 )
             )
-    if len(out) > MAX_ITEM_CHANGES:
-        more = len(out) - MAX_ITEM_CHANGES
-        out = out[:MAX_ITEM_CHANGES]
-        out.append(
-            _finding(
-                "item_changed",
-                "gaia_audit_log",
-                "more",
-                str(more),
-                f"{more} more item versions differ from the audit log and aren't listed.",
-            )
-        )
-    return out
+    if len(found) <= MAX_ITEM_CHANGES:
+        return [f for _, f in found]
+    found.sort(key=lambda x: x[0])  # the order they were found in stays within each kind
+    left = found[MAX_ITEM_CHANGES:]
+    more = f"{len(left)} more item versions differ from the audit log and aren't listed."
+    if n := sum(1 for rank, _ in left if rank < 2):
+        more += f" {n} of them {'is' if n == 1 else 'are'} approved or published in their table."
+    return [
+        *(f for _, f in found[:MAX_ITEM_CHANGES]),
+        _finding("item_changed", "gaia_audit_log", "more", str(len(left)), more),
+    ]
 
 
 # How long an attempt the check has settled stays in its notices.

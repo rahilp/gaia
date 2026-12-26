@@ -31,8 +31,11 @@ REVIEW_COLUMNS: tuple[str, ...] = (
 
 # Allowed transitions. Keys are "from" states.
 TRANSITIONS: dict[Status, frozenset[Status]] = {
-    Status.PROPOSED: frozenset({Status.NEEDS_OWNER, Status.APPROVED, Status.REJECTED}),
-    Status.NEEDS_OWNER: frozenset({Status.APPROVED, Status.REJECTED}),
+    Status.PROPOSED: frozenset({Status.NEEDS_OWNER, Status.APPROVED, Status.REJECTED, Status.PAUSED}),
+    Status.NEEDS_OWNER: frozenset({Status.APPROVED, Status.REJECTED, Status.PAUSED_OWNER}),
+    # On hold while Gaia doesn't read its table (items.follow_scope): it only goes back to where it waited.
+    Status.PAUSED: frozenset({Status.PROPOSED}),
+    Status.PAUSED_OWNER: frozenset({Status.NEEDS_OWNER}),
     Status.APPROVED: frozenset({Status.PUBLISHED, Status.SUPERSEDED}),
     Status.PUBLISHED: frozenset({Status.DRIFTED, Status.SUPERSEDED}),
     Status.DRIFTED: frozenset(),  # a drift becomes a *new* proposed version; the old row stays drifted
