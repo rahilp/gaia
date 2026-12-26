@@ -99,16 +99,19 @@ def _list(raw: Any) -> list[str]:
 def _rule(r: Mapping[str, Any], table: str) -> Ask:
     bad, seen = int(r.get("dryrun_rows_failed") or 0), int(r.get("dryrun_rows_checked") or 0)
     whole = r.get("rule_type") in ("freshness", "row_count_change")
+    from gaia.ui.screens import tried_when  # which imports this module
+
+    when = tried_when(r)
     tried = any("could not run" in x for x in _list(r.get("evidence_json")))
     if tried:
         why = "Gaia couldn't try this rule on today's data, so it can't say how many rows break it."
     elif bad and whole:
-        why = "Today's data breaks it. " + str(
+        why = f"The table broke it {when}. " + str(
             r.get("advice")
             or "Approve it if the data is late or incomplete, and reject it if this is normal."
         )
     elif bad:
-        why = f"{bad:,} of {seen:,} rows ({share(bad, seen)}) break it today. " + str(
+        why = f"{bad:,} of {seen:,} rows ({share(bad, seen)}) broke it {when}. " + str(
             r.get("advice") or "Approve it if those rows are wrong, and reject it if they are fine."
         )
     elif not seen:
@@ -118,7 +121,7 @@ def _rule(r: Mapping[str, Any], table: str) -> Ask:
             else "The table has no rows yet, so nothing breaks it today."
         )
     else:
-        why = "Today's data follows it. If you approve it, Gaia flags the table when that stops being true."
+        why = f"Every row followed it {when}. If you approve it, Gaia flags the table when that isn't true."
     return Ask(
         f"Should this always be true for {table}?",
         why,

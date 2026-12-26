@@ -1023,6 +1023,12 @@ def review_css() -> str:
   .st-key-panel_rows_terms .gt th:first-child {{ width: 25%; }}
   .st-key-panel_rows_terms .gt th:nth-child(3) {{ width: 21%; }}
   .st-key-panel_rows_terms .gt th:nth-child(4) {{ width: 15%; }}
+  /* beside the panel with the button this table has some 600 px on a small laptop: names wrap, so nothing is cut off */
+  .st-key-panel_rows_scores .gt td:first-child {{ overflow-wrap: anywhere; }}
+  .st-key-panel_rows_scores .gt td:first-child :is(b, code) {{ white-space: normal; }}
+  .st-key-panel_rows_scores .gt td:nth-child(n+3) {{ white-space: nowrap; }}
+  .st-key-panel_rows_scores .gt .bar {{ min-width: 120px; }}
+  @container page (max-width: 1200px) {{ .st-key-panel_rows_scores .gt :is(th, td) {{ padding-left: 10px !important; padding-right: 10px !important; }} }}
   .gt td b {{ font-weight: 600; color: {INK}; }}
   .gt .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
   [class*="st-key-panel_rows_"] .stTabs [role="tablist"] {{ padding: 4px 8px 0; margin-bottom: 0; }}

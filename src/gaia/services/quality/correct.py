@@ -556,6 +556,9 @@ def _unique(case: _Case) -> Found:
     ), why
 
 
+TYPICAL = (
+    1 / 3
+)  # of the failing rows, turned round, this many must be in the middle half: a real swap brings half there
 OPPOSITE = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
 
 
@@ -594,10 +597,12 @@ def _comparison(case: _Case) -> Found:
         "WHERE a IS NOT NULL AND b IS NOT NULL"
     )
     r = case.g.engine.sql(
-        f"WITH t AS ({rows}), u AS (SELECT {q('a')} AS qa, {q('b')} AS qb, {q('d')} AS qd FROM t) "
+        f"WITH t AS ({rows}), u AS (SELECT {q('a')} AS qa, {q('b')} AS qb, {q('d')} AS qd, "
+        "percentile_approx(CASE WHEN ok THEN d END, array(0.25, 0.75)) AS mid FROM t) "
         f"SELECT SUM(CASE WHEN NOT ok THEN 1 ELSE 0 END) AS f, {out('a')} AS a, {out('b')} AS b, "
         "SUM(CASE WHEN NOT ok AND same THEN 1 ELSE 0 END) AS same, "
         "SUM(CASE WHEN NOT ok AND -d BETWEEN u.qd[0] AND u.qd[1] THEN 1 ELSE 0 END) AS swapped, "
+        "SUM(CASE WHEN NOT ok AND -d BETWEEN u.mid[0] AND u.mid[1] THEN 1 ELSE 0 END) AS typical, "
         "MIN(u.qd[0]) AS lo, MIN(u.qd[1]) AS hi FROM t CROSS JOIN u"
     )[0]
     f, off_a, off_b = (int(r[k] or 0) for k in ("f", "a", "b"))
@@ -618,7 +623,9 @@ def _comparison(case: _Case) -> Found:
                 f"{col.name} is more likely wrong than {other.name}: it is outside its usual range in "
                 f"{_all(mine, f)}. {holds} Correct {col.name} where it is loaded."
             )
-    if op in OPPOSITE and int(r["swapped"] or 0) >= 0.8 * f:
+    # Where the difference is usually anything from an hour to two days, almost any two values look usual the other way
+    # round. Swapped ones also lie where most differences are, not only somewhere in that range.
+    if op in OPPOSITE and int(r["swapped"] or 0) >= 0.8 * f and int(r["typical"] or 0) >= max(1, TYPICAL * f):
         s = int(r["swapped"])
         seen = (
             f"The other way round, the difference between {left.name} and {right.name} is a usual one in {_all(s, f)}. "
@@ -646,8 +653,13 @@ def _comparison(case: _Case) -> Found:
         )
     if op in OPPOSITE and (s := int(r["swapped"] or 0)) >= 0.5 * f:
         holds += (
-            f" In {_all(s, f)} the two could be entered the wrong way round, and that is too few to say that this is "
-            "what happened, so Gaia doesn't swap them."
+            f" In {_all(s, f)} the two could be entered the wrong way round, "
+            + (
+                "and that is too few"
+                if s < 0.8 * f
+                else "but the differences that gives aren't typical enough"
+            )
+            + " to say that this is what happened, so Gaia doesn't swap them."
         )
     first, second = (right, left) if off_b > off_a else (left, right)
     return None, Unsure(
@@ -1524,7 +1536,26 @@ def sync(g: Gaia, asset_id: str) -> bool:
             )
         elif r.get("publish_error"):
             _set_error(g, [r], "")
+    if wrote and _ids(active(g, asset_id)) != _ids(
+        rows
+    ):  # decided meanwhile, and another run may have written it
+        return sync(g, asset_id) or wrote
     return wrote
+
+
+def _ids(rows: Sequence[Row]) -> list[str]:
+    return [f"{r['correction_id']}:{r['version']}" for r in rows]
+
+
+def still_in(g: Gaia, home: Row) -> list[Row]:
+    """The corrections that a corrected copy (``home``: its row) still holds though someone took them back."""
+    now = {f"{r['correction_id']}:{r['version']}" for r in active(g, str(home["asset_id"]))}
+    gone = [x for x in items.loads(home["corrections_json"], []) if x not in now]
+    out: list[Row] = []
+    for x in gone:
+        cid, _, version = str(x).rpartition(":")
+        out += g.store.select(TABLE, {"correction_id": cid, "version": int(version)})
+    return out
 
 
 def publish_correction(g: Gaia, row: Row, stats: Any = None) -> Row:

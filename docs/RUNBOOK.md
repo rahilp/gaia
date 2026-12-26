@@ -25,8 +25,9 @@ removing the bundles entirely.
 | Job | When | If it fails |
 |---|---|---|
 | `gaia-dq-draft` | After Core inference, and when tables change | Tables whose model call failed or ran out of budget still get baseline rules; see `gaia_runs.stats_json.errors`. AI rules that don't compile (unknown column, unsafe SQL) are dropped and listed there. |
-| `gaia-dq-run` | After each load | Never calls a model. A rule that can't run (dropped column, bad params) gets a result with `passed = false` and the error in `samples_json`; the other rules still run. |
+| `gaia-dq-run` | After each load | Never calls a model. A rule that can't run (dropped column, bad params) gets a result with `passed = false` and the error in `samples_json`; the other rules still run. First it tries waiting rules again whose table was loaded since Gaia last tried them (`stats_json.tried_again`). |
 | `gaia-dq-monitor` | After each `gaia-dq-run` | Needs 3 runs of history before it flags anything. If the model can't explain an incident, it is still opened with a plain fallback summary. |
+| `gaia-dq-corrections` | When someone approves a correction or takes one back | Short, and separate from `gaia-core-publish`, so it never waits for a long publish run. Until it has run, Fix what fails says what the corrected table still holds and who reads it. If it fails, the next `gaia-core-publish` run does the same work first. Until the quality bundle with this job is deployed, `gaia-core-publish` does it. |
 
 Pipeline hook: `gaia.quality.check(df, gaia=g, asset_id="cat.schema.table")` raises `DQCheckFailed` when an
 error-severity rule fails. Incidents: on the Data quality screen (acknowledge, resolve or dismiss; resolving or dismissing needs a reason).

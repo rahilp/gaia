@@ -77,7 +77,7 @@ from gaia.services.masking import (
 )
 from gaia.services.ownership import Ownership, domain_for, owner_for
 from gaia.services.profiling import profile_from_rows
-from gaia.services.publish import auto_publish_hook
+from gaia.services.publish import CORRECT_JOB, auto_publish_hook
 from gaia.services.review import NO_BULK, SECURITY_ITEMS, ReviewService, approvable_together, formula_author
 from gaia.services.roles import everywhere
 from gaia.services.rule_inputs import Worked
@@ -612,6 +612,12 @@ RUNNABLE_JOBS = [
         "Runs approved rules (no AI), scores tables and looks for anomalies.",
     ),
     RunnableJob(
+        CORRECT_JOB,
+        "quality",
+        "Update corrected tables",
+        "Puts approved corrections in the corrected tables, and takes out the ones someone took back.",
+    ),
+    RunnableJob(
         "gaia-map-propose",
         "mapping",
         "Propose mappings",
@@ -774,6 +780,8 @@ class PublishTrigger:
 
     def _publish(self, item_type: str, rows: list[Row]) -> None:
         remask_on_approvals(self.g, item_type, rows)
+        if item_type == "dq_correction" and self._correct(rows[-1]):
+            return
         with self._lock:
             wait = self.min_interval_s - (time.monotonic() - self._last) if self._last else 0.0
             if wait > 0:
@@ -787,7 +795,20 @@ class PublishTrigger:
             self._last = time.monotonic()
         self._start_unless_waiting(item_type, rows[-1])
 
+    def _correct(self, row: Row) -> bool:
+        """A correction that is approved or taken back has a short run of its own: ``gaia-core-publish`` can be busy
+        for a quarter of an hour, and a corrected copy is read meanwhile. False when that job isn't installed yet."""
+        find = getattr(self.g.runtime, "job_id", None)
+        if callable(find) and find(CORRECT_JOB, strict=False) is None:
+            return False
+        with self._starting:
+            if not self._waiting(CORRECT_JOB):
+                self._start(CORRECT_JOB, "dq_correction", row)
+        return True
+
     def _start_unless_waiting(self, item_type: str, row: Row) -> None:
+        if item_type == "dq_correction" and self._correct(row):
+            return
         with self._starting:
             if not self._waiting():
                 self._start(PUBLISH_JOB, item_type, row)
@@ -814,7 +835,7 @@ class PublishTrigger:
         else:
             go()
 
-    def _waiting(self) -> bool:
+    def _waiting(self, job: str = PUBLISH_JOB) -> bool:
         """A publish run is already waiting to start (D-197). Sixty approvals in a few minutes used to start
         some twenty runs, each on its own compute, one after another; the one that is waiting publishes them
         all. A run that has started doesn't count: it may have read before this approval."""
@@ -822,7 +843,7 @@ class PublishTrigger:
         if not callable(check):
             return False
         try:
-            return bool(check(PUBLISH_JOB))
+            return bool(check(job))
         except Exception as e:  # can't tell: start one, as before
             log.warning("couldn't see whether a publish run is waiting: %s", scrub_error(e, 200))
             return False
@@ -1010,6 +1031,7 @@ WRITE_ACTIONS = frozenset(
         "assign_incident",
         "import_rules",
         "write_rule",
+        "try_rule_again",
         "draft_rule",
         "run_for_table",
         "run_for_tables",
@@ -1155,6 +1177,8 @@ READ_ACTIONS = frozenset(
         "dq_fixes",
         "dq_corrections",
         "correction_effect",
+        "mapping_on_corrected",
+        "corrections_waiting",
         "corrected_tables",
         "correction_options",
         "audit_item_names",
@@ -2322,6 +2346,10 @@ class AppModel:
         maps = sum(1 for t in got for p in t["projects"] if not p["reads"] and not p["why_not"])
         maps = maps if self.can_run_jobs() else 0
         kpis = sum(len(t["kpis"]) for t in got if t["kpis_may"] and not t["kpis_read"])
+        if n := len(self.corrections_waiting(mine=True)):
+            add(1, f"Decide {_n(n, 'correction')} Gaia drafted",
+                "Gaia worked out what wrong values should be. They go into a corrected copy, never into your own table.",
+                "Quality", "Look", module="quality", step="fix")  # fmt: skip
         if what := " and ".join(
             x for x in (_n(maps, "mapping") if maps else "", _n(kpis, "KPI") if kpis else "") if x
         ):
@@ -2761,6 +2789,8 @@ class AppModel:
                 "rows_failed": row.get("dryrun_rows_failed"),
                 "fail_rate": row.get("dryrun_fail_rate"),
                 "samples": _loads(row.get("dryrun_samples_json"), []) or [],
+                "when": row.get("dryrun_at"),
+                "stale": row["status"] in items.WAITING and self._loaded_since_tried(row),
                 "error": next(  # nothing was counted, so its zeros say nothing
                     (
                         str(x).partition("(")[2].rstrip(")") or "Gaia couldn't try it"
@@ -3010,6 +3040,36 @@ class AppModel:
             return [], 0
         rows, total = self._kept_a_while(("fix", row["correction_id"], row["version"]), read)
         return cast(list[Row], rows), int(total)
+
+    def _loaded_since_tried(self, row: Row) -> bool:
+        """The rule's table was loaded again after Gaia tried the rule, so its numbers are about older rows."""
+        from gaia.services.quality import tried
+
+        aid = str(row["asset_id"])
+        if not row.get("dryrun_table") or self.read_only():
+            return False
+        now = self._kept_a_while(("loaded", aid), lambda: tried.version_of(self.g, aid), seconds=60)
+        return tried.loaded_since(row, now)
+
+    def try_rule_again(self, rule_id: str) -> bool:
+        """Try a waiting rule on what its table holds now. Nothing is decided."""
+        from gaia.services.quality import tried
+
+        row = self.review.get("dq_rule", rule_id)
+        if self.read_only() or not self.can_view_values(str(row["asset_id"])):
+            raise self._deny(
+                "try_rule_again",
+                "a role on this table",
+                "trying a rule reads its table, so it takes a role on it",
+                "dq_rule",
+                rule_id,
+            )
+        if row["status"] not in items.WAITING:
+            raise ValueError("This rule is decided already.")
+        aid = str(row["asset_id"])
+        tried.again(self.g, aid, [row], tried.version_of(self.g, aid))
+        self.g.extras.pop("rule_rows", None)
+        return True
 
     def failing_rows(self, rule_id: str) -> dict[str, Any]:
         """The rows that broke a waiting rule when it was tried: ``samples`` as this person may see them, ``hidden``
@@ -4355,6 +4415,7 @@ class AppModel:
     def _new_numbers(self, rule_id: str, res: Any) -> str:
         """Keep what the approval's own run found: the numbers beside a changed rule were about the rule before
         (D-260), and one that couldn't run before can now."""
+        from gaia.services.quality import tried
         from gaia.services.quality.drafting import dryrun_evidence
 
         row = items.get_current(self.g.store, "dq_rule", rule_id) or {}
@@ -4371,6 +4432,7 @@ class AppModel:
                 "evidence_json": items.dumps(
                     [*old, *dryrun_evidence(res, self.g.cfg.quality.max_dryrun_fail_rate)]
                 ),
+                **tried.stamp(self.g, tried.version_of(self.g, str(row["asset_id"]))),
             },
             actor=self.actor.name,
             action="test_run",
@@ -4971,7 +5033,7 @@ class AppModel:
         """The parameters of a job for whoever has the role on some tables only: a job that can work on some tables
         gets theirs, and one that looks at every table is refused. What only carries out decisions people made
         (publishing, applying, writing code again after an approval) goes on as it is."""
-        if not (mine := self.role_tables()) or job in (PUBLISH_JOB, GOV_APPLY_JOB):
+        if not (mine := self.role_tables()) or job in (PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB):
             return params
         from gaia.services import area
 
@@ -5026,7 +5088,7 @@ class AppModel:
         Governance."""
         from gaia.services import area
 
-        if self.role_tables() and job not in (*area.PER_TABLE, PUBLISH_JOB, GOV_APPLY_JOB):
+        if self.role_tables() and job not in (*area.PER_TABLE, PUBLISH_JOB, CORRECT_JOB, GOV_APPLY_JOB):
             return False  # it looks at every table, and their role is for some
         return self._may_run(job)
 
@@ -6054,6 +6116,11 @@ class AppModel:
         if not rule_ids or not correct.installed(self.g):
             return out
         found = origin.latest(self.g, rule_ids)
+        off = self.g.store.select(
+            correct.TABLE,
+            {"rule_id": rule_ids, "is_current": True, "status": list(correct.OFF)},
+            order_by="reviewed_at DESC",
+        )
         rows = self.g.store.select(
             correct.TABLE,
             {"rule_id": rule_ids, "is_current": True, "status": [*items.WAITING, *correct.APPROVED]},
@@ -6090,13 +6157,19 @@ class AppModel:
                     }
                 )
             o = found.get(rid)
-            if o is None and not mine:
+            there = {str(r["fix_hash"]) for r in rows if str(r["rule_id"]) == rid}
+            gone = self._taken_back(rid, off, there)
+            if o is None and not mine and gone is None:
                 continue
+            aid = str((o or gone or mine[0])["asset_id"])
             detail = items.loads(o["detail_json"], {}) if o else {}
-            hide = any(c["withheld"] for c in mine) or not self.can_view_values(
-                str((o or mine[0])["asset_id"])
-            )
+            hide = any(c["withheld"] for c in mine) or not self.can_view_values(aid)
             why_not = (o or {}).get("no_draft_reason") or ""
+            swap = next((c for c in mine if c["swap"]), None)
+            if (
+                gone and gone["swap"] and not swap
+            ):  # it was about the rows that swap left, and there is no swap now
+                why_not = ""
             guess = (rules.get(rid) or {}).get("rule_type") == "column_comparison"
             failed, left = failed_now.get(rid), None
             used = [c for c in mine if c["status"] in correct.APPROVED and not c.get("publish_error")]
@@ -6129,7 +6202,6 @@ class AppModel:
                 o = {**o, "detail_json": items.dumps(detail)} if o else None
             values = [] if hide else [v for c in mine if not c["swap"] for v in c["preview"]]
             rule = rules.get(rid) or {}
-            aid = str((o or mine[0])["asset_id"])
             if aid not in columns:
                 columns[aid] = self.column_names(aid)
             # what Gaia wrote about the data names the columns as people do
@@ -6142,8 +6214,14 @@ class AppModel:
             for c in mine:
                 c.update({k: called(str(c.get(k) or "")) for k in ("title", "summary", "rationale")})
                 c["names"] = columns[aid]
+            if gone:
+                gone["title"] = called(gone["title"])
+            advice = why_not if guess and why_not != correct._CANT["column_comparison"] else ""
+            if swap:  # who can fix it there should know what Gaia found
+                a, b = (columns[aid].get(x.lower()) or x for x in swap["swap"])
+                advice = f"{a} and {b} look entered the wrong way round. {swap['rationale']} {advice}".strip()
             said = rule_words.said(rule) if rule else rid
-            home = correct.corrected_row(self.g, str((o or mine[0])["asset_id"]))
+            home = correct.corrected_row(self.g, aid)
             out[rid] = {
                 "waiting": [c for c in mine if c["status"] in items.WAITING],
                 "in_use": [c for c in mine if c["status"] in correct.APPROVED],
@@ -6167,18 +6245,50 @@ class AppModel:
                     if rule.get("rule_type") == "freshness"
                     else "",
                     expected=problem_words.expected(rule) if rule.get("rule_type") == "freshness" else "",
-                    advice=why_not if guess and why_not != correct._CANT["column_comparison"] else "",
+                    advice=advice,
                 )
                 if o
                 else "",
+                "taken_back": gone,
                 "corrected": home["target_object"] if home else None,
                 "may_write": not self.read_only()
                 and correct.by_hand(rule)
-                and bool(
-                    self.roles(str((o or mine[0])["asset_id"])) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}
-                ),
+                and bool(self.roles(aid) & {Role.ADMIN, Role.ENGINEER, Role.OWNER}),
             }
         return out
+
+    def _taken_back(self, rule_id: str, off: list[Row], there: set[str]) -> dict[str, Any] | None:
+        """The last correction of a rule that someone took back or turned down, unless the same one waits or is in
+        use again. Gaia doesn't draft it a second time, so the page says it is there and how to get it back."""
+        from gaia.services.quality import correct
+
+        for r in off:
+            if str(r["rule_id"]) != rule_id:
+                continue
+            if str(r["fix_hash"]) in there:
+                return None
+            return {
+                "correction_id": str(r["correction_id"]),
+                "asset_id": str(r["asset_id"]),
+                "title": str(r["title"]),
+                "rejected": r["status"] == "rejected",
+                "by": str(r.get("reviewer") or ""),
+                "when": r.get("reviewed_at"),
+                "why": str(r.get("review_note") or ""),
+                "swap": correct.swapped(r),
+                "may": self._may_correct(r),
+            }
+        return None
+
+    def corrections_waiting(self, *, mine: bool = False) -> dict[str, str]:
+        """The corrections that wait for a decision: correction id -> its rule. ``mine``: only those this person may decide."""
+        from gaia.services.quality import correct
+
+        if not correct.installed(self.g):
+            return {}
+        where = {"is_current": True, "status": list(items.WAITING)}
+        rows = self.g.store.select(correct.TABLE, where)
+        return {str(r["correction_id"]): str(r["rule_id"]) for r in rows if not mine or self._may_correct(r)}
 
     def _may_correct(self, row: Row) -> bool:
         return not self.read_only() and self.review.may(self.actor, row, "dq_correction", "approve")
@@ -6197,8 +6307,11 @@ class AppModel:
         out = []
         for h in self.g.store.select(correct.CORRECTED, order_by="asset_id"):
             rows = correct.active(self.g, str(h["asset_id"]))
+            leaving = [str(r["title"]) for r in correct.still_in(self.g, h)]
             out.append(
                 {
+                    "leaving": leaving,  # taken back, and still in the copy until it is written again
+                    "read_by": self._reads_corrected(str(h["asset_id"])) if leaving else [],
                     "asset": h["asset_id"],
                     "target": h["target_object"],
                     "corrections": [
@@ -6230,7 +6343,52 @@ class AppModel:
                 and all(self.review.may(self.actor, k, "kpi", "approve") for k in t["kpis"])
             )
             t["kpis_wait"] = [str(k["name"]) for k in waiting]
+            for p in t["projects"]:
+                p["code"] = self._code_reads(p, str(t["target"]))
         return out
+
+    def _code_reads(self, project: dict[str, Any], target: str) -> str:
+        """Whether a mapping's code does what was chosen for it: "" (nothing is written yet), "done" (its approved
+        code reads that table), "waits" (code that does is there to approve) or "writing"."""
+        rows = self.g.store.select("gaia_map_artifacts", {"project_id": project["id"], "is_current": True})
+        if not rows:
+            return ""
+        copy = self.g.engine.table_name(AssetRef.parse(target)).lower()
+        if (copy in str(rows[0]["code"]).lower()) != (project["reads"] == "corrected"):
+            return "writing"
+        return "done" if rows[0]["status"] in DONE else "waits" if rows[0]["status"] in WAITING else "writing"
+
+    def mapping_on_corrected(self, project_id: str, asset: str) -> dict[str, Any]:
+        """What a mapping gets when it reads the corrected copy, for the window that asks: each correction in use, how
+        many rows it changes and some of them, hidden and logged as on its own page. ``has_code``: there is code, so
+        nothing changes before someone approves new code."""
+        from gaia.services.quality import correct
+
+        out = []
+        for r in correct.active(self.g, asset):
+            if r["status"] != "published":
+                continue
+            d: dict[str, Any] = {"row": r, "asset": asset, "preview": items.loads(r["preview_json"], [])}
+            if r.get("column_name") and not self.read_only():
+                d["rows"] = self._rows_it_changes(r)
+            self._guard_values(correct.ITEM, str(r["correction_id"]), d)
+            called = d.get("names") or {}
+            out.append(
+                {
+                    "title": rule_words.with_names(str(r["title"]), called),
+                    "changed": max(  # the preview holds the values with the most rows, not all of them
+                        sum(int(p["rows"]) for p in d["preview"]),
+                        int(r.get("before_failed") or 0) - int(r.get("after_failed") or 0),
+                        len(d.get("rows") or []),
+                    ),
+                    "rows": d.get("rows") or [],
+                    "rows_hidden": d.get("rows_hidden") or {},
+                    "names": called,
+                    "withheld": d.get("values_withheld") or "",
+                }
+            )
+        has_code = self.g.store.select("gaia_map_artifacts", {"project_id": project_id}, limit=1)
+        return {"corrections": out, "has_code": bool(has_code)}
 
     def use_corrected(self, project_id: str, asset: str, on: bool = True) -> str | None:
         """What a mapping reads for one source. Its code is written again, and approved again like any code."""
@@ -6311,6 +6469,18 @@ class AppModel:
             "with the loaded value kept beside each corrected one. Everyone who can read that schema sees it."
             + self._corrected_already(corrected_use.readers(self.g), asset)
         )
+
+    def _reads_corrected(self, asset: str) -> list[str]:
+        """What reads a table's corrected copy now, in words."""
+        from gaia.services.quality import corrected_use
+
+        out: list[str] = []
+        for t in corrected_use.readers(self.g) if "quality" in self.installed() else []:
+            if str(t["asset"]).lower() == asset.lower():
+                out += [f"the mapping {p['name']}" for p in t["projects"] if p["reads"] == "corrected"]
+                if t["kpis_read"] == "corrected":
+                    out += [f"the KPI {k['name']}" for k in t["kpis"]]
+        return out
 
     def _corrected_already(self, readers: list[dict[str, Any]], asset: str) -> str:
         """The published numbers and tables a correction changes at once, because they read the copy (D-218)."""
@@ -8009,7 +8179,14 @@ class AppModel:
 
         made = made_tables(self.g)
         meanings = self.g.store.select("gaia_column_meanings", {"is_current": True})
-        got = find(text, self.assets(), meanings, {*made.built, *made.own})
+        rules = [
+            (str(r["asset_id"]), rule_words.said(r))
+            for r in self.g.store.select("gaia_dq_rules", {"is_current": True})
+            if r["status"] in (*WAITING, *DONE)
+        ]
+        got = find(
+            text, self.assets(), meanings, {*made.built, *made.own}, names=self.table_names(), rules=rules
+        )
 
         def said(tables: list[str]) -> str:
             some = [x.split(".", 1)[-1] for x in tables[:2]] + (
@@ -8027,7 +8204,9 @@ class AppModel:
         has = " and ".join(
             [", ".join(got.columns[:-1]), got.columns[-1]] if len(got.columns) > 1 else got.columns
         )
-        why = f"it has {has}" if has else "its name is in your sentence"
+        why = f"it has {has}" if has and not got.named else "its name is in your sentence"
+        if got.rule and not got.named:
+            why = f"it has a rule that says nearly the same: {got.rule.rstrip('.')}"
         near = f" It fits {said(got.others)} nearly as well." if got.others else ""
         return {"table": got.table, "why": f"Gaia picked this table because {why}.{near}"}
 
@@ -8765,6 +8944,7 @@ class AppModel:
             open_inc = sum(1 for i in q["incidents"] if i["status"] in ("open", "acknowledged"))
             checked = bool(q["results"])
             ran_ids = {str(r["rule_id"]) for r in q["results"]}
+            drafts = len(self.corrections_waiting())
             unrun = sum(
                 1
                 for r in s.select("gaia_dq_rules", {"is_current": True, "status": ["approved", "published"]})
@@ -8800,7 +8980,11 @@ class AppModel:
                     "Fix what fails",
                     checked and failing == 0 and open_inc == 0,
                     ", ".join(
-                        [f"{_n(failing, 'rule')} failing", *([_n(open_inc, "problem")] if open_inc else [])]
+                        [
+                            f"{_n(failing, 'rule')} failing",
+                            *([_n(open_inc, "problem")] if open_inc else []),
+                            *([f"{_n(drafts, 'correction')} to decide"] if drafts else []),
+                        ]
                     )
                     if checked
                     else "Nothing checked yet",

@@ -36,6 +36,7 @@ class RunStats:
     suggested: int = 0  # tested suggestions for failing rules (D-189)
     corrections: int = 0  # corrections drafted for the bad values (D-209)
     taken_back: int = 0  # waiting drafts that Gaia would not make today
+    tried_again: int = 0  # waiting rules that find something else since their table was loaded again
     errors: list[str] = field(default_factory=list)
 
 
@@ -87,6 +88,12 @@ def run_quality(g: Gaia, asset_ids: list[str] | None = None, *, run_id: str | No
     """Every in-scope asset that has approved rules (or the given ones)."""
     run_id = run_id or str(uuid.uuid4())
     stats = RunStats()
+    from gaia.services.quality.tried import retry_waiting
+
+    try:  # first: whether a draft still makes sense is judged by what it finds now
+        stats.tried_again = retry_waiting(g, asset_ids)
+    except Exception as e:  # the checks matter more than the list of drafts
+        log.warning("waiting rules were not tried again: %s", scrub_error(e, 300))
     if not asset_ids:
         from gaia.services.quality.drafting import tidy_waiting
 

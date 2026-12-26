@@ -38,6 +38,7 @@ from gaia.services.quality.rules import (
     spec_from_row,
 )
 from gaia.services.quality.sense import Compared, compared_in, senseless
+from gaia.services.quality.tried import stamp, version_of
 from gaia.services.quality.unfounded import ONLY_TODAY, Said, known_about, total_in, unfounded
 from gaia.services.rule_check import sql_doubts
 
@@ -236,7 +237,9 @@ def propose(
     """Dry-run ``drafts`` together and write them as proposals. Returns the rows written."""
     if not drafts:
         return []
+    version = version_of(g, asset.asset_id)
     results = dry_run(g, asset, schema, drafts)
+    tried = stamp(g, version)
     written = []
     # the same check under another id: decided, or already waiting
     known = {
@@ -326,6 +329,7 @@ def propose(
             "dryrun_rows_failed": res.rows_failed,
             "dryrun_fail_rate": round(res.fail_rate, 6),
             "dryrun_samples_json": items.dumps(res.samples),
+            **tried,
             "status": routing.status.value,
             "confidence": confidence,
             "evidence_json": items.dumps(d.evidence[: 5 - len(ev)] + ev),
@@ -921,6 +925,34 @@ class AlreadyThere(ValueError):
         self.rule_id = rule_id
 
 
+def _no_such_thing(words: str, rule: DraftedRule, labels: dict[str, str]) -> str:
+    """What to ask when the sentence is about somebody the table has no column for, and the rule took the column with
+    the nearest name: a dispatch date doesn't say who the dispatcher is. ``labels``: column -> its name for people."""
+    from gaia.domain.unfamiliar import words as split
+
+    used = [c for c in (rule.column, rule.params.get("left"), rule.params.get("right")) if c]
+    asked, there = split(words), {w for c, name in labels.items() for w in split(f"{c} {name}")}
+    for w in dict.fromkeys(asked):
+        one = w[:-1] if w.endswith("s") else w
+        if len(one) < 6 or not one.endswith(("er", "or")) or {one, f"{one}s"} & there:
+            continue
+        does = {
+            one[:-2],
+            one[:-1],
+            one[:-2] + "e",
+            one[:-3],
+        }  # dispatcher: dispatch, driver: drive, planner: plan
+        for c in used:
+            name = labels.get(str(c).lower()) or str(c)
+            own = split(name)
+            if does & set(own) and not set(own) <= set(asked):  # an answer that names the column settles it
+                return (
+                    f"No column of this table has the {one} in its name. The nearest is {name}, and that says "
+                    f"something else. Which column holds the {one}?"
+                )
+    return ""
+
+
 def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dict[str, Any]:
     """A person says what must be true; the model writes one rule, it is test-run on today's data, then it
     waits for review like any other (D-178). A rule that can't run goes back to the model."""
@@ -933,6 +965,8 @@ def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dic
     there = [r for r in current if r["status"] != "rejected"]
     known = manual_drafts([spec_from_row(r) for r in there], "manual", "")
     ctx = model_context(g, asset, schemas, current_meanings(g, asset_id), known)
+    names = _names(g, asset_id)
+    labels = {c.name.lower(): names.get(c.name.lower()) or c.name for c in schema.columns}
     taken = {str(r["rule_id"]) for r in current}
     tried: list[dict[str, str]] = []
     for _ in range(MAX_TRIES):
@@ -945,6 +979,8 @@ def rule_from_words(g: Gaia, gateway: Gateway, asset_id: str, words: str) -> dic
         rule.params = about_some(rule) or rule.params
         err = _valid(rule, schema, g)
         if err is None:
+            if ask := _no_such_thing(words, rule, labels):
+                raise Asks(ask)
             for r, d in zip(there, known, strict=True):
                 if signature(d.rule) == signature(rule):
                     raise AlreadyThere(str(r["rule_id"]), rule_said(r))

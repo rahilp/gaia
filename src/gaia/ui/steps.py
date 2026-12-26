@@ -18,6 +18,7 @@ from gaia.domain.keys import columns_of
 from gaia.domain.rule_words import share
 from gaia.domain.scrub import plain_error
 from gaia.services.items import ITEM_TYPES
+from gaia.services.publish import CORRECT_JOB
 from gaia.services.quality import failing, problem_words
 from gaia.services.quality.correct import NO_SCHEMA, PREVIEW
 from gaia.services.quality.drafting import AlreadyThere, Asks
@@ -27,7 +28,7 @@ from gaia.services.semantics.today import outside_words
 from gaia.ui import desk, job_status, layout, leaving, need, redraw, rule_rows
 from gaia.ui import screens as ui
 from gaia.ui.browse import _draw_foot, _filter, _page_foot, chip, html_table, mono, panel_head
-from gaia.ui.model import AppModel
+from gaia.ui.model import PUBLISH_JOB, AppModel
 
 e = html.escape
 LOW_SCORE = 0.9
@@ -656,6 +657,8 @@ def _own_rule(m: AppModel) -> None:
             # the table this sentence is about. A pick for another sentence doesn't count for this one
             same = difflib.SequenceMatcher(None, str(ss.get("own_read") or said), said).ratio() > 0.6
             picked = ss.get("own_t") if ss.get("own_by_hand") and same else None
+            if ss.get("own_read"):  # what came of the sentence before isn't about this one
+                ss["own_made"] = ss["own_asks"] = None
             ss["own_read"] = said
             guess = {"table": picked, "why": ""} if picked else m.rule_table_for(said)
             ss["own_t"], ss["own_why"] = guess["table"], guess["why"]
@@ -838,10 +841,11 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
         else:
             st.markdown(
                 html_table(
-                    ["Table", "Score", "Failing", "To check", "Checked"],
+                    ["Table", "Score", "Failing", "To check"],
                     [
                         (
-                            f"<b>{e(names.get(a) or a.split('.')[-1])}</b><br>{mono(ui._short(a))}",
+                            f"<b>{e(names.get(a) or a.split('.')[-1])}</b><br>{mono(ui._short(a))}"
+                            f"<div class='gaia-meta'>Checked {e(ui._near(max(str(r.get('evaluated_at') or '') for r in by[a])))}</div>",
                             _bar(scores.get(a)),
                             (
                                 chip(f"{bad[a]} rule{'' if bad[a] == 1 else 's'}", "lo")
@@ -850,7 +854,6 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
                             )
                             + (f'<div class="gaia-meta">{fixed[a]} corrected</div>' if fixed[a] else ""),
                             f"{waits[a]} rule{'' if waits[a] == 1 else 's'}" if waits.get(a) else "",
-                            e(ui._near(max(str(r.get("evaluated_at") or "") for r in by[a]))),
                         )
                         for a in sorted(by, key=lambda a: (scores.get(a, 1.0), a))
                     ]
@@ -860,7 +863,6 @@ def quality_run(m: AppModel, goal: dict[str, Any]) -> None:
                             "",
                             chip("Not checked yet", "mid"),
                             f"{waits[a]} rule{'' if waits[a] == 1 else 's'}",
-                            "",
                         )
                         for a in sorted(set(waits) - set(by), key=lambda a: (-waits[a], a))[:UNCHECKED_SHOWN]
                     ],
@@ -913,6 +915,7 @@ def quality_fix(m: AppModel) -> None:
     names = m.table_names()
     todo = [i for i in q["incidents"] if i["status"] in ("open", "acknowledged")]
     _just_corrected(m)
+    _to_decide(m, {str(r["rule_id"]) for r in q["results"] if not r["passed"]})
     late = m.late_problems(todo)
     if len(late) > 1:
         _all_late(m, late, names)
@@ -966,6 +969,37 @@ def _problem_title(m: AppModel, inc: dict[str, Any]) -> str:
         return str(inc.get("summary") or str(inc["kind"]).replace("_", " ").capitalize())
 
 
+def _to_decide(m: AppModel, failing_now: Collection[str]) -> None:
+    """The corrections that wait for this person, at the top: they stand under their rules, pages further down."""
+    try:
+        n = sum(rid in failing_now for rid in m.corrections_waiting(mine=True).values())
+    except Exception:  # before the update that adds corrections has run
+        return
+    if not n:
+        return
+    with st.container(key="notestrip_to_decide", horizontal=True, vertical_alignment="center"):
+        st.markdown(
+            f"<b>{n} correction{' waits' if n == 1 else 's wait'} for you.</b> Gaia worked out what wrong values should "
+            f"be. {'It stands' if n == 1 else 'They stand'} under {'its rule' if n == 1 else 'their rules'} in the list of failing rules.",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        show = st.button(
+            "Show it" if n == 1 else "Show them",
+            key="to_decide_show",
+            on_click=lambda: _show_kind(failing.READY),
+        )
+    if show:
+        layout.bring_into_view("panel_rows_failing")
+
+
+def _show_kind(kind: str) -> None:
+    st.session_state["failing_kind"] = kind
+    st.session_state["failing_first"] = kind  # a short list has no filter: these come first in it
+    for k in ("failing_page", "failing_table"):
+        st.session_state.pop(k, None)
+
+
 def _just_corrected(m: AppModel) -> None:
     """What came of the correction someone approved on its own page, at the top, where this page opens."""
     if not (cid := st.session_state.get("fix_first")):
@@ -991,10 +1025,9 @@ def _just_corrected(m: AppModel) -> None:
         if left
         else "The rule has no failing rows left."
     )
+    called = rule_words.with_names(str(c["title"]), m.column_names(str(c["asset_id"])))
     with st.container(key="okstrip_corrected", horizontal=True, vertical_alignment="center"):
-        st.markdown(
-            f"<b>Approved: {e(str(c['title']))}.</b> {now} {rest}", unsafe_allow_html=True, width="stretch"
-        )
+        st.markdown(f"<b>Approved: {e(called)}.</b> {now} {rest}", unsafe_allow_html=True, width="stretch")
         st.button(
             "Close",
             key="fix_first_close",
@@ -1262,8 +1295,15 @@ def _failing(
             None,
         )
         rows = rows[:100]
+        sooner = st.session_state.get("failing_first") == failing.READY
         weights = {
-            rid: (rid != first, *weight(r, left.get(rid, 1) == 0)) for r in rows if (rid := str(r["rule_id"]))
+            rid: (
+                rid != first,
+                not (sooner and (data.get(rid) or {}).get("waiting")),
+                *weight(r, left.get(rid, 1) == 0),
+            )
+            for r in rows
+            if (rid := str(r["rule_id"]))
         }
         groups = failing.grouped(rows, said, weights)
         kinds = {
@@ -1333,6 +1373,8 @@ def _narrowed(
     tables = sorted(
         {str(x[0]["asset_id"]) for x in groups}, key=lambda a: (names.get(a) or ui._short(a)).lower()
     )
+    if not count.get(str(st.session_state.get("failing_kind") or failing.EVERYTHING)):
+        st.session_state.pop("failing_kind", None)  # the last one of that kind is decided
     with st.container(key="bar_failing", horizontal=True):
         kind = st.selectbox(
             "Show",
@@ -1643,7 +1685,11 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: S
                     disabled=not ready,
                 ) and (ui._guard(m.approve, "dq_correction", cid) is not None):
                     ui._run().clear()
-                    ui._done("Approved. The corrected table is being updated.")
+                    st.session_state["fix_first"] = (
+                        cid  # the strip on top says what came of it, and its rule comes first
+                    )
+                    st.session_state.pop("failing_page", None)
+                    ui._done("Approved.")
                 with st.popover("Reject"):
                     reason = ui._typed_in(st.text_input, "Why is it wrong?", key=f"cor_why_{cid}")
                     if need.button("Reject it", key=f"cor_no_{cid}", needs=reason) and (
@@ -1655,6 +1701,8 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: S
                     ui._open_item("dq_correction", cid, back=("Quality", "Back to Fix what fails"))
         for u in c["in_use"]:
             _used(m, u, str(c["corrected"] or ""))
+        if back := c.get("taken_back"):
+            _off(m, back)
         # written before someone drafted a correction by hand that settles every row
         settled = any(int(w.get("after_failed") or 0) == 0 for w in c["waiting"])
         if c["why_not"] and not settled:
@@ -1682,6 +1730,25 @@ def _correction(m: AppModel, rule_id: str, what: str, c: dict[str, Any], says: S
             if c["may_write"] and st.button("Correct it yourself", key=f"cor_own_{rule_id}", type="tertiary"):
                 st.session_state.pop("own_correction", None)
                 _own_correction(m, rule_id, what)
+
+
+def _off(m: AppModel, back: dict[str, Any]) -> None:
+    """The correction somebody took back or turned down, and the way to get it again: Gaia doesn't draft it twice."""
+    cid = back["correction_id"]
+    who = f" by {e(back['by'])}" if back["by"] else ""
+    when = f", {e(ui._near(back['when']))}" if back["when"] else ""
+    why = f" Why: {e(back['why'].rstrip('.'))}." if back["why"] else ""
+    with st.container(key=f"small_off_{cid}", horizontal=True, vertical_alignment="center"):
+        st.markdown(
+            f'<div class="panel-text"><b>{"Rejected" if back["rejected"] else "Taken back"}{who}{when}:</b> '
+            f"{e(back['title'])}.{why} Gaia doesn't draft it again by itself.</div>",
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        pressed = back["may"] and st.button("Decide it again", key=f"cor_again_{cid}")
+        if pressed and ui._guard(m.reopen_item, "dq_correction", cid) is not None:
+            ui._run().clear()
+            ui._done("It waits for a decision again. Look at the values, then approve or reject it.")
 
 
 def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
@@ -1713,7 +1780,13 @@ def _used(m: AppModel, u: dict[str, Any], where: str) -> None:
                 ui._guard(m.retire_item, "dq_correction", cid, reason) is not None
             ):
                 ui._run().clear()
-                ui._done("Taken back.")
+                still = any(t["target"] == where and t["leaving"] for t in m.corrected_tables())
+                ui._done(
+                    "Taken back. Until the corrected table is written again, it still holds the corrected values. See "
+                    "Corrected tables on this page."
+                    if still
+                    else "Taken back. The corrected table shows these values as they were loaded again."
+                )
 
 
 def _corrected_tables(m: AppModel, shown: set[str]) -> None:
@@ -1724,16 +1797,42 @@ def _corrected_tables(m: AppModel, shown: set[str]) -> None:
         return
     if not got:
         return
-    with st.expander(f"Corrected tables ({len(got)})"):
+    going = [t for t in got if t["leaving"]]
+    if going or any(c["status"] == "approved" for t in got for c in t["corrections"]):
+        job_status.watch(
+            m, {CORRECT_JOB: None, PUBLISH_JOB: None}
+        )  # the page changes when the copy is written
+    with st.expander(f"Corrected tables ({len(got)})", expanded=bool(going)):
         for t in got:
             text(f"{mono(ui._short(t['asset']))} with its corrections is {mono(str(t['target']))}")
-            if not t["corrections"]:
-                meta(
-                    "No corrections are in use. A minute or so after the last one is taken back, it shows the table as it was loaded."
-                )
+            if t["leaving"]:
+                st.warning(_leaving(m, t))
+            elif not t["corrections"]:
+                meta("No corrections are in use. It shows the table as it was loaded.")
             for c in t["corrections"]:
                 if str(c["correction_id"]) not in shown:
                     _used(m, c, str(t["target"]))
+
+
+def _leaving(m: AppModel, t: dict[str, Any]) -> str:
+    """What a corrected copy still holds after it was taken back, who reads it, and until when."""
+    n = len(t["leaving"])
+    what = f"{ui._plain(t['leaving'][0])}" if n == 1 else f"{n} corrections"
+    by = [ui._plain(x) for x in t["read_by"]]
+    who = (
+        f" Until then these still read the corrected values: {', '.join(by)}."
+        + (
+            " A table that a mapping has built from them changes when it is built again."
+            if any(x.startswith("the mapping") for x in by)
+            else ""
+        )
+        if by
+        else " No mapping or KPI in Gaia reads it. Someone who opens the table itself still sees the corrected values."
+    )
+    return (
+        f"Taken back, but still in this table: {what}. Gaia is taking {'it' if n == 1 else 'them'} out now. If that "
+        f"doesn't work, it tries again {m.publish_wait()}.{who}"
+    )
 
 
 def _several(names: list[str]) -> str:
@@ -1766,18 +1865,17 @@ def corrected_readers(m: AppModel) -> None:
                     what,
                     f"Can't run on the corrected data any more: {p['why_not']}."
                     if on and p["why_not"]
-                    else "Uses the corrected data. Pipelines built from this mapping do too."
-                    if on
-                    else "Gaia writes the code again, and you approve it before anything changes."
+                    else _chosen(p, on)
+                    if p["reads"]
+                    else "You see the rows that change first. Then Gaia writes the code again, for you to approve."
                     if m.can_run_jobs()
                     else "Reads the table as it was loaded. An engineer chooses this.",
                     f"{i}_{p['id']}",
                     on,
                     m.can_run_jobs(),
                     p["reads"] == "",
-                ) and ui._try(m.use_corrected, p["id"], asset, not on):
-                    ui._run().clear()
-                    st.rerun()
+                ):
+                    _mapping_corrected(m, str(p["id"]), str(p["name"]), asset, not on)
             if t["kpis"]:
                 on = t["kpis_read"] == "corrected"
                 n = len(t["kpis"])
@@ -1798,6 +1896,61 @@ def corrected_readers(m: AppModel) -> None:
                 ):
                     st.session_state.pop("kpis_corrected", None)
                     _kpis_corrected(m, asset, not on)
+
+
+def _chosen(p: Mapping[str, Any], on: bool) -> str:
+    """What a mapping reads, by its approved code and not by what was chosen a moment ago."""
+    want, other = ("corrected", "loaded") if on else ("loaded", "corrected")
+    if p["code"] in ("waits", "writing"):
+        state = (
+            "Its new code waits for approval." if p["code"] == "waits" else "Gaia is writing its code again."
+        )
+        return f"You chose the {want} data. {state} Until that is approved, its table keeps reading the {other} data."
+    if not on:
+        return "Reads the table as it was loaded, mistakes included."
+    if not p["code"]:
+        return "Its code isn't written yet. It will read the corrected data."
+    return "Uses the corrected data. Pipelines built from this mapping do too."
+
+
+@st.dialog("Change what this mapping reads", width="large")
+def _mapping_corrected(m: AppModel, pid: str, name: str, asset: str, on: bool) -> None:
+    """What changes, before anything does. The choice alone moves no data: the code is written again and approved."""
+    with st.spinner("Getting the rows that change…"):
+        got = m.mapping_on_corrected(pid, asset)
+    want, now = ("corrected", "loaded") if on else ("loaded", "corrected")
+    text(
+        f"<b>{e(name)}</b> reads {mono(ui._short(asset))} as it was loaded. With the corrected data it gets the "
+        "values below instead."
+        if on
+        else f"<b>{e(name)}</b> reads {mono(ui._short(asset))} with its corrections. With the loaded data it gets the "
+        "values below as they were loaded, mistakes included."
+    )
+    if not got["corrections"]:
+        text("No correction is in use in this table now, so no row changes.")
+    for c in got["corrections"]:
+        text(f"<b>{e(c['title'])}</b>")
+        if c["withheld"]:
+            st.info(c["withheld"], icon=":material/visibility_off:")
+        rule_rows.changed_rows(c["rows"], c["rows_hidden"], c["changed"], c["names"])
+    meta(
+        f"Gaia then writes the mapping's code again. Its table keeps reading the {now} data until someone approves "
+        "that code, under Mapping."
+        if got["has_code"]
+        else f"This mapping has no code yet, so nothing changes now. The first code reads the {want} data."
+    )
+    with st.container(horizontal=True, key="mapping_corrected_bar"):
+        if st.button(f"Use the {want} data", type="primary", key="mapping_corrected_go") and ui._try(
+            m.use_corrected, pid, asset, on
+        ):
+            ui._run().clear()
+            ui._done(
+                f"Chosen. Gaia is writing the code of {name} again, for you to approve."
+                if got["has_code"]
+                else f"Chosen. The first code of {name} reads the {want} data."
+            )
+        if st.button("Cancel", key="mapping_corrected_no"):
+            st.rerun()
 
 
 def _reader(what: str, says: str, key: str, on: bool = False, may: bool = False, new: bool = False) -> bool:

@@ -92,11 +92,16 @@ document.addEventListener('click', ev => { const b = ev.target.closest && ev.tar
   const f = b && b.closest('[data-testid="stForm"]'); if (f) delete f.dataset.typed; }, true);
 document.addEventListener('keydown', ev => { const f = ev.key === 'Enter' && ev.target.matches && ev.target.matches('input')
   && ev.target.closest('[data-testid="stForm"]'); if (f) delete f.dataset.typed; }, true);
+const box = 'input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable=true]';
+let typing = null;  // the box somebody types in; done with Enter or a press of a button
+document.addEventListener('input', ev => { if (ev.target.matches && ev.target.matches(box)) typing = ev.target; }, true);
+document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.matches && ev.target.matches('input')) typing = null; }, true);
+document.addEventListener('click', ev => { if (ev.target.closest && ev.target.closest('button')) typing = null; }, true);
 const open = '[data-testid="stPopoverBody"], [data-testid="stDialog"], [role="dialog"], [role="listbox"], [data-typed]';
 w.gaiaFresh = setInterval(() => { const b = document.querySelector('[class*="st-key-fresh_"] button');
   if (!b) return;
   const at = document.activeElement;
-  if (document.querySelector(open) || (at && at.matches('input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable=true]'))) return;
+  if (document.querySelector(open) || (at && at === typing && at.matches(box))) return;
   b.click(); }, 300); })();
 """
 
