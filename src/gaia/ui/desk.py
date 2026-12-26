@@ -19,6 +19,7 @@ import streamlit as st
 
 from gaia.domain import audit_context
 from gaia.domain.scrub import plain_error, scrub_error
+from gaia.ui import redraw
 from gaia.ui.model import AppModel
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class Work:
     part: float | None = None  # how far it is, 0 to 1, when that is known
     seen: bool = False  # its outcome was used on its page
     told: bool = False  # its end was mentioned on another page
+    quiet: bool = False  # Gaia started it itself
 
     @property
     def going(self) -> bool:
@@ -87,7 +89,9 @@ def start(m: AppModel, key: str, says: str, fn: Callable[[Callable[[str, float],
         old = d.work.get((m.actor.name, key))
         if old is not None and old.going:
             return
-        w = d.work[(m.actor.name, key)] = Work(key, says, str(st.session_state.get("_at") or ""), told=quiet)
+        w = d.work[(m.actor.name, key)] = Work(
+            key, says, str(st.session_state.get("_at") or ""), told=quiet, quiet=quiet
+        )
     ctx = audit_context.current()
 
     def report(text: str, part: float) -> None:
@@ -148,6 +152,19 @@ def take(m: AppModel, key: str, done: Callable[[Any], None]) -> None:
         done(w.result)
 
 
+def asked(m: AppModel) -> bool:
+    """Whether something this person asked for is still going."""
+    return any(w.going and not w.quiet for w in mine(m))
+
+
+def drop(m: AppModel, key: str) -> None:
+    """Forget how this work ended."""
+    d = _desk(m)
+    with d.lock:
+        if (w := d.work.get((m.actor.name, key))) is not None and not w.going:
+            del d.work[m.actor.name, key]
+
+
 def result(m: AppModel, key: str) -> Any:
     """The result of ended work, for as long as its page still says it."""
     w = get(m, key)
@@ -157,14 +174,14 @@ def result(m: AppModel, key: str) -> Any:
 
 
 def _watch(w: Work) -> None:
-    drawn = False
+    redraw.listen()
 
     @st.fragment(run_every=LOOK)
     def look() -> None:
-        nonlocal drawn
-        if not w.going and drawn:  # not while the page itself is drawn: a click further down would be lost
-            st.rerun()
-        drawn = True
+        if not w.going:
+            if redraw.when_free(w.key, "Gaia is done with this." if w.error is None else "This didn't work."):
+                st.rerun()
+            return
         st.progress(w.part, text=w.says) if w.part is not None else st.markdown(
             f'<div class="gaia-meta"><span class="cc-spin"></span> {w.says}</div>', unsafe_allow_html=True
         )
