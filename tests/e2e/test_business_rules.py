@@ -275,16 +275,16 @@ def test_a_rule_typed_as_sql_needs_no_list_of_columns(rg) -> None:
     from gaia.ui.model import AppModel
 
     eng = AppModel(rg, ENGINEER)
-    got = eng.rule_sql("crm.mbr_mstr.MBR_STS_CD IN ('A') AND JOIN_DT IS NOT NULL")
+    got = eng.rule_sql("crm.mbr_mstr.MBR_STS_CD IN ('A') AND JN_DT IS NOT NULL")
     assert [(x.column, x.sure) for x in got.inputs] == [
         (f"{MSTR}.MBR_STS_CD", True),
-        (f"{MSTR}.JOIN_DT", True),
+        (f"{MSTR}.JN_DT", True),
     ]
     row = eng.propose_business_rule(
         "Active and joined", "Active members with a join date.", "classification",
-        "crm.mbr_mstr.MBR_STS_CD IN ('A') AND JOIN_DT IS NOT NULL", [],
+        "crm.mbr_mstr.MBR_STS_CD IN ('A') AND JN_DT IS NOT NULL", [],
     )  # fmt: skip
-    assert row["expression_sql"] == "{mbr_sts_cd} IN ('A') AND {join_dt} IS NOT NULL"
+    assert row["expression_sql"] == "{mbr_sts_cd} IN ('A') AND {jn_dt} IS NOT NULL"
     assert row["asset_id"] == MSTR and eng.rule_matches(row)["matching"] > 0
     # the same when the SQL of a waiting rule is changed: a column typed into it is found
     AppModel(rg, OWNER).approve("business_rule", str(row["rule_id"]))

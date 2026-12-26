@@ -59,6 +59,7 @@ def test_the_name_is_changed_on_its_card(gaia_local, monkeypatch) -> None:
     g = gaia_local
     run_core(g)
     g.store.update("gaia_table_meanings", {"business_name": "Members"}, {"asset_id": "gaia_demo.erp.cust"})
+    g.store.update("gaia_table_meanings", {"confidence": 0.8}, {"asset_id": MBR})  # so it is asked by itself
 
     def get():
         return g

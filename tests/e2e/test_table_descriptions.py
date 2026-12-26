@@ -199,7 +199,7 @@ def test_known_quality_caveats_reach_the_description(core) -> None:
 
 def test_a_model_that_names_a_broken_key_is_not_believed(core, monkeypatch) -> None:
     """A draft said a table was identified by a column that was blank in 61% of its rows."""
-    from gaia.llm.backends import fake_describe
+    from gaia.llm.backends.fake_heuristics import DEFAULT_RESPONDERS
 
     def wrong(ctx):
         return {
@@ -212,7 +212,7 @@ def test_a_model_that_names_a_broken_key_is_not_believed(core, monkeypatch) -> N
             "evidence": ["row_count"],
         }
 
-    monkeypatch.setattr(fake_describe, "table_description", wrong)
+    monkeypatch.setitem(DEFAULT_RESPONDERS, "table_description", wrong)
     m = AppModel(core, ENGINEER)
     row = m.regenerate_description(MBR)
     assert row["description"] == "One row per member record. It holds names and the join date."
