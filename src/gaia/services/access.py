@@ -105,7 +105,8 @@ def note_unaudited(store: StateStore, actor: str | Actor | None, e: BaseExceptio
 
 # Who may see customer data values (D-125). The auditor role (slice 5) is deliberately not here.
 VALUE_ROLES = frozenset({"admin", "engineer", "owner", "data_viewer"})
-VALUES_REQUIRED = "data_viewer, engineer, owner or admin"
+VALUES_REQUIRED = "data_viewer, engineer, owner or admin"  # for the log
+WHO_SEES = "an engineer, an admin, the table's owner, or someone an admin made a Data viewer"  # for people
 
 
 def can_view_values(roles: Any) -> bool:

@@ -33,7 +33,7 @@ from gaia.domain.pipelines import Action
 from gaia.domain.review import Actor
 from gaia.domain.rule_words import share
 from gaia.domain.scrub import no_access, plain_error
-from gaia.services import snapshot
+from gaia.services import access, snapshot
 from gaia.services.items import ITEM_TYPES
 from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.mapping.affected import CHANGES
@@ -184,11 +184,29 @@ def _keep(*keys: str) -> None:
     or picked is put back when someone returns to the list (D-260)."""
     ss = st.session_state
     kept: dict[str, Any] = ss.setdefault("_kept_fields", {})
+    ss.setdefault("_kept_names", set()).update(keys)
     for k in keys:
         if k in ss:
             kept[k] = ss[k]
         elif k in kept:
             ss[k] = kept[k]
+
+
+def _keep_no_more(*keys: str) -> None:
+    """What was typed is saved, so the fields start empty next time."""
+    kept = st.session_state.get("_kept_fields") or {}
+    for k in keys:
+        kept.pop(k, None)
+
+
+def _hold_typed() -> None:
+    """At the start of every run, whatever page it draws: the click that leaves a page also brings what was typed
+    last, and that page isn't drawn any more to keep it."""
+    ss = st.session_state
+    going = redraw.waiting()
+    for k in ss.get("_kept_names") or ():
+        if k in ss and k not in going:
+            ss.setdefault("_kept_fields", {})[k] = ss[k]
 
 
 def _crumb(leaf: str) -> None:
@@ -228,7 +246,6 @@ def _model() -> AppModel:
 
 def _signin_denied(g: Any, sid: str, message: str, state: Any = None) -> bool:
     """Log a missing sign-in once per browser session (D-114). True if this call logged it."""
-    from gaia.services import access
 
     state = st.session_state if state is None else state
     if state.get("_signin_denied"):
@@ -1394,7 +1411,7 @@ def _mapping_document(m: AppModel, pid: str, name: str) -> None:
     reason = (
         None
         if m.can_download_values(m.project_sources(pid))
-        else "The document holds values from the source tables: it needs the data_viewer, engineer, owner or admin role."
+        else f"The document holds values from the source tables: only {access.WHO_SEES} can download it."
     )
     c = button_row(f"mdoc_{pid}")
     _download(
@@ -4767,7 +4784,7 @@ def _card_parts(r: dict[str, Any]) -> tuple[str, list[str], str, list[str]]:
         from gaia.ui.browse import formula_fold
 
         agreed = bool(r.get("statement_approved_by"))
-        body = e(str(r.get("statement") or "")) + formula_fold(r.get("expression_sql"), agreed)
+        body = e(str(r.get("statement") or "")) + formula_fold(r, agreed)
         meta.append("Needs the formula approved" if agreed else "Needs the words approved")
     elif t == "kpi":
         title = e(str(r.get("name") or ""))
@@ -5929,7 +5946,7 @@ def _rule_files(m: AppModel) -> None:
             reason = (
                 None
                 if m.can_download_values([asset])
-                else "Rule files can hold values from the table: they need the data_viewer, engineer, owner or admin role."
+                else f"Rule files can hold values from the table: only {access.WHO_SEES} can download them."
             )
             _download(
                 d,
@@ -6550,6 +6567,12 @@ def governance_screen() -> None:
         st.session_state.pop("wiz_gov_said", None)
 
 
+NO_UNITS = (
+    "You can set the unit after an admin starts the update that waits in Settings, under Updates. Until then Gaia works "
+    "it out from the formula."
+)
+
+
 def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
     """Change a KPI's calculation, breakdown or definition. Saved as a new version, then published again."""
     kid = str(k["kpi_id"])
@@ -6559,12 +6582,16 @@ def _kpi_form(m: AppModel, k: dict[str, Any], key: str, button: str) -> None:
         sql = st.text_input(
             "Calculation", str(k["expression_sql"]), help="An aggregate over the table, like SUM(AMT)."
         )
-        unit = st.text_input(
-            "Unit",
-            m.kpi_unit(k),
-            placeholder="minutes, USD, %, orders",
-            help="What the number is counted in.",
-        )
+        unit = None
+        if m.keeps_units():
+            unit = st.text_input(
+                "Unit",
+                m.kpi_unit(k),
+                placeholder="minutes, USD, %, orders",
+                help="What the number is counted in.",
+            )
+        else:
+            st.caption(NO_UNITS)
         picked = st.multiselect(
             "Break it down by",
             list(cols),
@@ -7909,6 +7936,7 @@ def main() -> None:
     st.html(font_css())
     st.markdown(CSS + brand_css() + busy_css() + command_css() + review_css(), unsafe_allow_html=True)
     _run().clear()
+    _hold_typed()
     with snapshot.drawing():  # D-204; around the start of the app too, so its reads count for this page
         snapshot.ahead(_gaia().store, "frame", usual=first_reads.frame, then=_page_reads(_opening()))
         _main()

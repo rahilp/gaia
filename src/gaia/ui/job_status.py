@@ -243,16 +243,16 @@ def watch(m: AppModel, jobs: Mapping[str, Params]) -> None:
     was = m.job_signature(jobs)
     waits = any(s.state == RUNNING and s.waits for s in ui._run().get("job_states", {}).values())
     drawn = time.monotonic()
+    key = "job_" + hashlib.md5(repr(sorted(jobs.items())).encode(), usedforsecurity=False).hexdigest()[:8]
     redraw.listen()
 
     @st.fragment(run_every=WATCH_SECONDS)
     def look() -> None:
         # the platform doesn't say when a run that waits begins, so the page looks at Gaia's own record now and then
-        if m.job_signature(jobs) != was or (waits and time.monotonic() - drawn > WAIT_SECONDS):
-            key = hashlib.md5(repr(sorted(jobs)).encode(), usedforsecurity=False).hexdigest()[:8]
-            if redraw.when_free(f"job_{key}", "There is news on this page.", wait=desk.asked(m)):
-                ui._run().clear()
-                st.rerun()
+        news = m.job_signature(jobs) != was or (waits and time.monotonic() - drawn > WAIT_SECONDS)
+        if news and redraw.when_free(key, "There is news on this page.", wait=desk.asked(m)):
+            ui._run().clear()
+            st.rerun()
 
     look()
 

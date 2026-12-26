@@ -366,7 +366,7 @@ CHECKING_WHO = "Gaia is still checking who sees real values."
 def sees_words(groups: Any, exempt: Any = (), blind: Collection[str] = ()) -> str:
     """The one sentence every screen uses for who sees real values under a mask."""
     see, cant = viewers(groups, exempt, blind)
-    said = f"{_names(see)} {_see(see)} real values." if see else "Nobody sees real values."
+    said = f"{_cap(_people(see))} {_see(see)} real values." if see else "Nobody sees real values."
     return f"{said} {_not_them(cant, 'masked values')}" if cant else said
 
 
@@ -389,10 +389,12 @@ def summary(control: Control, blind: Collection[str] = (), checking: bool = Fals
     if control.kind == "row_filter":
         see, cant = viewers(p.get("full_access_groups"), p.get("exempt"), blind)
         ruled, off = _rules(p, blind)
-        parts = [f"{r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in ruled]
-        full = f"{_names(see)} {_see(see)} every row" if see else ""
+        parts = [
+            f"people in {r['group']} see {p['column']} {', '.join(map(str, r['values']))}" for r in ruled
+        ]
+        full = f"{_people(see)} {_see(see)} every row" if see else ""
         said = "; ".join(x for x in [full, *parts] if x)
-        said = f"{said}. Everyone else sees no rows." if said else "Nobody sees any rows."
+        said = f"{_cap(said)}. Everyone else sees no rows." if said else "Nobody sees any rows."
         cant = list(dict.fromkeys([*cant, *off]))
         return f"{said} {_not_them(cant, 'no rows')}" if cant else said
     if control.kind == "grant":
@@ -416,9 +418,21 @@ def _names(groups: Any) -> str:
 
 
 def _see(groups: Any) -> str:
-    """One person sees; a group, or more than one, see."""
+    """One person sees; the people in a group, or more than one, see."""
     g = [str(x) for x in groups or []]
     return "sees" if len(g) == 1 and "@" in g[0] else "see"
+
+
+def _people(groups: Any) -> str:
+    """Who sees something, to start a sentence with: "People in member-care and ana@x.example"."""
+    g = [str(x) for x in groups or []]
+    teams, people = [x for x in g if "@" not in x], [x for x in g if "@" in x]
+    return _names([*([f"people in {_names(teams)}"] if teams else []), *people])
+
+
+def _cap(said: str) -> str:
+    """Starts a sentence, but an email address stays as it is written."""
+    return f"P{said[1:]}" if said.startswith("people in ") else said
 
 
 # -- what each side sees (D-176) ---------------------------------------------------------------------------
@@ -504,8 +518,8 @@ def short_sample(strategy: str, value: str, data_type: str) -> str:
 
 def _who(groups: Any) -> str:
     g = [str(x) for x in groups or []]
-    if len(g) < 3:
-        return " and ".join(g)
+    if len(g) < 4:
+        return _names(g)
     return f"{g[0]}, {g[1]} and {len(g) - 2} more"
 
 

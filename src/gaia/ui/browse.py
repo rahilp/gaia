@@ -7,7 +7,7 @@ import json
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 import streamlit as st
@@ -893,8 +893,12 @@ def _whose(owner: str) -> str:
     return "Gaia" if owner.startswith(("gaia:", "ai:", "rule:")) else owner.split("@")[0]
 
 
-def formula_fold(sql: Any, open_: bool = False) -> str:
-    """The SQL of a rule, folded away under its sentence: ``open_`` for the person who is asked about it."""
+def formula_fold(r: Mapping[str, Any], open_: bool = False) -> str:
+    """The SQL of a business rule, folded away under its sentence: ``open_`` for the person who is asked about it.
+    Its inputs are shown as the columns they stand for."""
+    from gaia.domain.business_rules import readable
+
+    sql = readable(r.get("expression_sql"), r.get("inputs_json"))
     if not sql:
         return ""
     return f'<details class="fold"{" open" if open_ else ""}><summary>Formula</summary>{mono(str(sql))}</details>'
@@ -1011,7 +1015,7 @@ def _rule_row(m: AppModel, r: dict[str, Any], new: bool = False) -> None:
     ):
         st.markdown(
             f'<div class="rowrule"><div><b>{e(str(r["name"]))}</b> {chip("New", "hi") if new else ""} {_rule_status(r)}<p>{e(str(r["statement"]))}</p>'
-            + formula_fold(r.get("expression_sql"))
+            + formula_fold(r)
             + f"</div><div>{e(kind)}<br>{used}"
             "</div></div>",
             unsafe_allow_html=True,

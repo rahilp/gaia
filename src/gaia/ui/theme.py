@@ -233,7 +233,8 @@ CSS = f"""
   [class*="st-key-rc_"] {{ padding: 14px 20px !important; }}
   /* a panel of rows: a heading, then rows with a line between them */
   [class*="st-key-panel_rows_"] {{ padding: 0 !important; gap: 0; overflow: hidden; }}
-  :is(.st-key-foot_failing, .st-key-foot_scores) {{ padding: 0 20px 14px; }}
+  :is(.st-key-foot_failing, .st-key-foot_scores, .st-key-bar_failing) {{ padding: 0 20px 14px; }}
+  [class*="st-key-panel_rows_"] [class*="st-key-working_"] {{ padding: 0 20px 14px; }}
   [class*="st-key-panelhead_"] {{ padding: 14px 20px; min-height: 65px; }}
   [class*="st-key-prow_"] {{ padding: 14px 20px; border-top: 1px solid {BORDER}; }}
   [class*="st-key-note_job_"] {{ padding: 0 20px 14px; }}
@@ -834,6 +835,11 @@ def review_css() -> str:
   .st-key-typerow button:is([data-testid$="Active"], [data-selected="true"]) p {{ font-weight: 600; color: {INK}; }}
   [class*="st-key-decide2_"] {{ border-top: 1px solid {BORDER}; padding-top: 16px; flex-wrap: nowrap; }}
   [class*="st-key-decide2_"] button {{ min-height: 44px !important; width: 100%; }}
+  [class*="st-key-decide2_names_"] {{ flex-wrap: wrap; }}
+  [class*="st-key-decide2_names_"] > div:has([data-testid="stButton"]) {{ flex: 1 1 100%; min-width: 100%; }}
+  [class*="st-key-decide2_"] [data-testid="stButton"] button {{ height: auto; }}
+  [class*="st-key-decide2_"] [data-testid="stButton"] button :is(p, span, [data-testid="stMarkdownContainer"]) {{ white-space: normal;
+    overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }}
   @media (max-width: 768px) {{ [class*="st-key-decide2_"] {{ flex-wrap: wrap !important; }} [class*="st-key-decide2_"] button {{ width: auto; }} }}
   @container page (min-width: 901px) {{
     [data-testid="stColumn"]:has(.st-key-panel_side) {{ flex: 0 0 360px !important; }}

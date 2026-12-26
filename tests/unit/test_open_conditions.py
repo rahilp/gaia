@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace as NS
+from typing import Any
 
 from streamlit.testing.v1 import AppTest
+
+from gaia.ui import screens
 
 
 def _page() -> None:
@@ -13,7 +17,6 @@ def _page() -> None:
 
     import streamlit as st
 
-    from gaia.ui import screens as ui
     from gaia.ui import workbench
 
     s = st.session_state
@@ -39,11 +42,11 @@ def _page() -> None:
             draft_row_filter=draft,
             project=lambda p: {"sources_json": '["c.s.t"]'},
         )
-    ui._run = lambda: NS(clear=lambda: None)  # type: ignore[assignment]
     workbench._open_conditions(s.m, "p", "k")
 
 
-def test_a_drafted_filter_settles_only_the_line_it_was_asked_for() -> None:
+def test_a_drafted_filter_settles_only_the_line_it_was_asked_for(monkeypatch: Any) -> None:
+    monkeypatch.setattr(screens, "_run", lambda: NS(clear=lambda: None))  # taken back after the test
     at = AppTest.from_function(_page, default_timeout=30).run()
     assert not at.exception
     draft = next(b for b in at.button if b.label == "Write the filter")

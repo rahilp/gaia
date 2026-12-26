@@ -419,7 +419,7 @@ def test_a_rule_shows_its_sentence_and_folds_the_sql_away(g: Any, monkeypatch: A
     assert (
         row.index("<p>")
         < row.index('<details class="fold"><summary>Formula</summary>')
-        < row.index("{status}")
+        < row.index(f"{STATUS.rpartition('.')[2]} IN")  # the column, not the name of the input (D-268)
     )
     at.button(key=f"br_open_row_{rid}").click().run()
     fold = next(x for x in at.expander if x.label == "The formula, in SQL")

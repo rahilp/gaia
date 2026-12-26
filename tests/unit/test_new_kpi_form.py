@@ -80,6 +80,11 @@ class Fake:
             "unit": "USD",
         }
 
+    units = True
+
+    def keeps_units(self) -> bool:
+        return self.units
+
     def kpi_unit(self, k: dict[str, Any]) -> str:
         return units.guess(str(k["expression_sql"]), {"weight": "lbs", "revenue": "USD"}, {})
 
@@ -302,3 +307,47 @@ def test_a_warning_about_copies_has_a_button_to_where_it_is_settled(fake, monkey
     _press(at, "Add the rule")
     assert opened == [("dq_correction", "c1"), ("dq_rule", "r1"), ("Quality", "draft")]
     assert at.session_state["own_t"] == LOADS and at.session_state["own_words"].startswith("load_id is diff")
+
+
+def test_what_was_typed_last_is_there_after_another_page(fake) -> None:
+    """The click that leaves the page brings the last words, and the page they were typed on isn't drawn any more."""
+
+    def page() -> None:
+        import sys
+
+        import streamlit as st
+
+        from gaia.ui import build, redraw, screens
+
+        screens._hold_typed()
+        if not st.session_state.get("away"):
+            redraw.drawn(lambda: build._by_hand(sys.modules["fake_kpi_model"].m))
+
+    at = AppTest.from_function(page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue")
+    at.text_area(key="nkpi_words").set_value("Total revenue")
+    at.session_state["away"] = True
+    at.run()
+    assert not at.text_area
+    at.session_state["away"] = False
+    at.run()
+    assert at.text_input(key="nkpi_name").value == "Revenue"
+    assert at.text_area(key="nkpi_words").value == "Total revenue"
+    at.text_area(key="nkpi_words").set_value("").run()  # cleared stays cleared
+    at.session_state["away"] = True
+    at.run()
+    at.session_state["away"] = False
+    at.run()
+    assert not at.exception and at.text_area(key="nkpi_words").value == ""
+
+
+def test_the_unit_is_not_asked_for_before_it_can_be_saved(fake) -> None:
+    fake.units = False
+    at = AppTest.from_function(_page).run()
+    at.text_input(key="nkpi_name").set_value("Revenue")
+    at.text_area(key="nkpi_words").set_value("Total revenue")
+    at.selectbox(key="nkpi_asset").set_value(LOADS).run()
+    at.session_state["nkpi_open"] = LOADS
+    at.run()
+    assert not at.exception and at.text_area(key="nkpi_sql")
+    assert "Unit" not in [x.label for x in at.text_input]

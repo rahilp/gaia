@@ -260,7 +260,7 @@ def test_a_row_filter_says_which_groups_it_does_not_recognise() -> None:
     c = Control(kind="row_filter", asset_id="c.s.t", params=p)
     said = gov.summary(c, ["admins", "local"])
     assert said.startswith(
-        "hr see SITE B. Everyone else sees no rows. People in admins and local see no rows too"
+        "People in hr see SITE B. Everyone else sees no rows. People in admins and local see no rows too"
     )
     full, rest = gov.who_sees(c, {}, None, ["admins", "local"])
     assert full["who"] == "No group sees" and "local: A" not in rest["text"] and "hr: B" in rest["text"]
