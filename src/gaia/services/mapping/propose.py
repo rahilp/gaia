@@ -682,9 +682,10 @@ def write_mapping(
         "published_hash": None,
         "publish_error": None,
     }
-    items.add_version(
-        g.store, "mapping", cur, row, actor=proposed_by, actor_type=ActorType.AI, action="propose:ai"
-    )
+    with items.decision_stands(f"mapping {mid}"):
+        items.add_version(
+            g.store, "mapping", cur, row, actor=proposed_by, actor_type=ActorType.AI, action="propose:ai"
+        )
     stats.mappings_proposed += 1
 
 
@@ -749,15 +750,16 @@ def _mark_all(g: Gaia, project: Project, status: Status, reason: str, stats: Map
             "published_hash": None,
             "publish_error": None,
         }
-        items.add_version(
-            g.store,
-            "mapping",
-            cur,
-            row,
-            actor="gaia:map-propose",
-            actor_type=ActorType.SERVICE,
-            action=f"mark:{status.value}",
-        )
+        with items.decision_stands(f"mapping {mid}"):
+            items.add_version(
+                g.store,
+                "mapping",
+                cur,
+                row,
+                actor="gaia:map-propose",
+                actor_type=ActorType.SERVICE,
+                action=f"mark:{status.value}",
+            )
         if status == Status.PENDING_AI:
             stats.pending_ai += 1
         else:

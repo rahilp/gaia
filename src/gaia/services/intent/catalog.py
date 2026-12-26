@@ -22,6 +22,8 @@ class Catalog:
     objects: list[ObjRef] = field(default_factory=list)
     # approved column business names per table, for the model and for matching plain words (D-094 #4)
     business_names: dict[str, list[str]] = field(default_factory=dict)
+    # every column's name for the model: the approved one, or else the column's own (names, never values)
+    column_names: dict[str, list[str]] = field(default_factory=dict)
     domain_tables: dict[str, list[str]] = field(default_factory=dict)
     project_assets: dict[str, list[str]] = field(default_factory=dict)  # sources and target name
     pipeline_assets: dict[str, list[str]] = field(
@@ -88,9 +90,13 @@ def build_catalog(g: Any) -> Catalog:
     store, cfg = g.store, g.cfg
     objs: list[ObjRef] = []
     biz: dict[str, list[str]] = defaultdict(list)
+    named: dict[str, list[str]] = defaultdict(list)
     for r in _rows(store, "gaia_column_meanings", where={"is_current": True}):
         if r.get("status") in APPROVED and r.get("business_name") and r.get("asset_id"):
             biz[str(r["asset_id"])].append(str(r["business_name"]))
+            named[str(r["asset_id"])].append(str(r["business_name"]))
+        elif r.get("asset_id") and r.get("column_name"):
+            named[str(r["asset_id"])].append(str(r["column_name"]))
     schemas: dict[str, bool] = {}
     domain_tables: dict[str, list[str]] = defaultdict(list)
     for a in _rows(store, "gaia_assets", order_by="asset_id"):
@@ -146,6 +152,7 @@ def build_catalog(g: Any) -> Catalog:
     return Catalog(
         objects=objs,
         business_names={k: sorted(set(v)) for k, v in biz.items()},
+        column_names={k: sorted(set(v)) for k, v in named.items()},
         domain_tables=dict(domain_tables),
         project_assets=project_assets,
         pipeline_assets=pipeline_assets,

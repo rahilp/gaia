@@ -255,3 +255,33 @@ def test_no_empty_box_and_no_blank_where_a_value_is_needed(g, admin) -> None:
     _rule(admin, MBR, "not_null", "MBR_STS_CD", {})
     o = correct.options_for(g, rid)
     assert "blank" not in o["kinds"] and o["kinds"] and o["needed"]
+
+
+def _compared(g, admin, op: str) -> tuple[str, str]:
+    out = admin.write_rule(TXN, "column_comparison", None, {"left": "SHP_DT", "op": op, "right": "C_O_D"}, "warn", "Compare")  # fmt: skip
+    assert out["proposed"] == 1, out
+    row = next(
+        r
+        for r in g.store.select("gaia_dq_rules", {"asset_id": TXN, "is_current": True})
+        if r["rule_type"] == "column_comparison"
+    )
+    admin.approve("dq_rule", row["rule_id"])
+    job_run(g, assets=[TXN])
+    c = admin.dq_corrections([row["rule_id"]])[row["rule_id"]]
+    assert c["guess"]
+    return str(row["rule_id"]), c["why_not"]
+
+
+def test_two_columns_that_contradict_each_other_say_which_to_look_at_and_why(g, admin) -> None:
+    rid, why = _compared(g, admin, ">=")
+    assert "The rule holds in 99." in why and "doesn't show" not in why
+    assert "SHP_DT" in why
+    assert not _fixes(g, rid)  # few rows: the rule stays
+
+
+def test_a_comparison_written_the_wrong_way_round_is_offered_the_other_way(g, admin) -> None:
+    rid, why = _compared(g, admin, "<=")
+    assert "the rule itself is probably wrong" in why
+    (f,) = _fixes(g, rid)
+    assert "Turn the comparison around" in f["summary"]
+    assert json.loads(json.loads(f["edits_json"])["params_json"])["op"] == ">="

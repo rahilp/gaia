@@ -210,8 +210,12 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
             2,
             (
                 "Quality",
-                ui._score(score) if score is not None else "Not checked",
-                "From the last check" if score is not None else "No check has run",
+                ui._score(score) if score is not None else "Checking" if _checking(m, aid) else "Not checked",
+                "Gaia is checking it now"
+                if _checking(m, aid)
+                else "From the last check"
+                if score is not None
+                else "No check has run",
             ),
         )
     st.markdown(
@@ -233,6 +237,16 @@ def _one_table(m: AppModel, aid: str, name: str, score: float | None) -> None:
                 _quality(m, aid, a)
         with tab["Where it comes from"], st.container(key="pad_lineage"):
             ui._asset_lineage(a)
+
+
+def _checking(m: AppModel, aid: str) -> bool:
+    """Whether a quality check that covers this table is queued or running."""
+    from gaia.ui import job_status
+
+    if not job_status.state(m, "gaia-dq-run").busy:
+        return False
+    runs = [r.get("params") or {} for r in m.active_jobs() or [] if r["job"] == "gaia-dq-run"]
+    return not runs or any(not p.get("asset") or aid in str(p["asset"]).split(",") for p in runs)
 
 
 def _run_for(m: AppModel, act: Any, aid: str, quality: bool) -> None:

@@ -2,7 +2,8 @@
 
 Platform and validation errors quote the values that failed (``CAST_INVALID_INPUT: 'John Smith'``, pydantic's
 ``input_value=...``). Error text is stored (runs, AI calls, items) and shown, so values are replaced first.
-Backticked identifiers and traceback file lines are kept: they name code, not data.
+Backticked identifiers and traceback file lines are kept: they name code, not data. So are the names in a refusal
+(who may not do what, on which schema): without them nobody can tell which permission is missing.
 """
 
 from __future__ import annotations
@@ -23,6 +24,16 @@ _SQL_TYPE = re.compile(  # Spark quotes type names: "STRING", "DECIMAL(10,2)"
 # "Gaia's jobs": an apostrophe inside a word opens no quote. Two letters before it, so b'..' and r'..' still do.
 _APOSTROPHE = re.compile(r"(?<=[A-Za-z]{2})'(?:s|t|re|ve|ll|d|m)\b(?!')")
 _LONG_NUMBER = re.compile(r"(?<![\w-])\d{6,}(?![\w-])")
+_REFUSED = re.compile(r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|INSUFFICIENT_PRIVILEGES")
+# Only in a refusal, only where Databricks puts a name, and only what can be one: no spaces or other text on a schema
+_REFUSED_NAMES = re.compile(
+    r"\b(?:Service principal|Principal|User|Group) (?:'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"|[^\s'\"<>]+@[^\s'\"<>]+)"
+    r"(?= (?:does not have|doesn't have|is not|lacks|cannot)\b)"
+    r"|\bon (?:Catalog|Schema|Table|View|Materialized View|Streaming Table|Volume|Function|Metastore|Connection"
+    r"|External Location|Storage Credential|Warehouse|Endpoint) (?:'[\w.$`-]{1,300}'|\"[\w.$`-]{1,300}\")",
+    re.IGNORECASE,
+)
+_WHO_SIGNED_IN = re.compile(r"\bgroup lookup failed for \S+@\S+(?=: )")  # Gaia's own words (ui/session.py)
 _PLACEHOLDER = "\x00{}\x00"
 
 
@@ -37,6 +48,9 @@ def scrub_error(e: BaseException | str | None, limit: int | None = None) -> str:
         return _PLACEHOLDER.format(len(kept) - 1)
 
     text = _TRACE.sub(protect, text)
+    text = _WHO_SIGNED_IN.sub(protect, text)
+    if _REFUSED.search(text):
+        text = _REFUSED_NAMES.sub(protect, text)
     text = _INPUT_VALUE.sub("input_value=<value>", text)
     text = _APOSTROPHE.sub(protect, text)
     text = _QUOTED.sub(lambda m: m.group(0) if _SQL_TYPE.match(m.group(0)) else "'<value>'", text)
@@ -53,9 +67,6 @@ _ERROR_TAIL = re.compile(
     r"\s*(?:Verify the spelling and correctness|Search path:|JVM stacktrace:|To tolerate the error|SQLSTATE:|;?\s*line \d+,? pos \d+).*",
     re.S,
 )
-
-_REFUSED = re.compile(r"PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|INSUFFICIENT_PRIVILEGES")
-
 
 _MAKE_SCHEMA = (  # Gaia never makes a schema for what it writes, so its error alone is a dead end (D-264)
     "If Gaia should write there, an admin runs the script in Settings, Grants, which makes the schema. "

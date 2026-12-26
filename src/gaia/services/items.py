@@ -620,6 +620,26 @@ class ChangedMeanwhile(ValueError):
         )
 
 
+@contextmanager
+def decision_stands(what: str) -> Iterator[None]:
+    """Around a job's own new version of an item: when a person decided the item while the job was working, that
+    decision stays and the job goes on with the rest."""
+    try:
+        yield
+    except ChangedMeanwhile:
+        log.info("%s was decided or changed while Gaia worked on it, so Gaia's version wasn't saved", what)
+
+
+_BY_JOBS = (Status.SUPERSEDED.value, Status.DRIFTED.value)
+
+
+def _decided_since(store: StateStore, t: ItemType, previous: Row) -> bool:
+    """Whether the version that was read has been decided since. A job that replaces an item may first
+    mark it as replaced or as changed outside Gaia, which is no decision."""
+    there = store.select(t.table, {t.id_col: previous[t.id_col], "version": previous["version"]}, limit=1)
+    return bool(there) and there[0]["status"] not in (previous["status"], *_BY_JOBS)
+
+
 def set_status(
     store: StateStore,
     item_type: str,
@@ -641,9 +661,12 @@ def set_status(
     key = {t.id_col: row[t.id_col], "version": row["version"]}
     keys = ("status", "version", *values.keys())
 
+    # a version that was replaced a moment ago is history: a decision written on it would be lost without a word
+    still = {"is_current": True} if row.get("is_current") else {}
+
     def change() -> None:
         # only from the status that was read, so a decision made in between is never written over
-        n = store.update(t.table, values, {**key, "status": row["status"]})
+        n = store.update(t.table, values, {**key, **still, "status": row["status"]})
         if n == 0 or (n < 0 and not store.select(t.table, {**key, **mine}, limit=1)):  # -1: it can't say
             lost.append(True)
             raise ChangedMeanwhile
@@ -738,8 +761,9 @@ def set_status_many(
     try:
         for (version, was), ids in groups.items():  # only from the status that was read, as set_status does
             per_item = {k: ById(t.id_col, {i: own[str(i)].get(k) for i in ids}) for k in differ}
+            still = {"is_current": True} if all(r.get("is_current") for r, _ in changes) else {}
             n = store.update(
-                t.table, {**values, **per_item}, {t.id_col: ids, "version": version, "status": was}
+                t.table, {**values, **per_item}, {t.id_col: ids, "version": version, "status": was, **still}
             )
             sure = sure and n == len(ids)
     except Exception as e:
@@ -861,10 +885,16 @@ def add_version(
 
     def apply() -> None:
         if previous is not None:
-            # Only the version that was read: a newer one that someone else saved meanwhile stays current.
-            ended[0] = store.update(
-                t.table, {"is_current": False}, {**item, "version": previous["version"], "is_current": True}
-            )
+            # Only the version that was read, as it was read: a newer one that someone else saved meanwhile stays
+            # current, and so does a decision made on this one.
+            key = {**item, "version": previous["version"], "is_current": True}
+            ended[0] = store.update(t.table, {"is_current": False}, {**key, "status": previous["status"]})
+            if ended[0] != 1:  # -1: the store can't say
+                if _decided_since(store, t, previous):
+                    ended[0] = 0
+                    raise ChangedMeanwhile
+                if ended[0] == 0:
+                    ended[0] = store.update(t.table, {"is_current": False}, key)
         if not store.insert_if_absent(t.table, new_row, (t.id_col, "version")):
             raise ChangedMeanwhile
 
@@ -973,17 +1003,33 @@ def add_versions(
 
     not_ours: set[str] = set()  # items whose version that was read wasn't the current one any more
     try:
-        by_version: dict[int, list[str]] = {}
+        by_version: dict[tuple[int, str], list[str]] = {}
         for i, (previous, _) in enumerate(changes):
             if previous is not None:
-                by_version.setdefault(int(previous["version"]), []).append(ids[i])
-        for version, some in by_version.items():  # only the version that was read, as add_version does
-            where = {t.id_col: some, "version": version, "is_current": True}
-            now_current = {str(r[t.id_col]) for r in store.select(t.table, where)}
-            not_ours |= set(some) - now_current
-            if now_current:
-                store.update(t.table, {"is_current": False}, {**where, t.id_col: sorted(now_current)})
-        saved = store.insert_absent(t.table, [row for _, row in changes], (t.id_col, "version"))
+                by_version.setdefault((int(previous["version"]), str(previous["status"])), []).append(ids[i])
+        decided: set[str] = set()  # a person decided it since it was read: that stands
+        for (version, was), some in by_version.items():  # only the version that was read, as add_version does
+            at = {t.id_col: some, "version": version}
+            there = {str(r[t.id_col]): r for r in store.select(t.table, {**at, "is_current": True})}
+            not_ours |= set(some) - set(there)
+            free = [was, *_BY_JOBS]  # see _decided_since
+            ours = [i for i in there if there[i]["status"] in free]
+            if ours:
+                key = {**at, t.id_col: sorted(ours), "is_current": True, "status": free}
+                store.update(t.table, {"is_current": False}, key)
+            left = store.select(
+                t.table, {**at, "is_current": True}
+            )  # decided before or during that statement
+            decided |= {str(r[t.id_col]) for r in left}
+            not_ours |= decided
+        going = [i for i in range(len(changes)) if ids[i] not in decided]
+        went = (
+            store.insert_absent(t.table, [changes[i][1] for i in going], (t.id_col, "version"))
+            if going
+            else []
+        )
+        ok_ = dict(zip(going, went, strict=True))
+        saved = [bool(ok_.get(i)) for i in range(len(changes))]
     except Exception as e:
         said = scrub_error(e, 500)
         try:

@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "GoalType": {
+      "enum": [
+        "connect",
+        "describe",
+        "quality",
+        "fix",
+        "match",
+        "build",
+        "pipeline",
+        "kpi",
+        "rule",
+        "protect",
+        "explain",
+        "unclear"
+      ],
+      "title": "GoalType",
+      "type": "string"
+    },
+    "IntentObject": {
+      "properties": {
+        "ref": {
+          "description": "One `ref` from the candidate list, exactly as given",
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "title": "IntentObject",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "clarification": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A question, only when goal_type is unclear",
+      "title": "Clarification"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "goal_type": {
+      "$ref": "#/$defs/GoalType"
+    },
+    "objects": {
+      "items": {
+        "$ref": "#/$defs/IntentObject"
+      },
+      "maxItems": 20,
+      "title": "Objects",
+      "type": "array"
+    },
+    "summary": {
+      "description": "One short sentence restating the goal",
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "goal_type",
+    "summary",
+    "confidence"
+  ],
+  "title": "IntentResponse",
+  "type": "object"
+}

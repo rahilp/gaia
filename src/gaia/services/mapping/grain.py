@@ -501,15 +501,16 @@ def propose_grain(
         )
         or (cur["status"] in APPROVED and cur["grain_keys_json"] != row["grain_keys_json"])
     ):
-        items.add_version(
-            g.store,
-            "map_branch",
-            cur,
-            row,
-            actor=str(row["proposed_by"]),
-            actor_type=ActorType.AI,
-            action="propose:grain",
-        )
+        with items.decision_stands(f"rows of {project.name}"):
+            items.add_version(
+                g.store,
+                "map_branch",
+                cur,
+                row,
+                actor=str(row["proposed_by"]),
+                actor_type=ActorType.AI,
+                action="propose:grain",
+            )
     if fits:
         return None
     agg = build_aggregation(g, project, driving, terms)
@@ -554,15 +555,16 @@ def propose_grain(
         and (cur_a["group_by_json"], cur_a["aggregates_json"])
         != (arow["group_by_json"], arow["aggregates_json"])
     ):
-        items.add_version(
-            g.store,
-            "map_aggregation",
-            cur_a,
-            arow,
-            actor="rule:grain",
-            actor_type=ActorType.SERVICE,
-            action="propose:aggregation",
-        )
+        with items.decision_stands(f"rows of {project.name}"):
+            items.add_version(
+                g.store,
+                "map_aggregation",
+                cur_a,
+                arow,
+                actor="rule:grain",
+                actor_type=ActorType.SERVICE,
+                action="propose:aggregation",
+            )
         return arow
     return cur_a
 

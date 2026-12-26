@@ -401,7 +401,19 @@ def text(key: str, *, words: bool = True) -> Callable[[Row], str]:
 
 def _why(r: Row) -> str:
     more = f'<div class="gaia-meta">{e(str(r["reason"]))}</div>' if r.get("reason") else ""
-    return e(humanize(r.get("sod_exception"))) + more
+    kinds = [x.strip() for x in str(r.get("sod_exception") or "").split(",") if x.strip()]
+    return e(". ".join(ui.EXCEPTION_LABEL.get(x, humanize(x)) for x in kinds)) + more
+
+
+def _why_listed(m: AppModel) -> str:
+    """Why these are listed at all, and whether that is a problem here."""
+    out = "Decisions one person made alone, or that skipped a step. They are listed so an auditor can look at them. "
+    if m.g.cfg.review.two_people:
+        return out + "This company asks for two people, so look at each one."
+    return out + (
+        "That is allowed here: an admin may do every step, and with one admin there is nobody else to ask. To need two "
+        "people from now on, an admin turns that on in Settings, Users and roles."
+    )
 
 
 def _state(r: Row) -> str:
@@ -414,7 +426,22 @@ def _state(r: Row) -> str:
 def _values(r: Row) -> str:
     if r.get("entity_type") == "audit":
         return "None"  # the log itself never shows data values
-    return "Masked" if r.get("masked") else chip("Real values", "mid")
+    cols = [c for c in r.get("columns") or [] if isinstance(c, dict)]
+    hidden = [str(c.get("column")) for c in cols if c.get("masked")]
+    if r.get("masked") or (cols and len(hidden) == len(cols)):
+        return "Hidden"
+    # one column shown is enough for the row to count as real values, so it has to say what stayed hidden
+    personal = [str(c.get("column")) for c in cols if c.get("sensitive") and not c.get("masked")]
+    out = chip("Personal data shown" if personal else "Real values", "lo" if personal else "mid")
+    if personal:
+        out += f'<div class="gaia-meta">{e(_some(personal))}</div>'
+    if hidden:
+        out += f'<div class="gaia-meta">Hidden: {e(_some(hidden))}</div>'
+    return out
+
+
+def _some(names: list[str], most: int = 4) -> str:
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
 def _tokens(r: Row) -> str:
@@ -647,6 +674,8 @@ def _source(m: AppModel, src: str, f: Row) -> None:
         )
         return
     total, rows = int(res["total"]), res["rows"]
+    if src == "exceptions" and rows:
+        meta(e(_why_listed(m)))
     with st.container(key="panel_rows_audit"):
         right = panel_head("audit", f"{total:,} {COUNTED[src]}{'' if total == 1 else 's'}")
         everything = right.toggle("All columns", key=f"{key}_all") if rows else False

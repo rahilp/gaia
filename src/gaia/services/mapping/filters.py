@@ -257,15 +257,16 @@ def propose_filters(
         if cur is not None and cur["status"] in APPROVED:
             out.append(cur)
             continue
-        items.add_version(
-            g.store,
-            "map_filter",
-            cur,
-            row,
-            actor=str(row["proposed_by"]),
-            actor_type=ActorType.AI,
-            action="propose:filter",
-        )
+        with items.decision_stands(f"row filter {row['filter_id']}"):
+            items.add_version(
+                g.store,
+                "map_filter",
+                cur,
+                row,
+                actor=str(row["proposed_by"]),
+                actor_type=ActorType.AI,
+                action="propose:filter",
+            )
         out.append(row)
     return out
 

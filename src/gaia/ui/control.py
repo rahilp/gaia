@@ -342,6 +342,8 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
             if scan
             else [],
         )
+    if scan and (says := _why_numbers(scan, waiting)):
+        meta(says)
     if inherited := scan.get("inherited_access"):
         with st.expander(f"Broad access Gaia can't change ({len(inherited)})"):
             text(
@@ -361,6 +363,30 @@ def governance_find(m: AppModel, gov: dict[str, Any]) -> None:
         with st.expander(f"Couldn't check ({len(errors)})"):
             for said, names in reasons.items():
                 text(f"<b>{e(', '.join(names))}</b>: {e(said)}" if said else e(", ".join(names)))
+
+
+def _schemas_of(rows: list[dict[str, Any]]) -> str:
+    """Where the functions of the masks and filters in place are kept, by name."""
+    from gaia.services.governance import control_of
+
+    names = sorted({s for r in rows if (s := control_of(r).function_schema)})
+    if not names:
+        return "the schema that holds the mask functions"
+    said = " and ".join(e(n) for n in names)
+    return f"the schema{'s' if len(names) > 1 else ''} {said}, which hold{'' if len(names) > 1 else 's'} the mask functions"
+
+
+def _why_numbers(scan: dict[str, Any], waiting: list[dict[str, Any]]) -> str:
+    """Why "columns with personal data" and "masks to decide" differ, when they do."""
+    masks = [r for r in waiting if r["kind"] in ("mask", "policy_tag")]
+    if not masks or len(masks) == int(scan.get("sensitive_columns") or 0):
+        return ""
+    asked = sum(1 for r in masks if str(r.get("proposed_by") or "").startswith("user:"))
+    also = f", also the {asked:,} that people asked for" if asked else ""
+    return (
+        "The first number counts the columns the last check found, with or without a mask. Masks to decide counts every "
+        f"mask that waits for you{also}, also from earlier checks. Masks you turned down aren't in it."
+    )
 
 
 BACK = {
@@ -457,8 +483,8 @@ def governance_keep(m: AppModel, gov: dict[str, Any]) -> None:
                     st.session_state["kept_shown"] = limit + 50
                     st.rerun()
     meta(
-        "Turning Governance off leaves masks, filters and access as they are. Never delete the schema that holds "
-        "the mask functions: tables that use them can't be read without it."
+        "Turning Governance off leaves masks, filters and access as they are. Never delete "
+        f"{_schemas_of([r for r, _, _ in rows])}: tables that use them can't be read without it."
     )
 
 

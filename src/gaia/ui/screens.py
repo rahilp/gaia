@@ -1526,7 +1526,7 @@ FIELD_LABELS = {
     "column_name": "Column",
     "columns_json": "Key columns",
     "params_json": "Rule settings",
-    "severity": "Severity",
+    "severity": "When it fails",
     "join_type": "Join",
     "condition_sql": "Join condition (SQL)",
     "source_refs_json": "Source columns",
@@ -1576,6 +1576,8 @@ FIELD_CHOICES: dict[str, list[str]] = {
 
 # A choice in plain words, where its name alone doesn't say what it does.
 CHOICE_WORDS: dict[str, dict[str, str]] = {
+    "severity": {"warn": "Warning: people hear about it", "error": "Error: counts as a serious problem"},
+    "op": {**rule_words.OPS, "!=": "is never the same as"},
     "join_type": {
         "left": "Left: keep every row of the main table",
         "inner": "Inner: only rows that have a match",
@@ -1659,7 +1661,7 @@ PART_LABELS = {
     "min": "Lowest allowed",
     "max": "Highest allowed",
     "left": "First column",
-    "op": "Compared how",
+    "op": "How they compare",
     "right": "Second column",
     "regex": "Pattern (regular expression)",
     "values": "Allowed values",
@@ -1669,11 +1671,24 @@ PART_LABELS = {
     "max_age_hours": "Hours it may be old",
     "row_condition": "Condition (SQL)",
     "treat_blank_as_null": "Treat blank as missing",
+    "exclusive_min": "The lowest value itself isn't allowed",
+    "exclusive_max": "The highest value itself isn't allowed",
+    "allow_null": "Skip rows where one of them is blank",
+    "max_change_pct": "Most it may change between runs (%)",
 }
 
 
 def _part_label(k: str) -> str:
     return PART_LABELS.get(k, k.replace("_", " ").capitalize())
+
+
+def _part_words(k: str, v: Any) -> str:
+    """A setting's value as people say it: ">=" is "is never less than", True is Yes."""
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
+    if isinstance(v, list):
+        return ", ".join(map(str, v))
+    return CHOICE_WORDS["op"].get(str(v), str(v)) if k == "op" else str(v)
 
 
 def _flat(v: Any) -> bool:
@@ -1748,6 +1763,11 @@ def _json_editor(label: str, k: str, v: Any, key: str) -> tuple[Any, bool]:
         at, says = f"{key}_{name}", _part_label(name)
         if isinstance(x, bool):
             out[name] = st.checkbox(says, x, key=at)
+        elif name == "op" and x in CHOICE_WORDS["op"]:
+            ops = list(CHOICE_WORDS["op"])
+            out[name] = st.selectbox(
+                says, ops, index=ops.index(x), key=at, format_func=CHOICE_WORDS["op"].__getitem__
+            )
         elif isinstance(x, list):
             out[name] = _names_in(
                 st.text_input(says, ", ".join(x), key=at, help="Separate them with commas.")
@@ -1806,11 +1826,7 @@ def _show_fields(fields: dict[str, Any]) -> None:
             if v in ([], {}, None):
                 continue
         if isinstance(v, dict) and all(_flat(x) or isinstance(x, list) for x in v.values()):
-            says = "; ".join(
-                f"{_part_label(n)}: {', '.join(map(str, x)) if isinstance(x, list) else x}"
-                for n, x in v.items()
-                if x is not None
-            )
+            says = "; ".join(f"{_part_label(n)}: {_part_words(n, x)}" for n, x in v.items() if x is not None)
             st.markdown(f"**{html.escape(label)}:** {html.escape(says)}", unsafe_allow_html=True)
             continue
         if isinstance(v, list) and all(isinstance(x, dict) for x in v):
@@ -1943,7 +1959,7 @@ def _approval_exceptions(m: AppModel) -> None:
         return
     view = [
         {
-            "When (UTC)": _when(r.get("event_at"), suffix=False),
+            "When": _near(r.get("event_at")),
             "Who": r.get("actor"),
             "What": ", ".join(
                 EXCEPTION_LABEL.get(x, x) for x in str(r.get("sod_exception") or "").split(",") if x
@@ -2233,11 +2249,30 @@ def _review_item(m: AppModel, ro: bool, current: tuple[str, str]) -> None:
 def _history(d: dict[str, Any]) -> None:
     _table(
         _df(
-            d["history"],
-            ["version", "status", "proposed_by", "proposed_at", "reviewer", "reviewed_at", "review_note"],
+            [
+                {
+                    "Status": ITEM_STATUS.get(str(r.get("status")), str(r.get("status") or "")),
+                    "Suggested by": _who_words(r.get("proposed_by")),
+                    "Suggested": _near(r.get("proposed_at")),
+                    "Decided by": _who_words(r.get("reviewer")),
+                    "Decided": _near(r.get("reviewed_at")),
+                    "Note": r.get("review_note") or "",
+                }
+                for r in d["history"]
+            ]
         ),
         hide_index=True,
     )
+
+
+def _who_words(by: Any) -> str:
+    """Who did it, for people: Gaia's own names for its models and jobs say nothing outside the audit log."""
+    name = str(by or "")
+    if name.startswith("ai:"):
+        return "Gaia's AI"
+    if name.startswith(("gaia:", "gaia-", "rule:")):
+        return "Gaia"
+    return name.removeprefix("user:")
 
 
 def _inline_editor(row: dict[str, Any], fields: list[str], key: str) -> dict[str, Any] | None:
@@ -4726,7 +4761,12 @@ def _rule_settings(m: AppModel, asset: str, rtype: str, key: str) -> tuple[dict[
     if rtype == "column_comparison":
         a, b, c = st.columns([2, 1, 2])
         left = a.selectbox("First column", cols, key=f"{key}_left")
-        op = b.selectbox("Compared how", [">=", ">", "<=", "<", "="], key=f"{key}_op")
+        op = b.selectbox(
+            "How they compare",
+            [">=", ">", "<=", "<", "="],
+            key=f"{key}_op",
+            format_func=CHOICE_WORDS["op"].__getitem__,
+        )
         right = c.selectbox("Second column", cols, index=min(1, len(cols) - 1), key=f"{key}_right")
         return {"left": left, "op": op, "right": right}, "" if left != right else "two different columns"
     if rtype == "referential":
@@ -4768,7 +4808,12 @@ def _write_rule(m: AppModel) -> None:
         c = st.columns(3)
         asset = c[0].selectbox("Table", m.assets(), format_func=_short, key="wr_t")
         rtype = c[1].selectbox("Kind of rule", list(OWN_RULES), format_func=OWN_RULES.__getitem__, key="wr_k")
-        sev = c[2].selectbox("Severity", FIELD_CHOICES["severity"], format_func=str.capitalize, key="wr_s")
+        sev = c[2].selectbox(
+            "When it fails",
+            FIELD_CHOICES["severity"],
+            format_func=CHOICE_WORDS["severity"].__getitem__,
+            key="wr_s",
+        )
         cols = m.table_columns(asset) if rtype not in {*TABLE_RULES, "column_comparison"} else []
         column = st.selectbox("Column", cols, key="wr_c") if cols else ""
         params, missing = _rule_settings(m, asset, rtype, f"wr_{rtype}_{asset}")
@@ -5054,12 +5099,12 @@ def _decide_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any]
         and _guard(m.approve, "gov_control", item_id, note=note or None) is not None
     ):
         _run().clear()
-        st.rerun()
+        _done(f"Approved: {row.get('title')}. This page shows when it is in place.")
     with a.popover("Reject"):
         reason = st.text_input("Why is it wrong?", key="reason")
         if need.button("Reject it", needs=reason) and _guard(m.reject, "gov_control", item_id, reason):
             _run().clear()
-            st.rerun()
+            _done(f"Rejected: {row.get('title')}.")
     st.caption("Gaia reads the table again first. If it changed since, this comes back to you instead.")
 
 
@@ -5210,7 +5255,7 @@ def _control_rows(rows: list[dict[str, Any]]) -> pd.DataFrame:
                 "What": r["title"],
                 "Who sees what": r["summary"],
                 "Approved by": r.get("reviewer") or "",
-                "Since (UTC)": _when(r.get("published_at"), suffix=False),
+                "Since": _near(r.get("published_at")),
             }
             for r in rows
         ]
@@ -5608,6 +5653,15 @@ def _scope_picker(m: Any, cfg: Any, side: Any) -> tuple[list[str], list[str]]:
                     "Gaia can't list any tables yet. Give Gaia's app USE CATALOG, USE SCHEMA and SELECT on a "
                     "catalog, then refresh this list. Or add tables by pattern."
                 )
+        if left_out := ss["scope_tree"].get("left_out"):
+            with st.container(key="prow_scope_own"):
+                st.markdown(
+                    f'<div class="gaia-meta">{html.escape(" and ".join(left_out))} '
+                    f"{'is' if len(left_out) == 1 else 'are'} left out: Databricks makes "
+                    f"{'it' if len(left_out) == 1 else 'them'}, and they don't hold your data. To read one anyway, add it "
+                    "by pattern.</div>",
+                    unsafe_allow_html=True,
+                )
         found = False
         for cat, schemas in tree.items():
             shown = {
@@ -5995,8 +6049,46 @@ def _in_guide(parts: list[str], q: str) -> list[str]:
     return [p for _, p in found[:3]]
 
 
+# The part of the guide about each page, so Help opens where the question came from
+GUIDE_PART = {
+    "Home": "Say what you want (Home)",
+    "Review queue": "Reviewing one item",
+    "Review item": "Reviewing one item",
+    "Asset": "Meanings",
+    "Business rules": "Business rules",
+    "Glossary": "Glossary",
+    "Column meanings": "Meanings",
+    "Mapping workbench": "Mapping",
+    "Match records": "Match records",
+    "Quality": "Data quality",
+    "Pipelines": "Pipelines",
+    "KPI library": "KPIs",
+    "Governance": "Governance",
+    "Run": "Running jobs",
+    "Audit": "For auditors",
+    "Settings": "Settings",
+}
+
+
+def _part_about(parts: list[str], came: str) -> str | None:
+    """The guide's part about the page someone came from (its title in the menu)."""
+    name = next((k for k, v in TITLES.items() if v == came), came)
+    want = GUIDE_PART.get(name)
+    return next((p for p in parts if p.partition("\n")[0].strip() == want), None) if want else None
+
+
 def help_screen() -> None:
     _header("Help", "How Gaia works in three steps, with the full guide below.")
+    came = str(st.session_state.get("_came_from") or "")
+    _, *guide = re.split(r"^## ", _guide(), flags=re.M)
+    about = _part_about(guide, came)
+    if about:  # first, and open: it is what the person was looking at when they asked
+        head, _, rest = about.partition("\n")
+        with (
+            st.container(key="panel_rows_about"),
+            st.expander(f"**{head.strip()}**: about the page you came from", expanded=True),
+        ):
+            st.markdown(rest)
     for col, (i, (title, text)) in zip(st.columns(3), enumerate(HOW_IT_WORKS, start=1), strict=True):
         with col, st.container(key=f"panel_how_{i}", height="stretch"):
             st.markdown(
@@ -6304,11 +6396,19 @@ def _sidebar(m: AppModel) -> None:
     card = _run().get("account") or shell.account(m.actor.name)
     with card:
         st.markdown(
-            f'<div class="gaia-user"><b>{html.escape(m.actor.name)}</b><br>'
-            + "".join(f'<span class="gaia-pill">{r}</span>' for r in roles)
-            + "</div>",
+            f'<div class="gaia-user"><b>{html.escape(m.actor.name)}</b><br>' + _roles_told(roles) + "</div>",
             unsafe_allow_html=True,
         )
+        if m.is_admin():
+            st.button(
+                "Users and roles",
+                key="who_roles",
+                type="tertiary",
+                icon=":material/group:",
+                on_click=lambda: st.session_state.update(open_settings="roles"),
+            )
+        elif not m.read_only():
+            st.caption("An admin changes roles in Settings, Users and roles.")
         if m.read_only():
             st.caption("Auditor: read only. Nothing can be changed from this account.")
         else:
@@ -6324,6 +6424,18 @@ def _sidebar(m: AppModel) -> None:
     st.markdown(
         shell.sidebar_css(", ".join(ROLE_WORD.get(r, r.capitalize()) for r in roles), counts, _URLS),
         unsafe_allow_html=True,
+    )
+
+
+def _roles_told(roles: list[str]) -> str:
+    """Each role with what it lets the person do. An admin can do everything, so the rest would only repeat it."""
+    from gaia.domain.enums import Role
+    from gaia.ui.settings_page import ROLES
+
+    told = [ROLES[Role(r)] for r in (["admin"] if "admin" in roles else roles)]
+    return "".join(
+        f'<span class="gaia-pill">{html.escape(name)}</span><div class="gaia-meta">{html.escape(what.split(". ")[0])}.</div>'
+        for name, what in told
     )
 
 
@@ -6427,7 +6539,12 @@ def _page(m: AppModel) -> None:
         from gaia.ui.journey import go_settings
 
         go_settings("modules")
+    if section := st.session_state.pop("open_settings", None):
+        from gaia.ui.journey import go_settings
+
+        go_settings(str(section))
     if st.session_state.get("_at") != page.title:  # coming back to Home shows Home, not the open goal
+        st.session_state["_came_from"] = st.session_state.get("_at")
         st.session_state["_at"] = page.title
         st.session_state.pop("intent_open", None)
         st.session_state.pop("home_new", None)

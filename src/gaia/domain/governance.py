@@ -130,6 +130,11 @@ class Control(BaseModel):
     def function(self) -> str:
         return str(self.params.get("function") or "").lower()
 
+    @property
+    def function_schema(self) -> str:
+        """The schema its function is kept in, for people to read; "" for one without a function."""
+        return self.function.replace("`", "").rpartition(".")[0]
+
 
 def pipeline_subject(home: Mapping[str, str]) -> str:
     return f"{home['id']}/{home['table']}"
@@ -186,15 +191,29 @@ def strategies_for(data_type: str) -> list[str]:
     return ["null"]
 
 
+# IDs that stand for a record. What says by itself who someone is (a social security or license number) isn't one.
+RECORD_IDS = {
+    "account_number",
+    "member_id",
+    "patient_id",
+    "subscriber_id",
+    "beneficiary_id",
+    "claim_number",
+    "mrn",
+    "device_id",
+    "vehicle_id",
+}
+
+
 def default_strategy(
     category: str | None, data_type: str, styles: Mapping[str, str] | None = None, *, links: bool = False
 ) -> str:
     """How GAIA proposes to mask this kind of data. ``styles``: what the customer chose in settings.
-    ``links``: a plain ID that tables are joined on. One "[hidden]" for all of them would match every row with
-    every other, so each keeps a code of its own (D-252). An ID that says who someone is stays hidden."""
+    ``links``: an ID that tables are joined on. One "[hidden]" for all of them would match every row with every
+    other, so each keeps a code of its own (D-252). A number that says by itself who someone is stays hidden."""
     allowed = strategies_for(data_type)
     kind = str(category or "")
-    usual = "hash" if links and not kind else "redact"
+    usual = "hash" if links and (not kind or kind in RECORD_IDS) else "redact"
     want = (styles or {}).get(kind) or _BY_CATEGORY.get(kind, usual)
     return want if want in allowed else ("redact" if "redact" in allowed else "null")
 

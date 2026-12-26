@@ -112,9 +112,12 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
                 return str(v)[: g.cfg.privacy.max_value_chars]
             return str(mask_value(str(v), sensitive_column=hide, privacy=g.cfg.privacy) or "")
 
+        plain: set[str] = set()  # columns with a value the page shows as it is
+        blotted: set[str] = set()  # and those it hides, by their column or by what the value looks like
         shown[side] = [(c, hidden([c])) for c in s.key]
         covers.append(any(covered(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
         keys.append(" / ".join(text(got[f"k{j}"], hidden([k]), True) for j, k in enumerate(s.key)))
+        (blotted if covers[-1] else plain).update(s.key)  # a key is shown whole or not at all
         for j, f in enumerate(plan.fields):
             cols = f.columns.get(s.asset) or []
             # what the rules call an email or a phone number is one, whatever its column is named
@@ -127,6 +130,8 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
             out["fields"][j].setdefault("hidden", {})[side] = any(
                 covered(v, contact or hidden(cols), code) for v in got[f"f{j}"] or [] if v not in (None, "")
             )
+            if found:
+                (blotted if out["fields"][j]["hidden"][side] else plain).update(cols)
             if contact or hidden(cols):
                 out["fields"][j]["masked"] = True
             shown[side] += [(c, contact or hidden([c])) for c in cols if c not in {x for x, _ in shown[side]}]
@@ -136,6 +141,8 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
             if vals and not any(covered(v, False, False) for v in vals):
                 others.append((c, text(vals[0], False, False)))
                 shown[side].append((c, False))
+        # what the access log says has to be what the page did, value by value (D-123)
+        out.setdefault("covered", {})[side] = sorted(blotted - plain)
         out.setdefault("more", []).append(others)
         out[f"{side}_rows"] = n
     for f, x in zip(plan.fields, out["fields"], strict=True):

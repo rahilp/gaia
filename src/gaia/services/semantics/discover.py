@@ -564,15 +564,17 @@ def write_candidate(
             evidence_json=items.dumps(evidence),
         )
     # KPI definitions always go to a business owner (11.3 step 5)
-    return items.add_version(
-        g.store,
-        "kpi_candidate",
-        current,
-        row,
-        actor=f"ai:{PURPOSE}",
-        actor_type=ActorType.AI,
-        action="propose",
-    )
+    with items.decision_stands(f"KPI {c.name}"):
+        return items.add_version(
+            g.store,
+            "kpi_candidate",
+            current,
+            row,
+            actor=f"ai:{PURPOSE}",
+            actor_type=ActorType.AI,
+            action="propose",
+        )
+    return items.get_current(g.store, "kpi_candidate", str(row["candidate_id"])) or row
 
 
 def discover(g: Gaia, *, run_id: str | None = None) -> DiscoverStats:

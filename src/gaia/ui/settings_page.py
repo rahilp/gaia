@@ -1786,7 +1786,13 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
     if name:
         st.markdown(f'<div class="swname">{e(name)}</div>', unsafe_allow_html=True)
     else:
-        name = ui._pick("Person or group", "principals", "", f"{k}_who", blank="Start typing a name")
+        name = ui._pick(
+            "Person or group",
+            "principals",
+            "",
+            f"{k}_who",
+            blank="Nobody chosen yet. Type a name to find them",
+        )
         have = next((x for x in m.users()["people"] if x["name"].lower() == name.lower()), None)
         if name and have and have["roles"]:
             st.info(f"{name} already has roles. Close this and use Change beside their name.")
@@ -1847,14 +1853,25 @@ def _person(m: AppModel, name: str, held: list[dict[str, Any]]) -> None:
         st.warning("You're taking the admin role from yourself. Another admin has to give it back.")
     if want:
         ui._unknown_names(m, [name])
-    why = st.text_input("Why", key=f"{k}_why", placeholder="Goes in the audit log")
+    why = st.text_input("Why (needed to save)", key=f"{k}_why", placeholder="Goes in the audit log")
+    # never grey: a button that is off can't say what is missing
+    lacks = (
+        "Pick a person or group first."
+        if not name
+        else f"Say on which tables they get the role {ROLES[Role(extra)][0]}, such as main.sales.*."
+        if extra and not tables.strip()
+        else "Tick at least one role first."
+        if not want and not before
+        else "Nothing has changed yet. Tick or untick a role first."
+        if not changed
+        else need.WHY
+    )
     if need.button(
         "Save",
         key=f"{k}_save",
         type="primary",
-        disabled=not changed,
-        needs=name and why.strip(),
-        say=need.WHY if name else "Pick a person or group, and say why.",
+        needs=bool(name and changed and why.strip()),
+        say=lacks,
     ) and ui._try(m.set_roles, name, want, why):
         _saved(f"Saved the roles of {name}.", "per_", "people_")
     if (
@@ -2554,4 +2571,4 @@ GROUPS: dict[str, Iterable[str]] = {
     "AI": ("ai", "privacy"),
     "Advanced": ("review", "reading", "audit", "grants", "updates", "history", "demo"),
 }
-FROM_GOAL = {"scope": "tables", "modules": "modules", "owners": "owners"}
+FROM_GOAL = {"scope": "tables", "modules": "modules", "owners": "owners", "roles": "roles"}

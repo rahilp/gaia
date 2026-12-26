@@ -53,7 +53,7 @@ from gaia.services.quality.correct_sql import (
     tidy_sql,
 )
 from gaia.services.quality.executor import RuleResult, RuleToRun, evaluate_asset
-from gaia.services.quality.fix import _n, _plain, _quoted
+from gaia.services.quality.fix import NUMERIC, _n, _plain, _quoted
 
 if TYPE_CHECKING:
     from gaia.llm.gateway import Gateway
@@ -549,6 +549,93 @@ def _unique(case: _Case) -> Found:
     ), why
 
 
+MANY_WRONG = 0.05  # two columns that disagree on this share of rows: the rule is wrong, not that many rows
+OPPOSITE = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
+
+
+def _as_number(c: ColumnSchema) -> str | None:
+    """A date, a time or a number as one a usual range can be worked out for. None for anything else."""
+    kind = c.data_type.lower()
+    if kind.startswith("date"):
+        return f"CAST(datediff({_q(c.name)}, DATE'1970-01-01') AS DOUBLE)"
+    if kind.startswith("timestamp"):
+        return f"CAST(unix_timestamp({_q(c.name)}) AS DOUBLE)"
+    return f"CAST({_q(c.name)} AS DOUBLE)" if kind.startswith(NUMERIC) else None
+
+
+def _comparison(case: _Case) -> Found:
+    """Which of two columns that contradict each other is more likely wrong, or that the rule itself is. Gaia says
+    what it would look at first and why, and corrects nothing: the data doesn't show the right value. Only counts
+    are read, never a value, so it works for hidden columns too."""
+    p, n = case.spec.params, case.res.rows_failed
+    left = case.schema.column(str(p.get("left") or case.spec.column))
+    right = case.schema.column(str(p.get("right")))
+    op = str(p.get("op", ">="))
+    if left is None or right is None or not n:
+        return None, Unsure(_CANT["column_comparison"])
+    share = n / max(case.res.rows_checked, 1)
+    holds = f"The rule holds in {1 - share:.1%} of the rows, so it looks right and the rows look wrong."
+    many = (
+        f"{share:.0%} of the rows break this rule, too many to be mistakes, so the rule itself is probably wrong. "
+        "Look at some rows, then change or retire the rule."
+    )
+    a, b = _as_number(left), _as_number(right)
+    if a is None or b is None:
+        return None, Unsure(many if share >= MANY_WRONG else _CANT["column_comparison"])
+    q = lambda x: f"percentile_approx(CASE WHEN ok THEN {x} END, array(0.01, 0.99))"  # noqa: E731
+    out = lambda x: f"SUM(CASE WHEN NOT ok AND ({x} < u.q{x}[0] OR {x} > u.q{x}[1]) THEN 1 ELSE 0 END)"  # noqa: E731
+    rows = (
+        f"SELECT a, b, a - b AS d, l {'<>' if op == '!=' else op} r AS ok, l = r AS same FROM "
+        f"(SELECT {_q(left.name)} AS l, {_q(right.name)} AS r, {a} AS a, {b} AS b FROM {case.source}) "
+        "WHERE a IS NOT NULL AND b IS NOT NULL"
+    )
+    r = case.g.engine.sql(
+        f"WITH t AS ({rows}), u AS (SELECT {q('a')} AS qa, {q('b')} AS qb, {q('d')} AS qd FROM t) "
+        f"SELECT SUM(CASE WHEN NOT ok THEN 1 ELSE 0 END) AS f, {out('a')} AS a, {out('b')} AS b, "
+        "SUM(CASE WHEN NOT ok AND same THEN 1 ELSE 0 END) AS same, "
+        "SUM(CASE WHEN NOT ok AND -d BETWEEN u.qd[0] AND u.qd[1] THEN 1 ELSE 0 END) AS swapped FROM t CROSS JOIN u"
+    )[0]
+    f, off_a, off_b = (int(r[k] or 0) for k in ("f", "a", "b"))
+    if not f:  # only blanks fail it
+        return None, Unsure("One of the two columns is blank in these rows, so there is nothing to compare.")
+    if op in (">", "<") and int(r["same"] or 0) >= 0.9 * f:
+        return None, Unsure(
+            f"{left.name} and {right.name} are equal in {_all(int(r['same']), f)}, so the rule is probably too "
+            "strict: it should allow equal values."
+        )
+    if share >= MANY_WRONG:
+        return None, Unsure(many)
+    for col, other, mine, theirs in ((left, right, off_a, off_b), (right, left, off_b, off_a)):
+        if mine >= 0.5 * f and mine >= 2 * theirs:
+            return None, Unsure(
+                f"{col.name} is more likely wrong than {other.name}: it is outside its usual range in "
+                f"{_all(mine, f)}. {holds} Correct {col.name} where it is loaded."
+            )
+    if op in OPPOSITE and int(r["swapped"] or 0) >= 0.8 * f:
+        return None, Unsure(
+            f"{left.name} and {right.name} are probably swapped in these rows: the other way round, the difference "
+            f"between them is a usual one in {_all(int(r['swapped']), f)}. {holds}"
+        )
+    first, second = (right, left) if off_b > off_a else (left, right)
+    return None, Unsure(
+        f"{holds} "
+        + (
+            f"{first.name} is a little more likely wrong than {second.name}: it is outside its usual range more often."
+            if off_a != off_b
+            else f"Each value is a usual one, so nothing singles out one column. Check {first.name} first, because the "
+            f"rule is about {first.name}."
+        )
+    )
+
+
+def _all(n: int, of: int) -> str:
+    return (
+        ("the failing row" if of == 1 else f"all {of:,} failing rows")
+        if n >= of
+        else f"{n:,} of the {of:,} failing rows"
+    )
+
+
 _BY_TYPE: dict[str, Callable[[_Case], Found]] = {
     "accepted_values": _accepted_values,
     "referential": _referential,
@@ -557,6 +644,7 @@ _BY_TYPE: dict[str, Callable[[_Case], Found]] = {
     "not_null": _not_null,
     "unique": _unique,
     "unique_combination": _unique,
+    "column_comparison": _comparison,
 }
 _CANT = {
     "range": "The values are outside the range, and the data doesn't show what they should have been.",
@@ -714,9 +802,14 @@ def _propose(g: Gaia, row: Row, *, actor: str, actor_type: ActorType) -> bool:
     ):
         return False
     prev = waiting[0] if waiting else None
-    items.add_version(
-        g.store, ITEM, prev, row, actor=actor, actor_type=actor_type, action="propose:correction"
-    )
+    try:
+        items.add_version(
+            g.store, ITEM, prev, row, actor=actor, actor_type=actor_type, action="propose:correction"
+        )
+    except items.ChangedMeanwhile:
+        if _by_person(row):  # they are told
+            raise
+        return False  # decided while Gaia worked on it: that stands
     return True
 
 
@@ -802,7 +895,10 @@ def _record(
         # and as long as the column's values may be used, or not, as before
         c = schema.column(str(res.spec.column)) if res.spec.column else None
         shown = str(c is None or not sens.verdict(asset.asset_id, c).sensitive)
-        sign = origin.signature(res, [shown, *(fix_hash("", x) for x in done)], stats)
+        judged = (
+            ["which column"] if res.spec.type == "column_comparison" else []
+        )  # what was said before is old
+        sign = origin.signature(res, [shown, *judged, *(fix_hash("", x) for x in done)], stats)
         if (o := old.get(res.rule_id)) and o["signature"] == sign:
             continue
         case = _Case(g, asset, schema, source, left, stats, sens, codes.get(res.rule_id, frozenset()))

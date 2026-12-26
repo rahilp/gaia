@@ -230,7 +230,53 @@ def _number(x: Any) -> int | float:
     return int(f) if f.is_integer() else f
 
 
-_BY_TYPE = {"accepted_values": _accepted_values, "max_length": _max_length, "range": _range}
+def _left(after: int) -> str:
+    return "the rule passes" if after == 0 else f"{_n(after, 'row')} would still fail"
+
+
+def _comparison(g: Gaia, asset: AssetRef, schema: TableSchema, table: str, res: RuleResult) -> list[Fix]:
+    """Two columns compared the wrong way round, or a comparison that should allow equal values. Only the number of
+    rows that would still fail is read, never a value."""
+    p = res.spec.params
+    op = str(p.get("op", ">="))
+    if op in STRICT:
+        params = {**p, "op": STRICT[op]}
+        after = _tested(g, asset, schema, table, res, params)
+        if after is not None and after <= 0.1 * res.rows_failed:
+            return [
+                Fix(
+                    CORRECT,
+                    f"Allow equal values. {_n(res.rows_failed - after, 'row has', 'rows have')} the same value in both "
+                    f"columns. With this {_left(after)}.",
+                    edits={"params_json": items.dumps(params)},
+                    after_failed=after,
+                )
+            ]
+    if op in REVERSED and res.rows_checked and res.rows_failed >= 0.5 * res.rows_checked:
+        params = {**p, "op": REVERSED[op]}
+        after = _tested(g, asset, schema, table, res, params)
+        if after is not None and after <= 0.05 * res.rows_checked:
+            return [
+                Fix(
+                    CORRECT,
+                    f"Turn the comparison around. The rule fails on {res.rows_failed / res.rows_checked:.0%} of the "
+                    "rows, so it was probably written the wrong way round. "
+                    f"With this {_left(after)}.",
+                    edits={"params_json": items.dumps(params)},
+                    after_failed=after,
+                )
+            ]
+    return []
+
+
+STRICT = {">": ">=", "<": "<="}
+REVERSED = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
+_BY_TYPE = {
+    "accepted_values": _accepted_values,
+    "max_length": _max_length,
+    "range": _range,
+    "column_comparison": _comparison,
+}
 
 
 def suggest(
@@ -238,7 +284,11 @@ def suggest(
 ) -> list[Fix]:
     """Suggestions for one failing result. Empty when Gaia can't tell, or mustn't look at the values."""
     how = _BY_TYPE.get(res.spec.type)
-    if how is None or res.passed or res.error or not res.spec.column or not res.rows_failed:
+    if how is None or res.passed or res.error or not res.rows_failed:
+        return []
+    if res.spec.type == "column_comparison":
+        return how(g, asset, schema, table or g.engine.table_name(asset), res)
+    if not res.spec.column:
         return []
     if Sensitivity(g).verdict(asset.asset_id, schema.column(res.spec.column) or res.spec.column).sensitive:
         return []

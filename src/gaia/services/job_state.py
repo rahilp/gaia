@@ -85,6 +85,7 @@ class _Board:
         self.read_at = -1e9
         self.asked: list[_Asked] = []
         self.ids: dict[str, tuple[float, int | None]] = {}
+        self.took: dict[bool, tuple[float, list[tuple[str, bool, float]]]] = {}
 
 
 _MAKING = threading.Lock()
@@ -271,6 +272,43 @@ def _recorded(g: Gaia, job: str, params: Mapping[str, Any] | None) -> dict[str, 
         (r for r in rows if not narrow or _meets(job, items.loads(r.get("parameters_json"), {}), params)),
         None,
     )
+
+
+USUAL_RUNS = 5  # the last runs that worked, which say how long the next one takes
+USUAL_LOOK = 300
+USUAL_KEPT = 600.0  # seconds what past runs took is kept
+
+
+def usual(g: Gaia, job: str, jobs: list[str], params: Mapping[str, Any] | None = None) -> float | None:
+    """Seconds this job usually takes: the middle one of its last runs that worked and covered as much. None when
+    there is none to go by. ``jobs``: every job there is, as one read serves them all."""
+    b = board(g)
+    # the publish sweep runs so often that it would crowd out the others
+    sweep = job == "gaia-core-publish"
+    at, runs = b.took.get(sweep, (-1e9, []))
+    if time.monotonic() - at > USUAL_KEPT:
+        try:
+            rows = g.store.select(
+                "gaia_runs",
+                {
+                    "status": "succeeded",
+                    "job": job if sweep else [j for j in jobs if j != "gaia-core-publish"],
+                },
+                order_by="started_at DESC",
+                limit=USUAL_RUNS if sweep else USUAL_LOOK,
+            )
+        except Exception:  # how long it takes is only a help
+            rows = []
+        runs = []
+        for r in rows:
+            began, ended = when(r.get("started_at")), when(r.get("ended_at"))
+            if began and ended and ended >= began:
+                part = _params(items.loads(r.get("parameters_json"), {}))
+                runs.append((str(r["job"]), bool(part), (ended - began).total_seconds()))
+        b.took[sweep] = (time.monotonic(), runs)
+    narrow = bool(_params(params))
+    took = sorted([s for j, p, s in runs if j == job and p == narrow][:USUAL_RUNS])
+    return took[len(took) // 2] if took else None
 
 
 def states(g: Gaia, jobs: list[str]) -> dict[str, JobState]:

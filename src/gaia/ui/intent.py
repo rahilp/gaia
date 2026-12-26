@@ -262,13 +262,16 @@ def goal_page(m: AppModel) -> bool:
 
     cat = catalog(m)
     unclear = goal.goal_type == GoalType.UNCLEAR
-    plan = None if unclear else build_plan(m.g, cat, goal)
+    plan = None
+    if not unclear:
+        with st.spinner("Working out the steps…"):
+            plan = build_plan(m.g, cat, goal)
     sub = (
         "Gaia needs to know what kind of goal this is."
         if plan is None
         else "All done."
         if plan.complete
-        else f"{plan.done} of {plan.counted} steps done. Nothing runs until you press the button on each step."
+        else f"{_progress(plan)} Nothing runs until you press the button on each step."
     )
     head = ui._header(goal.summary or goal.title or goal.text, sub, leaf="Your goal")
     if not unclear:
@@ -282,6 +285,13 @@ def goal_page(m: AppModel) -> bool:
         else:
             _plan_card(m, plan)
     return True
+
+
+def _progress(plan: Plan) -> str:
+    """How far along, with every step of the list accounted for: some may be skipped."""
+    more = sum(1 for s in plan.steps if s.state == "optional")
+    skip = f", and {more} more you can skip" if more else ""
+    return f"{plan.done} of {plan.counted} steps done{skip}."
 
 
 def _reading(goal: Goal) -> None:
