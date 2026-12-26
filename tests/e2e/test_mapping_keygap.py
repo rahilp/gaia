@@ -309,7 +309,7 @@ def test_an_approved_grouping_goes_when_the_key_changes(kg):
     row = {
         "aggregation_id": aggregation_id(p),
         "project_id": p.project_id,
-        "target_entity": p.model.name,
+        "target_entity": p.entity,
         "driving_asset": HDR,
         "group_by_json": json.dumps(made["group_by"]),
         "status": "approved",
@@ -332,10 +332,19 @@ def test_columns_that_are_blank_in_the_source_can_be_made_optional(kg, monkeypat
     m, ran = AppModel(kg, ADMIN), []
     monkeypatch.setattr(m, "start_job", lambda job, *a, **k: ran.append(job) or "r1")
     p = load_project(kg, "gap")
-    col = next(c.name for c in p.model.columns if not c.business_key)
+    col = "email"
+    create_project(
+        kg,
+        "gap",
+        CUSTOMER.replace("{name: email, type: string}", "{name: email, type: string, required: true}"),
+        [HDR, ADDR],
+        "eng",
+    )
+    p = load_project(kg, "gap")
+    assert next(c for c in p.model.columns if c.name == col).required
     assert m.fix_target(p.project_id, optional=[col]) == "r1" and ran == ["gaia-map-codegen"]
     now = load_project(kg, "gap").model
-    assert next(c for c in now.columns if c.name == col).nullable
+    assert next(c for c in now.columns if c.name == col).required is False
     assert [c.name for c in now.business_keys] == [c.name for c in p.model.business_keys]
     with pytest.raises(ValueError, match="changed already"):
         m.fix_target(p.project_id, key=True)
@@ -347,7 +356,7 @@ def test_a_message_says_what_was_approved():
     said = _approved_what(
         {"item_type": "map_branch", "driving_asset": HDR, "target_entity": "t", "title": "t"}
     )
-    assert said == "what one row of cust_hdr means"
+    assert said == "what one row of erp2.cust_hdr means"
 
 
 def test_a_purpose_without_deleted_rows_gets_its_filter(kg):

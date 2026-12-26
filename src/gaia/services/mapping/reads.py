@@ -193,9 +193,13 @@ def _over_many_rows(sql: str) -> bool:
 def _refs_after(row: dict[str, Any], sql: str, project: Project) -> list[str]:
     """What the SQL reads, with the key a joined table's rows are counted by."""
     counted = {a.lower() for a in counted_assets(project, {r.alias for r in reads(sql)})}
+    try:
+        had = items.loads(row.get("source_refs_json"), []) if counted else []
+    except ValueError:  # typed text that isn't a list
+        had = []
     kept = [
         str(r)
-        for r in items.loads(row.get("source_refs_json"), []) or []
+        for r in (had if isinstance(had, list) else [])
         if ".".join(parts_of(str(r))[:3]).lower() in counted
     ]
     return list(dict.fromkeys([*read_refs(sql, project), *kept]))

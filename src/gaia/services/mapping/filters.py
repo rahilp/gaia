@@ -232,7 +232,7 @@ def propose_filters(
 ) -> list[dict[str, Any]]:
     obs = observations(g, project, project.model.purpose or "")
     if not obs:
-        return []
+        return _deleted_too(g, gateway, project, driving or project.sources[0], [], stats)
     ctx = {
         "target": {
             "name": project.entity,
@@ -335,8 +335,7 @@ def propose_filters(
                 action="propose:filter",
             )
         out.append(row)
-    if not any(o["kind"] == "flag" and DELETED.search(str(o["column"])) for o in obs):  # else it had its say
-        out += _deleted_too(g, gateway, project, driving or project.sources[0], out, stats)
+    out += _deleted_too(g, gateway, project, driving or project.sources[0], out, stats)
     if drop_twins(g, project):
         live = {str(r["filter_id"]) for r in current(g, project)}
         out = [r for r in out if str(r["filter_id"]) in live]
