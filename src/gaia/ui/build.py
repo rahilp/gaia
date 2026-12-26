@@ -101,7 +101,7 @@ def mapping_target(m: AppModel, pid: str | None, projects: list[dict[str, Any]])
         with more.popover("Archive"):
             text(
                 "Its waiting proposals are turned down (you can reopen them) and jobs skip it. Tables Gaia "
-                "already created stay as they are."
+                "already created stay, and a live pipeline that fills one goes on loading it."
             )
             if (
                 st.button("Archive this project", key="np_archive")

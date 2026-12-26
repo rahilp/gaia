@@ -326,3 +326,27 @@ def test_a_score_the_model_quotes_is_left_out() -> None:
     assert said(line) == "load_id counts the loads, one per row."
     assert said("It is the best match with a score of 1.0.") == "It is the best match."
     assert said("Rank (score: 0.9) fits (score of a game).") == "Rank fits (score of a game)."
+
+
+def _aside_page() -> None:
+    from types import SimpleNamespace
+
+    from gaia.services.leftout import Seen
+    from gaia.ui import control
+
+    seen = Seen("Rows of c.s.cust set aside in c.s.cust_quarantine", 13, [{"status": "X"}], "SELECT 1")
+    got = [
+        {"table": "c.s.cust_quarantine", "of": "c.s.cust", "seen": seen, "checks": {"Status is known": 13}}
+    ]
+    control._aside(SimpleNamespace(rows_aside=lambda pid, env: got), "p", "dev", 13)
+
+
+def test_the_rows_kept_aside_open_with_their_table_and_check() -> None:
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_aside_page, default_timeout=60).run()
+    at.button[0].click().run()
+    said = " ".join(x.value for x in at.markdown)
+    assert not at.exception and not at.error
+    assert "c.s.cust_quarantine" in said and "Status is known" in said and "13 rows" in said
+    assert "Personal data is masked." in said and len(at.dataframe) == 1
