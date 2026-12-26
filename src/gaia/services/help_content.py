@@ -1,4 +1,4 @@
-"""The help behind the ? on every page (D-281): what a page is for, what to do on the step that is open, the words
+"""The help behind the ? on every page (D-282): what a page is for, what to do on the step that is open, the words
 on it and the questions people ask there. The help chat answers from the same texts and from the user guide.
 
 ``**Bold**`` is the name of something on the screen: a button, a step, a page or a setting, written the way the
@@ -34,7 +34,7 @@ class Page:
 WORDS: dict[str, str] = {
     "Draft": "Something Gaia wrote and nobody has approved yet. It changes nothing.",
     "Approve": "You agree with a draft. Only then does Gaia use it or write it to the catalog.",
-    "Sure, Fairly sure, Not sure": "Gaia's confidence: how much evidence it has for a draft. Look closest at the ones it isn't sure about.",
+    "95% confident": "How sure Gaia is of a draft, from the evidence it found. Look closest at the low ones.",
     "Second model": "Another AI model that checks the drafts Gaia is sure about. When it disagrees, you decide.",
     "Unity Catalog": "Where Databricks keeps the list of your tables and what they mean. Often just called the catalog.",
     "Publish": "Write approved work to the catalog, where everyone in Databricks can use it.",
@@ -124,7 +124,7 @@ PAGES: dict[str, Page] = {
             "Go through the rest one by one: pick a line on the left, read why Gaia thinks so on the right, then approve "
             "or reject it.",
         ),
-        words=("Draft", "Approve", "Sure, Fairly sure, Not sure", "Second model"),
+        words=("Draft", "Approve", "95% confident", "Second model"),
         asked=(
             (
                 "I don't know the answer. What now?",
@@ -157,7 +157,7 @@ PAGES: dict[str, Page] = {
             "Compare the draft with the evidence below it.",
             "Then approve it, choose **Edit and approve** to correct it first, or reject it and say why.",
         ),
-        words=("Draft", "Approve", "Sure, Fairly sure, Not sure"),
+        words=("Draft", "Approve", "95% confident"),
         asked=(
             (
                 "What happens if I reject it?",
@@ -289,7 +289,7 @@ PAGES: dict[str, Page] = {
         words=(
             "Meaning",
             "Key",
-            "Sure, Fairly sure, Not sure",
+            "95% confident",
             "Second model",
             "Unity Catalog",
             "Publish",

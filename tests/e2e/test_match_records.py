@@ -641,7 +641,9 @@ def test_other_details_and_close_numbers_help_to_judge_a_pair(g):
     plan["fields"] = [f for f in plan["fields"] if f["name"] != "Contact email"]
     m.save_match_plan(sid, plan)
     job_match(g, target=sid)
-    (p,) = m.match_pairs(sid, "open")
+    # without the email, two pairs share a part number and nothing else, so those are asked about too, and first
+    *number, p = m.match_pairs(sid, "open")
+    assert [x["reason"] for x in number] == ["Part number"] * 2 and p["reason"] == "similar Description"
     # A column the rules don't use is shown to recognize the record by, unless it is or could be personal
     shown = m.match_pair_values(sid, p["pair_id"])
     assert "wuerth" not in str(shown) and all(c != "kontakt_email" for x in shown["more"] for c, _ in x)

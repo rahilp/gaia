@@ -214,8 +214,8 @@ short set of numbered steps. The steps across the top show what's done (✓) and
 step that still needs you. Each step says what it's for and has one main button. Click any step
 across the top to jump straight to it, forward or back, or use **Next** and **Back**.
 
-You approve and reject right on the step. The list on the left has everything waiting, with how sure Gaia is: **Sure**,
-**Fairly sure** or **Not sure**. Click a row to see the draft and why Gaia thinks so on the right, then **Approve**,
+You approve and reject right on the step. The list on the left has everything waiting, with how sure Gaia is as a
+percentage, such as **95% confident**. Click a row to see the draft and why Gaia thinks so on the right, then **Approve**,
 change it, or reject it. The next one opens on its own. Engineers also get one button that approves every item Gaia is
 at least 90% sure of (you can change that number in **Settings → Review and publishing**). Generated code and KPI
 versions open on their own page, because you need to read the code or compare the versions first.

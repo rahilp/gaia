@@ -65,7 +65,7 @@ class LLMConfig(BaseModel):
     # in the app (Home, Get started); until then GAIA sends nothing to a model. A gaia.yaml written before
     # this setting existed was approved at install, so a missing key means approved.
     models_approved: bool = True
-    # The help chat may ask the model (D-281). Off, it answers from the written help only.
+    # The help chat may ask the model (D-282). Off, it answers from the written help only.
     help_chat: bool = True
 
 

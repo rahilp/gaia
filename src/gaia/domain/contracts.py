@@ -147,7 +147,7 @@ class KPIFormulaResponse(BaseModel):
 
 
 class HelpAnswerResponse(BaseModel):
-    """Output of ``help_answer.v1``: a question about Gaia, answered from passages of the written help (D-281)."""
+    """Output of ``help_answer.v1``: a question about Gaia, answered from passages of the written help (D-282)."""
 
     found: bool
     answer: str = Field(default="", max_length=2000)
