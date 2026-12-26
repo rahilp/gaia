@@ -37,7 +37,7 @@ from gaia.services.items import ITEM_TYPES
 from gaia.services.leftout import LookFirst, takes_out
 from gaia.services.mapping.copies import is_copies
 from gaia.services.mapping.regroup import NotGrouped
-from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal
+from gaia.services.review import PermissionDenied, approvable_together, asks_if_personal, could_not_run
 from gaia.services.semantics.brief import without_ids
 from gaia.ui import (
     address,
@@ -3837,7 +3837,7 @@ def alone_why(item_type: str, r: dict[str, Any], sure: float = 0.9) -> str:
         return says + "a person wrote it, so the percentage isn’t Gaia’s."
     if item_type == "table_key" and (why := key_problem(r)):
         return says + why[:1].lower() + why[1:]
-    if item_type == "dq_rule":
+    if item_type == "dq_rule" and could_not_run(r):
         return says + "Gaia couldn’t try the rule on your data."
     if takes_out(item_type, r):
         return says + "approving it can leave rows out, so look at them first."

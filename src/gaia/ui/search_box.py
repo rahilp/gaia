@@ -118,6 +118,9 @@ export default function (component) {
   const hits = data.hits || [];
   const typed = () => input.value.trim();
   const fresh = () => data.query === typed();
+  // another page is open: what was searched for on the one before is done with
+  if (box._page !== data.page && input.getRootNode().activeElement !== input) input.value = "";
+  box._page = data.page;
 
   const show = (on) => { box._open = on; list.hidden = !on; input.setAttribute("aria-expanded", String(on)); };
   const pick = (i) => {
@@ -217,6 +220,7 @@ def search_box(find: Any, key: str = "gaia_search") -> str | None:
             ],
             "placeholder": PLACEHOLDER,
             "max_len": MAX_QUERY,
+            "page": str(st.session_state.get("_at") or ""),
         },
         on_query_change=lambda: None,
         on_pick_change=lambda: None,
