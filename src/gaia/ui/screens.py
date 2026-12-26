@@ -6720,8 +6720,10 @@ def _decided_control(m: Any, item_id: str, row: dict[str, Any], c: dict[str, Any
     if not m.can_propose_access() or not (removable or off or status in ("rejected", "drifted")):
         return
     verb = "Propose removing it" if removable else "Propose putting it back" if off else "Propose it again"
+    what = {"mask": "mask", "row_filter": "filter", "policy_tag": "tag"}.get(str(row["kind"]), "access")
     st.caption(
-        "Nothing changes yet. It waits under Governance, Review changes, until it's approved there."
+        f"The {what} is in place now. It stays until somebody approves taking it off, under Governance, Review "
+        "changes."
         if removable
         else "Gaia checks the table again, and the change waits under Governance, Review changes."
     )

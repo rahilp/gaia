@@ -12,7 +12,7 @@ from typing import Any
 from gaia.domain.enums import ActorType
 from gaia.domain.evidence import canonical_time
 from gaia.domain.scrub import scrub_error
-from gaia.services import items
+from gaia.services import items, job_state, snapshot
 from gaia.services.container import Gaia
 
 log = logging.getLogger(__name__)
@@ -23,18 +23,20 @@ BUSY = ("queued", "running")
 RECENT = timedelta(hours=1)  # a start whose run can't be read is taken as still going for this long
 
 
+def last_read(module: str) -> snapshot.Read:
+    """What ``last_action`` reads, so a page about every module can ask for all of them together."""
+    about = {"entity_type": "module", "entity_id": module}
+    return snapshot.read("gaia_audit_log", about, order_by="event_at DESC", limit=20)
+
+
 def last_action(g: Gaia, module: str) -> dict[str, Any] | None:
     """The latest time ``module`` was turned on or off, with its job's state when readable. A module that waits
     for another is "waiting" while that one is being set up, "blocked" when its setup failed, and "not_started"
     when it is there and this one still wasn't started."""
     if not g.store.table_exists("gaia_audit_log"):
         return None
-    for r in g.store.select(
-        "gaia_audit_log",
-        {"entity_type": "module", "entity_id": module},
-        order_by="event_at DESC",
-        limit=20,
-    ):
+    _, table, where, more = last_read(module)
+    for r in g.store.select(table, where, **more):
         act = str(r.get("action") or "").split(" ")[0]
         if act not in ("install", "uninstall"):
             continue
@@ -45,7 +47,10 @@ def last_action(g: Gaia, module: str) -> dict[str, Any] | None:
         run_id = str(after.get("run_id") or "")
         status = getattr(g.runtime, "run_status", None)
         state = status(run_id) if run_id and callable(status) else None
-        return {**out, "state": (state or {}).get("state", "started")}
+        word = (state or {}).get("state", "started")
+        if word in BUSY and job_state.over(g, [run_id]):  # the platform says so up to a minute later
+            word = job_state.DONE
+        return {**out, "state": word}
     return None
 
 

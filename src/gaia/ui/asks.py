@@ -480,11 +480,26 @@ def _ask(t: str, r: Mapping[str, Any]) -> Ask | None:
             ),
             "Nothing is created.",
         )
+    if t == "gov_control" and r.get("operation") == "remove" and r.get("kind") in ("mask", "row_filter"):
+        mask = r["kind"] == "mask"
+        all_of = "the real values" if mask else "every row"
+        return Ask(
+            f"Should everyone who can read the table see {all_of} again?",
+            str(r.get("rationale") or "Someone asked to take it off."),
+            f"Gaia takes the {'mask' if mask else 'filter'} off in Databricks, usually within minutes. Everyone who can "
+            f"read the table then sees {all_of}.",
+            f"The {'mask' if mask else 'filter'} stays in place, and people see what they see today.",
+        )
     if t == "gov_control":
         return Ask(
             "Should Gaia make this change to who can see the data?",
             str(r.get("rationale") or "The data looks more open than it should be."),
-            "Gaia makes it in Databricks, usually within minutes. People may see less than today.",
+            "Gaia makes it in Databricks, usually within minutes. "
+            + (
+                "The group can then do more than today."
+                if r.get("kind") == "grant" and r.get("operation") == "apply"
+                else "People may see less than today."
+            ),
             "Who can see the data stays as it is, and Gaia doesn't suggest this again.",
         )
     return None

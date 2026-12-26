@@ -21,6 +21,8 @@ from gaia.services.container import Gaia
 QUEUED, RUNNING, DONE, FAILED, CANCELLED, NEVER = "queued", "running", "done", "failed", "cancelled", "never"
 FRESH = 4.0  # seconds one answer of the platform serves every page
 ASKED_FOR = timedelta(minutes=10)  # how long a run nobody can look up is taken to be waiting
+LOOK = 10.0  # seconds between two looks at Gaia's own record of a run the platform still lists
+LOOK_FOR = timedelta(minutes=10)  # how old such a run may be, so a long one lets the warehouse sleep
 RECENT = 20  # recorded runs looked through for one project's or pipeline's
 
 # A job that takes one project or pipeline at a time: another one's run doesn't get in its way.
@@ -95,6 +97,10 @@ class _Board:
         self.asked: list[_Asked] = []
         self.ids: dict[str, tuple[float, int | None]] = {}
         self.took: dict[bool, tuple[float, list[tuple[str, bool, float]]]] = {}
+        self.looked: dict[
+            str, float
+        ] = {}  # when Gaia's own record of a run was last read, by the platform's id
+        self.over: set[str] = set()  # runs it says have ended
 
 
 _MAKING = threading.Lock()
@@ -208,6 +214,26 @@ def ended_ids(rows: Iterable[Mapping[str, Any] | None]) -> set[str]:
         and str(r["job"]) not in MORE_STEPS
         and str(r.get("status") or "").lower() in ("succeeded", "failed", "cancelled")
     }
+
+
+def over(g: Gaia, run_ids: Iterable[str]) -> set[str]:
+    """Which of these runs have ended by Gaia's own record, looked up every ten seconds at most. The platform can
+    list a run for a minute after it is done, and the page that waits for it would stand still that long."""
+    b, now, ids = board(g), time.monotonic(), {str(i) for i in run_ids if i}
+    with b.lock:
+        ask = [i for i in ids - b.over if now - b.looked.get(i, -1e9) >= LOOK]
+        b.looked = {i: at for i, at in b.looked.items() if now - at < LOOK} | dict.fromkeys(ask, now)
+    if ask:
+        try:
+            rows = g.store.select(
+                "gaia_runs", {"platform_run_id": ask}, order_by="started_at DESC", limit=RECENT
+            )
+        except Exception:  # the platform's own word comes a little later
+            rows = []
+        newest = {str(r["platform_run_id"]): r for r in reversed(rows)}
+        with b.lock:
+            b.over |= ended_ids(newest.values())
+    return ids & b.over
 
 
 def _going(
@@ -419,13 +445,18 @@ def state(
 
 
 def signature(g: Gaia, jobs: Mapping[str, Mapping[str, Any] | None]) -> tuple[tuple[str, str, str], ...]:
-    """What a page that waits looks at every few seconds: only the platform is asked while it can answer, so an
-    open page doesn't keep the warehouse awake."""
+    """What a page that waits looks at every few seconds. The platform is asked, and Gaia's own record only about
+    a run that started a short while ago, so an open page doesn't keep the warehouse awake."""
     if active(g) is None:
         got = [state(g, j, p) for j, p in jobs.items()]
         return tuple((s.job, s.state, s.run_id) for s in got)
+    seen = {j: _going(g, j, p) or _started_here(g, j, p, None) for j, p in jobs.items()}
+    since = items.now() - LOOK_FOR
+    done = over(g, [s.run_id for s in seen.values() if s and s.busy and s.at and s.at >= since])
     out: list[tuple[str, str, str]] = []
     for j, p in jobs.items():
-        s = _going(g, j, p) or _started_here(g, j, p, None)
+        s = seen[j]
+        if s and s.run_id in done:  # another one can be waiting behind it
+            s = _going(g, j, p, over=done)
         out.append((j, s.state, s.run_id) if s else (j, "", ""))
     return tuple(out)

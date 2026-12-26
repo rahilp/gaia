@@ -1014,6 +1014,9 @@ def review_css() -> str:
     color: {BODY}; vertical-align: middle; }}
   .gt td:first-child b {{ white-space: nowrap; }}
   [class*="st-key-small_open_"] {{ padding: 12px 16px 16px; border-top: 1px solid {BORDER}; }}
+  .st-key-panel_rows_hist .gt table {{ table-layout: fixed; min-width: 520px; }}
+  .st-key-panel_rows_hist .gt :is(th, td) {{ overflow-wrap: anywhere; padding-left: 12px !important; padding-right: 12px !important; }}
+  .st-key-panel_rows_hist .gt th:nth-child(-n+2) {{ width: 16%; }}
   .st-key-panel_rows_terms .gt table {{ table-layout: fixed; min-width: 520px; }}
   .st-key-panel_rows_terms .gt :is(th, td) {{ overflow-wrap: anywhere; }}
   .st-key-panel_rows_terms .gt td:first-child b {{ white-space: normal; }}

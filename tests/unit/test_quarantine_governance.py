@@ -113,6 +113,22 @@ def test_prod_quarantine_tables_are_governed_too(store) -> None:
     assert names == {"gaia_demo.curated.member_quarantine", "gaia_prod.curated.member_quarantine"}
 
 
+def test_a_source_table_is_described_once_for_dev_and_production(store) -> None:
+    """Settings, Grants took 15 seconds live: every table was described again for each environment, one by one."""
+    from gaia.services.snapshot import SnapshotStore
+
+    g = _g(store)
+    g.cfg.pipelines.prod_schema = "gaia_prod.curated"
+    asked: list[str] = []
+    describe = g.collector.describe
+    g.collector.describe = lambda a: asked.append(a.asset_id) or describe(a)  # type: ignore[method-assign]
+    one_by_one = governance.quarantine_tables(g, _spec())
+    assert len(one_by_one) == 2 and len(asked) == 1
+    asked.clear()
+    beside = dataclasses.replace(g, store=SnapshotStore(store, workers=4))
+    assert governance.quarantine_tables(beside, _spec()) == one_by_one and len(asked) == 1
+
+
 def test_no_governance_without_quarantine_rules(store) -> None:
     spec = _spec()
     spec.datasets[0].expectations[0].action = "warn"

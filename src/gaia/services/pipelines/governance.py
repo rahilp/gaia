@@ -20,7 +20,7 @@ from gaia.domain.nested import table_and_column
 from gaia.domain.pipelines import PipelineSpec
 from gaia.domain.scrub import scrub_error
 from gaia.domain.sensitivity import CLASS_TAG_PREFIX, GAIA_PII_TAG
-from gaia.services import items
+from gaia.services import items, snapshot
 from gaia.services.container import Gaia
 from gaia.services.leftout import Part
 from gaia.services.mapping.project import load_project
@@ -90,7 +90,12 @@ def envs(g: Gaia, pid: str | None = None) -> list[str]:
 
 
 def quarantine_tables(
-    g: Gaia, spec: PipelineSpec | None = None, env: str | None = None, *, ever: bool = False
+    g: Gaia,
+    spec: PipelineSpec | None = None,
+    env: str | None = None,
+    *,
+    ever: bool = False,
+    sens: Any = None,
 ) -> list[QuarantineTable]:
     """Quarantine tables of one pipeline (or every current one), with the tags each column should carry.
     ``env=None``: every environment (dev and prod land in different schemas). ``ever``: for showing the rows that are
@@ -98,8 +103,14 @@ def quarantine_tables(
     from before the newest mapping, and that one can still wait for its approval."""
     from gaia.services.masking import Sensitivity
 
+    sens = sens or Sensitivity(g)  # one for them all: they read the same tables, in dev and in production
     if spec is None or env is None:
         specs: list[PipelineSpec] = []
+        now = {"is_current": True}
+        wide = ("gaia_pipelines", "gaia_mappings", "gaia_column_meanings")
+        snapshot.together(
+            g.store, [*(snapshot.read(t, now) for t in wide), snapshot.read("gaia_map_projects")]
+        )
         if spec is not None:
             specs = [spec]
         elif g.store.table_exists("gaia_pipelines"):
@@ -113,7 +124,7 @@ def quarantine_tables(
         for sp in specs:
             for one in [env] if env else envs(g, sp.pipeline_id):
                 try:
-                    for t in quarantine_tables(g, sp, one, ever=ever):
+                    for t in quarantine_tables(g, sp, one, ever=ever, sens=sens):
                         if t.fq_name.lower() not in seen:
                             seen.add(t.fq_name.lower())
                             out.append(t)
@@ -124,7 +135,6 @@ def quarantine_tables(
 
     spec = for_env(g, spec, env)
     honor = {t.lower() for t in g.cfg.privacy.honor_platform_pii_tags}
-    sens = Sensitivity(g)
     mappings: dict[str, list[tuple[dict[str, Any], Any]]] = {}
     for pid in spec.project_ids:
         project = _project(g, pid)
@@ -137,6 +147,11 @@ def quarantine_tables(
                 ever and m.get("reviewed_at") and m.get("status") != Status.REJECTED.value
             ):
                 mappings.setdefault(str(m["target_column"]).lower(), []).append((m, project))
+    if any(e.action == "quarantine" for d in spec.datasets for e in d.expectations):
+        refs = (r for ms in mappings.values() for m, project in ms for r in row_refs(m, project))
+        read = {str(a) for a in (table_and_column(r)[0] for r in refs) if a}
+        snapshot.together(g.store, [snapshot.read("gaia_profiles", {"asset_id": a}) for a in sorted(read)])
+        sens.ahead(read)
     out = []
     for d in spec.datasets:
         if not any(e.action == "quarantine" for e in d.expectations):
