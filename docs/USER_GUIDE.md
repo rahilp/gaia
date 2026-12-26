@@ -25,7 +25,8 @@ Type a few letters and pick a result to open it. **Ask Gaia** beside it opens he
 
 **Getting help.** Press **Ask Gaia** at the top of any page (on a phone, the chat bubble). It explains the page and the step you have open, and answers
 questions you type, such as "how do I undo an approval?". Answers come from this guide and Gaia's own help. The chat
-can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. When an answer
+can't see your data and can't change anything, so ask about how Gaia works, not about your numbers. Don't type
+personal data: Gaia hides emails, dates and codes before the AI reads your question, but it can't spot a name. When an answer
 is written by AI, it says so. If the AI budget is nearly used up, or an admin has turned the AI off for help, you get
 the closest written answer instead. **Help** in the menu has the same chat, common questions, the words Gaia uses and
 this guide.
