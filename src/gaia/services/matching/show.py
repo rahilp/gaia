@@ -142,7 +142,7 @@ def values(g: Gaia, row: Row, pair: Row, sensitive: Callable[..., bool]) -> dict
                 others.append((c, text(vals[0], False, False)))
                 shown[side].append((c, False))
         # what the access log says has to be what the page did, value by value (D-123)
-        out.setdefault("covered", {})[side] = blotted - plain
+        out.setdefault("covered", {})[side] = sorted(blotted - plain)
         out.setdefault("more", []).append(others)
         out[f"{side}_rows"] = n
     for f, x in zip(plan.fields, out["fields"], strict=True):

@@ -2571,4 +2571,4 @@ GROUPS: dict[str, Iterable[str]] = {
     "AI": ("ai", "privacy"),
     "Advanced": ("review", "reading", "audit", "grants", "updates", "history", "demo"),
 }
-FROM_GOAL = {"scope": "tables", "modules": "modules", "owners": "owners"}
+FROM_GOAL = {"scope": "tables", "modules": "modules", "owners": "owners", "roles": "roles"}
